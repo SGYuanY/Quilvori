@@ -271,6 +271,31 @@
 
   // Prompt assembly, media assets and section presets.
   function prompts(stage) {
+    const fragment=location.hash.startsWith('#/prompts')?new URLSearchParams(location.hash.split('?')[1]):null;
+    const params=fragment?new URLSearchParams(fragment.get('fields') || ''):new URLSearchParams(location.search);
+    const tabs={native:'原生对话预设',legacy:'旧提示词块兼容',authoring:'常用创作片段'};
+    // Search results and section outputs link directly to legacy preset IDs.
+    // Mount their editor before TASearch.focus runs, including for ID "0".
+    const entity=fragment?fragment.get('entity'):location.hash.slice(1);
+    const current=Object.hasOwn(tabs,params.get('tab'))?params.get('tab'):entity?'legacy':'native';
+    const navigation=document.createElement('nav'),pane=document.createElement('div');
+    navigation.className='cp-tabs';navigation.setAttribute('aria-label',UI.t('预设'));
+    for(const [tab,title] of Object.entries(tabs)){
+      const button=document.createElement('button');
+      button.type='button';button.className='btn';button.dataset.promptsTab=tab;button.textContent=UI.t(title);
+      if(tab===current)button.setAttribute('aria-current','page');
+      button.onclick=()=>{if(tab!==current)UI.openAddress('prompts.html?tab='+tab);};
+      navigation.append(button);
+    }
+    pane.dataset.promptsPane=current;
+    stage.append(navigation,pane);
+    if(current==='legacy')return legacyPrompts(pane);
+    if(current==='authoring')return root.TAAuthoringPresetsPanel.renderInline(pane,{
+      onSendToStitch:preset=>root.TAChatPresetPanel.fromFragment(preset),
+    });
+    root.TAChatPresetPanel.render(pane);
+  }
+  function legacyPrompts(stage) {
     const lib = UI.state.lib;
     const presets = lib.promptPresets.filter(item => UI.matchQuery([item.name,...item.blocks.map(block=>block.name)].join(' ')));
     const current = UI.selected(presets, UI.state.sel.preset);

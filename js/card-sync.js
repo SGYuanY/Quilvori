@@ -526,6 +526,23 @@
         else
             delete work.source;
     }
+    const depthKeys = ['prompt', 'depth', 'role'];
+    function depthChanged(a, b) {
+        const left = obj(obj(a.extensions).depth_prompt), right = obj(obj(b.extensions).depth_prompt);
+        return depthKeys.some(key => !same(left[key], right[key]));
+    }
+    // Only the three authored fields are shared across PNG editions.
+    function copyDepth(target, source) {
+        const extensions = { ...obj(target.extensions) }, note = { ...obj(extensions.depth_prompt) };
+        const from = obj(obj(source.extensions).depth_prompt);
+        for (const key of depthKeys)
+            assign(note, key, from[key]);
+        if (Object.keys(note).length)
+            extensions.depth_prompt = note;
+        else
+            delete extensions.depth_prompt;
+        target.extensions = extensions;
+    }
     function resolve(plan, choices = {}) {
         const before = viewRaw(plan.disk), after = clone(before);
         for (const row of plan.rows) {
@@ -550,6 +567,16 @@
             if (!same(plan.local[key], after[key]))
                 assign(meta, key, overlay(meta[key], plan.local[key], after[key]));
         }
+        const changedDepth = depthChanged(plan.local, after);
+        if (changedDepth) {
+            const prompt = obj(obj(meta.extensions).depth_prompt).prompt;
+            if (typeof prompt === 'string')
+                card.depthPromptState = prompt.trim() ? 'set' : 'cleared';
+            else
+                delete card.depthPromptState;
+        }
+        if (object(meta.pngAlternate) && (card.depthPromptState || changedDepth))
+            copyDepth(meta.pngAlternate, meta);
         if (Object.keys(meta).length || Object.hasOwn(card, 'stMetadata'))
             card.stMetadata = meta;
         if (!same(plan.local.attribution, after.attribution))
@@ -586,6 +613,13 @@
         for (const key of ['header', 'extra', 'extensions']) {
             const preferred = obj(primary[key]);
             aligned[key] = carryCommon(obj(other[key]), preferred);
+        }
+        // A vendor can use the same nested key differently in V2 and V3.
+        // Only author-controlled differences require an edition choice.
+        const note = obj(other.extensions).depth_prompt;
+        if (object(note) || object(obj(primary.extensions).depth_prompt)) {
+            assign(obj(aligned.extensions), 'depth_prompt', note);
+            copyDepth(aligned, primary);
         }
         if (!object(primary.character_book) || !object(other.character_book)) {
             assign(aligned, 'character_book', primary.character_book);
@@ -693,6 +727,10 @@
                         assign(obj(applicable.extra), key, own(obj(before.extra), key));
                     }
                 const wanted = overlay(aligned, before, applicable);
+                if (depthChanged(before, after) || object(obj(other.extensions).depth_prompt)) {
+                    assign(obj(wanted.extensions), 'depth_prompt', obj(other.extensions).depth_prompt);
+                    copyDepth(wanted, after);
+                }
                 if (!same(wanted, other))
                     updates[name] = patchCard(edition, other, wanted);
             }

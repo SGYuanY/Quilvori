@@ -665,12 +665,11 @@ var TAModelProviders;
         return cap > 1024 && room >= 1024 ? Math.min(budget, room) : 0;
     }
     TAModelProviders.claudeThinking = claudeThinking;
-    const geminiLiterarySafety = [
-        { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_ONLY_HIGH' },
-        { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_ONLY_HIGH' },
-        { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_ONLY_HIGH' },
-        { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_ONLY_HIGH' },
-    ];
+    function geminiLiterarySafety(config) {
+        const threshold = app.TAI18n?.prefs?.adult === true && config.profile !== 'strict' ? 'BLOCK_NONE' : 'BLOCK_ONLY_HIGH';
+        return ['HARM_CATEGORY_HARASSMENT', 'HARM_CATEGORY_HATE_SPEECH', 'HARM_CATEGORY_SEXUALLY_EXPLICIT',
+            'HARM_CATEGORY_DANGEROUS_CONTENT'].map(category => ({ category, threshold }));
+    }
     const implicitLimit = (floor, windowSize) => windowSize ? Math.min(floor, Math.max(1024, Math.floor(windowSize / 2))) : floor;
     function structuredFloor(task, effort, outputLimit, windowSize, protocol) {
         if (!task || task === 'test' || task === 'playtest')
@@ -705,11 +704,47 @@ var TAModelProviders;
         return config?.providerId === 'deepseek' ? 'max_tokens' : 'max_completion_tokens';
     }
     TAModelProviders.outputLimitField = outputLimitField;
-    function transportBody(protocol, messages, config, record, creative = false, outputLimit = 0, json = false, prefix, continuation = false, windowSize = config.contextWindow || 0) {
+    // Recheck the protocol's wire names here: callers cannot smuggle model,
+    // credentials, budgets, requests or other settings through a preset.
+    const sampleFields = {
+        chat: ['temperature', 'top_p', 'presence_penalty', 'frequency_penalty', 'seed'],
+        responses: ['temperature', 'top_p'],
+        anthropic: ['temperature', 'top_p', 'top_k'],
+        gemini: ['temperature', 'topP', 'topK', 'presencePenalty', 'frequencyPenalty', 'seed'],
+        cohere: ['temperature', 'p', 'k', 'presence_penalty', 'frequency_penalty', 'seed'],
+    };
+    function sampleOptions(protocol, config, record, sampling) {
+        const values = {};
+        if (record.task !== 'playtest' || !sampling)
+            return values;
+        for (const key of sampleFields[protocol]) {
+            const value = sampling[key];
+            if (!Object.hasOwn(sampling, key) || typeof value !== 'number' || !Number.isFinite(value))
+                continue;
+            if (['seed', 'topK', 'top_k', 'k'].includes(key) &&
+                (!Number.isSafeInteger(value) || value < (key === 'seed' ? 0 : 1) || value > (key === 'k' ? 500 : 2147483647)))
+                continue;
+            if (config.providerId === 'deepseek' && key === 'seed')
+                continue;
+            if ((protocol === 'chat' || protocol === 'responses') && ['openai', 'azure', 'deepseek'].includes(config.providerId) &&
+                record.reasoningEffort && !['auto', 'none', 'off'].includes(record.reasoningEffort) &&
+                (key === 'temperature' || key === 'top_p'))
+                continue;
+            if ((key === 'top_p' || key === 'topP') && (value < 0 || value > 1) ||
+                key === 'p' && (value < 0.01 || value > 0.99) ||
+                key === 'temperature' && (value < 0 || value > (protocol === 'anthropic' ? 1 : protocol === 'cohere' ? 5 : 2)) ||
+                /penalty/i.test(key) && (protocol === 'cohere' ? value < 0 || value > 1 : Math.abs(value) > 2))
+                continue;
+            values[key] = value;
+        }
+        return values;
+    }
+    function transportBody(protocol, messages, config, record, creative = false, outputLimit = 0, json = false, prefix, continuation = false, windowSize = config.contextWindow || 0, sampling) {
         const effort = record.reasoningEffort, long = isLongTask(record.task);
         const limit = structuredFloor(record.task, effort, outputLimit, windowSize, protocol);
         const maxField = outputLimitField(protocol, config);
         const playtest = record.task === 'playtest';
+        const sample = sampleOptions(protocol, config, record, sampling);
         const plan = cachePlan(messages, protocol, config, record, prefix, continuation);
         if (protocol === 'gemini') {
             if (effort === 'max')
@@ -718,8 +753,8 @@ var TAModelProviders;
             if (effort !== 'auto' && effort !== 'none')
                 thinkingConfig.thinkingLevel = effort.toUpperCase();
             return { ...geminiInput(messages, playtest, prefix),
-                ...(record.task && record.task !== 'test' ? { safetySettings: geminiLiterarySafety.map(item => ({ ...item })) } : {}),
-                generationConfig: { thinkingConfig, ...(creative ? { temperature: config.temperature } : {}),
+                ...(record.task && record.task !== 'test' ? { safetySettings: geminiLiterarySafety(config) } : {}),
+                generationConfig: { thinkingConfig, ...(creative ? { temperature: config.temperature } : {}), ...sample,
                     ...(limit ? { [maxField]: limit } : {}), ...(json ? { responseMimeType: 'application/json' } : {}) } };
         }
         if (protocol === 'anthropic') {
@@ -735,6 +770,7 @@ var TAModelProviders;
                 body.thinking = { type: 'enabled', budget_tokens: tokens };
             else {
                 body.temperature = TAModelProviders.claudeTemperature(config);
+                Object.assign(body, sample);
                 if (budget)
                     record.transportNote = TAModelProviders.thinkingFallback;
             }
@@ -742,7 +778,7 @@ var TAModelProviders;
         }
         if (protocol === 'responses') {
             return { model: config.providerId === 'azure' ? config.azureDeployment : config.model,
-                input: openAIInput(messages, true), stream: true, store: false,
+                input: openAIInput(messages, true), stream: true, store: false, ...sample,
                 ...(limit ? { [maxField]: limit } : {}), ...(json ? { text: { format: { type: 'json_object' } } } : {}),
                 ...(effort !== 'auto' ? { reasoning: { effort } } : {}) };
         }
@@ -764,6 +800,7 @@ var TAModelProviders;
             body.response_format = { type: 'json_object' };
         if (creative)
             body.temperature = config.temperature;
+        Object.assign(body, sample);
         if (protocol === 'cohere') {
             if (effort === 'none')
                 body.thinking = { type: 'disabled' };
@@ -778,8 +815,34 @@ var TAModelProviders;
     // Retry once per explicitly rejected optional field. Never repeat a generic bad request.
     function retryWithoutOption(body, protocol, config, record, status, detail) {
         const native = protocol === 'gemini', parameters = native ? obj(body.generationConfig) : body;
-        if (protocol !== 'anthropic' && [400, 422].includes(status) &&
-            /unsupported|not[_ -](?:support|allow|permi|available|enabled|accept|recogniz)|only support|supports? only|unknown|unexpected|unrecognized|cannot find field|extra[_ ](?:inputs|forbidden)|不支持|不允许|未知参数/i.test(detail)) {
+        const badOption = [400, 422].includes(status);
+        const rejected = /unsupported|not[_ -](?:support|allow|permi|available|enabled|accept|recogniz)|only support|supports? only|unknown|unexpected|unrecognized|cannot find field|extra[_ ](?:inputs|forbidden)|不支持|不允许|未知参数/i.test(detail);
+        if (record.task === 'playtest' && badOption && (rejected || /invalid|not permitted|无效/i.test(detail))) {
+            for (const key of sampleFields[protocol]) {
+                if (key === 'temperature' || !Object.hasOwn(parameters, key))
+                    continue;
+                const name = key.replace(/([A-Z])/g, '_$1').split('_').join('[\\s_-]*');
+                if (!new RegExp('(?:^|[^\\w])' + name + '(?!\\w)', 'i').test(detail))
+                    continue;
+                delete parameters[key];
+                record.transportNote = tr('接口拒绝了试聊采样参数，已移除该参数重试。') + ' · ' + key;
+                return true;
+            }
+        }
+        if (native && badOption && Array.isArray(body.safetySettings) &&
+            /safety[\s_-]*(?:settings?|threshold)|harm[\s_-]*(?:category|block[\s_-]*threshold)|\bthreshold\b|block[_ -]none/i.test(detail) &&
+            (rejected || /invalid|denied|restricted|reject|not configurable|无效|拒绝/i.test(detail))) {
+            if (body.safetySettings.some(row => obj(row).threshold === 'BLOCK_NONE')) {
+                body.safetySettings = body.safetySettings.map(row => ({ ...obj(row), threshold: 'BLOCK_ONLY_HIGH' }));
+                record.transportNote = '接口拒绝了所选安全阈值，已改用仅拦截高风险内容的设置重试。';
+            }
+            else {
+                delete body.safetySettings;
+                record.transportNote = '接口不支持安全阈值参数，已移除此参数重试。';
+            }
+            return true;
+        }
+        if (protocol !== 'anthropic' && badOption && rejected) {
             if (body.stream_options && /stream_options|include_usage/i.test(detail)) {
                 delete body.stream_options;
                 record.transportNote ||= '接口不支持用量统计参数，已移除此参数重试。';
@@ -797,11 +860,6 @@ var TAModelProviders;
             if (Object.hasOwn(parameters, maxField) && (detail.includes(maxField) || /max[_-]?(?:output|completion)?[_-]?tokens?/i.test(detail))) {
                 delete parameters[maxField];
                 record.transportNote ||= '接口不支持输出上限参数，已使用模型默认值。';
-                return true;
-            }
-            if (native && Array.isArray(body.safetySettings) && /safety[\s_-]*settings?|harm[\s_-]*category|threshold/i.test(detail)) {
-                delete body.safetySettings;
-                record.transportNote ||= '接口不支持安全阈值参数，已移除此参数重试。';
                 return true;
             }
         }
@@ -1622,9 +1680,10 @@ var TAModelProviders;
         const totalTokens = inputTokens + reservedTokens + safetyTokens;
         const contextWindow = positive(capabilities.manual) || positive(capabilities.context);
         const uncertainWindow = !contextWindow;
-        // Legacy requests with no reported window still obey the transport's
-        // character guard. Keep the conservative ceiling for samples and retries.
-        const windowTokens = contextWindow || (scoped ? Math.min(32768, 8192 + reservedTokens) : outputCapOmitted ? 131072 : null);
+        // Planning reads the same manuscript as a single review (transport guard).
+        // A fixed blueprint ceiling lets a smaller reply free space for the input.
+        const windowTokens = contextWindow || (task.startsWith('first-card:') ? Math.min(32768, 8192 + reservedTokens) :
+            task.startsWith('world-blueprint:') || outputCapOmitted ? 131072 : null);
         const remainingTokens = windowTokens === null ? null : windowTokens - totalTokens;
         const uncertainCap = outputCapOmitted && uncertainWindow && scoped;
         const fits = (remainingTokens === null || remainingTokens >= 0) && !uncertainCap;
@@ -1647,6 +1706,7 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
   const languages=['zh','en','ja','ru','ko','th'];
   const row=values=>Object.fromEntries(languages.map((lang,i)=>[lang,values[i]]));
   const phrases=[
+    ['接口拒绝了试聊采样参数，已移除该参数重试。','The provider rejected a playtest sampling option. Retried without it.','試しチャットのサンプリング設定が拒否されたため、その項目を除いて再試行しました。','Сервис отклонил параметр сэмплирования пробного диалога. Запрос повторён без него.','서비스가 테스트 채팅 샘플링 옵션을 거부하여 해당 옵션을 빼고 다시 요청했습니다.','บริการปฏิเสธพารามิเตอร์สุ่มตัวอย่างในการทดลองแชต จึงลองอีกครั้งโดยตัดพารามิเตอร์นั้นออก'],
     ["手动设置","Manual setting","手動設定","Вручную","수동 설정","กำหนดเอง"],
     ["接口目录上报","Model catalog","モデル一覧の報告値","Каталог моделей","모델 목록 보고값","ข้อมูลจากรายการโมเดล"],
     ["本会话实测上限","Observed this session","今回の実測上限","Предел за сеанс","이번 세션 실측 상한","ขีดจำกัดที่พบในเซสชันนี้"],
@@ -1668,6 +1728,7 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
     ['留空跟随接口','Leave blank to use the API limit','空欄なら API の上限を使用','Оставьте пустым для лимита API','비워 두면 API 한도 사용','เว้นว่างเพื่อใช้ขีดจำกัดของ API'],
     ['单次最大输出','Max output','1 回の最大出力','Макс. вывод','최대 출력','ผลลัพธ์สูงสุด'],
     ['跟随接口','Use API default','API に従う','По API','API 기본값','ตามค่าของ API'],
+    ['快捷填入上下文窗口','Quick presets for context window','コンテキスト長のクイック設定','Быстрый выбор размера контекста','컨텍스트 창 빠른 설정','ค่าตั้งล่วงหน้าสำหรับขนาดบริบท'],
     ['快捷填入单次最大输出','Quick presets for maximum output','最大出力のクイック設定','Быстрый выбор лимита вывода','최대 출력 빠른 설정','ค่าตั้งล่วงหน้าสำหรับผลลัพธ์สูงสุด'],
     ['调整单次最大输出','Adjust max output','最大出力を調整','Настроить лимит вывода','최대 출력 조정','ปรับขีดจำกัดผลลัพธ์สูงสุด'],
     ['留空时由模型接口按原生上限输出；遇到截断可手动设为 32768 / 65536 或点下方快捷值。','Leave blank to use the model’s native limit. If replies get cut off, set 32768 / 65536 or pick a preset below.','空欄時はモデルの既定上限で出力します。途切れる場合は 32768 / 65536 を入力するか下のボタンを選んでください。','Оставьте пустым для лимита модели по умолчанию. При обрыве укажите 32768 / 65536 или выберите значение ниже.','비워 두면 모델 기본 상한으로 출력합니다. 잘릴 때는 32768 / 65536을 입력하거나 아래 버튼을 선택하세요.','เว้นว่างเพื่อใช้ขีดจำกัดเดิมของโมเดล หากคำตอบถูกตัดให้ตั้งค่า 32768 / 65536 หรือเลือกค่าด่วนด้านล่าง'],
@@ -1714,6 +1775,7 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
     ['确认','Confirm','確認','Подтвердить','확인','ยืนยัน'],
     ['搜索模型 ID（最多显示 300 个匹配项）','Search model IDs (up to 300 matches shown)','モデル ID を検索（最大 300 件表示）','Поиск по ID модели (до 300 совпадений)','모델 ID 검색(최대 300개 표시)','ค้นหารหัสโมเดล (แสดงผลสูงสุด 300 รายการ)'],
     ['模型服务商已因安全策略拦截本次请求，原稿已保留。请调整措辞或更换模型后重试。','The model provider blocked this request under its safety policy. Your draft is preserved. Adjust the wording or try another model.','モデル提供元の安全ポリシーによりこのリクエストはブロックされました。原稿は保持されています。表現を調整するか別モデルで再試行してください。','Поставщик модели заблокировал запрос по политике безопасности. Черновик сохранён. Скорректируйте формулировку или смените модель.','모델 제공업체의 안전 정책으로 인해 요청이 차단되었습니다. 원고는 보존되었습니다. 표현을 조정하거나 다른 모델로 다시 시도하세요.','ผู้ให้บริการโมเดลบล็อกคำขอนี้ตามนโยบายความปลอดภัย ต้นฉบับยังคงอยู่ โปรดปรับถ้อยคำหรือลองเปลี่ยนโมเดล'],
+    ['接口拒绝了所选安全阈值，已改用仅拦截高风险内容的设置重试。','The provider rejected the selected safety threshold. Retried with only high-risk content blocked.','選択した安全しきい値が拒否されたため、高リスクの内容のみをブロックする設定で再試行しました。','Сервис отклонил выбранный порог безопасности. Запрос повторён с блокировкой только материалов высокого риска.','서비스가 선택한 안전 기준을 거부하여 고위험 콘텐츠만 차단하는 설정으로 다시 요청했습니다.','บริการปฏิเสธเกณฑ์ความปลอดภัยที่เลือก จึงลองใหม่โดยบล็อกเฉพาะเนื้อหาที่มีความเสี่ยงสูง'],
     ['接口不支持安全阈值参数，已移除此参数重试。','The provider does not support safety threshold settings. Retried without them.','API が安全しきい値パラメータに対応していないため、外して再試行しました。','Сервис не поддерживает параметры порогов безопасности. Запрос повторён без них.','서비스가 안전 임계값 옵션을 지원하지 않아 제외하고 다시 요청했습니다.','บริการไม่รองรับพารามิเตอร์ระดับความปลอดภัย จึงลองอีกครั้งโดยไม่ใช้พารามิเตอร์นี้'],
     ['建议在模型设置中降低推理强度（如改为“低”或“关闭”）后重试。','Try lowering Reasoning Effort (e.g. to Low or Off) in Model Settings and retry.','モデル設定で推論強度を下げる（「低」または「オフ」など）してから再試行してください。','Попробуйте снизить уровень рассуждений (например, до «Низкий» или «Выкл») в настройках модели и повторите запрос.','모델 설정에서 추론 강도를 낮춘 뒤(예: 낮음 또는 끄기) 다시 시도해 보세요.','ลองลดระดับการให้เหตุผลในตั้งค่าโมเดล (เช่น เป็น ต่ำ หรือ ปิด) แล้วลองใหม่อีกครั้ง'],
   ];
@@ -1826,7 +1888,14 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
       <p id="model-connect-status" role="status" class="help" data-no-translate>${label('点连接后，从接口列出的模型里选一个。不用手填名称。')}</p>
       <label class="field"><span class="field-label">${label('手动输入模型 ID')}</span><input id="model-id" type="text" data-no-translate autocomplete="off"></label>
       <p id="model-target-profile-note" class="help" role="status" data-no-translate hidden></p>
-      <label class="field"><span class="field-label">${label('上下文窗口（手动，token）')}</span><input id="model-window" type="number" min="1"></label>
+      <label class="field"><span class="field-label">${label('上下文窗口（手动，token）')}</span><input id="model-window" type="number" min="1" placeholder="${label('留空跟随接口')}"></label>
+      <div id="model-window-presets" class="row" role="group" aria-label="${label('快捷填入上下文窗口')}">
+        <button type="button" class="btn btn-small" data-window-preset="">${label('跟随接口')}</button>
+        <button type="button" class="btn btn-small" data-window-preset="32768" data-no-translate>32768</button>
+        <button type="button" class="btn btn-small" data-window-preset="65536" data-no-translate>65536</button>
+        <button type="button" class="btn btn-small" data-window-preset="128000" data-no-translate>128000</button>
+        <button type="button" class="btn btn-small" data-window-preset="200000" data-no-translate>200000</button>
+      </div>
       <label class="field"><span class="field-label">${label('单次最大输出（手动，token）')}</span><input id="model-max-output" type="number" min="1024" max="131072" placeholder="${label('留空跟随接口')}" aria-describedby="model-max-output-help"></label>
       <div id="model-max-output-presets" class="row" role="group" aria-label="${label('快捷填入单次最大输出')}">
         <button type="button" class="btn btn-small" data-output-preset="">${label('跟随接口')}</button>
@@ -1989,15 +2058,17 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
     }
     windowInput.value = model.contextWindow || '';
     outputInput.value = model.maxOutputTokens || '';
-    const paintOutputPresets = () => {
-      const current = outputInput.value.trim();
-      for (const btn of host.querySelectorAll('[data-output-preset]')) {
-        const active = btn.dataset.outputPreset === current;
+    function paintPresets(input,attribute) {
+      const current = input.value.trim();
+      for (const btn of host.querySelectorAll('['+attribute+']')) {
+        const active = btn.getAttribute(attribute) === current;
         btn.setAttribute('aria-pressed', String(active));
         btn.classList.toggle('btn-primary', active);
       }
-    };
-    paintOutputPresets();
+    }
+    const paintWindowPresets = () => paintPresets(windowInput,'data-window-preset');
+    const paintOutputPresets = () => paintPresets(outputInput,'data-output-preset');
+    paintWindowPresets();paintOutputPresets();
     const idleInput = host.querySelector('#model-idle-minutes');
     idleInput.value = model.idleMinutes;
     const paintInfo = () => {
@@ -2199,7 +2270,7 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
         const saved=saveModel(patch);
         windowInput.value=saved.contextWindow || '';
         outputInput.value=saved.maxOutputTokens || '';
-        paintOutputPresets();
+        paintWindowPresets();paintOutputPresets();
         last=connectionValues();
         if (customHeaders) lastHeaders=JSON.stringify(customHeaders);
         if (Object.keys(patch).some(key=>!['reasoningEffort','profile','temperature','contextWindow','maxOutputTokens','prefixCache'].includes(key))) {
@@ -2242,7 +2313,11 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
     allowEmpty.onchange=guardedFlush;
     prefixCache.onchange=guardedFlush;
     proxy.onchange=()=>{desktopPreference=proxy.checked;guardedFlush();};
-    windowInput.oninput=scheduleSettings;
+    windowInput.oninput=()=>{paintWindowPresets();if(windowInput.validity.valid)scheduleSettings();};
+    windowInput.onchange=()=>{paintWindowPresets();guardedFlush();};
+    for (const btn of host.querySelectorAll('[data-window-preset]')) {
+      btn.onclick = () => { windowInput.value = btn.dataset.windowPreset; paintWindowPresets(); guardedFlush(); };
+    }
     // Do not replace a partially typed number with 1024 while the author pauses.
     outputInput.oninput=()=>{paintOutputPresets();if(outputInput.validity.valid)scheduleSettings();};
     outputInput.onchange=()=>{paintOutputPresets();guardedFlush();};
@@ -2252,10 +2327,10 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
     host.querySelector('#set-model').onchange = guardSetting(({target}) => {
       modelId.value = target.value;
       windowInput.value = outputInput.value = '';
-      paintOutputPresets();
+      paintWindowPresets();paintOutputPresets();
       flushSettings();
     });
-    modelId.oninput = () => { windowInput.value=outputInput.value=''; paintOutputPresets(); scheduleTarget(); };
+    modelId.oninput = () => { windowInput.value=outputInput.value=''; paintWindowPresets(); paintOutputPresets(); scheduleTarget(); };
     idleInput.onchange = guardSetting(() => {
       if (!idleInput.validity.valid) { idleInput.reportValidity(); return; }
       flushSettings();
@@ -2345,6 +2420,12 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
       protocol.closest('.field').after(field('model-specific'));
       keyInput.closest('.field').after(field('model-advanced'));
       field('set-model').closest('.field').before(field('model-filter').closest('.field'));
+      for(const input of [windowInput,outputInput]){
+        const label=input.closest('label'),column=document.createElement('div');
+        column.className='field';
+        label.before(column);
+        column.append(label,field(input.id+'-presets'));
+      }
       paintKeyStatus();
       if (api.credentialStatus().opening) api.ready.then(refreshCredentialsForm);
     }

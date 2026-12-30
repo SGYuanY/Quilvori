@@ -54,9 +54,9 @@
         const results=await Promise.allSettled(sides.map(async(key,i)=>{
           const signal=controllers[i].signal;
           if(!current())return;
-          const {text}=await api.chat(comparison[key].modelMessages,{signal,profileId,
+          const {text,record}=await api.chat(comparison[key].modelMessages,{signal,profileId,sampling:comparison[key].sampling,
             label:t('A/B 试聊对比')+' · '+sideName(key),scopeSummary:t('playtest.scope')});
-          if(current())write(key,text);
+          if(current())write(key,text,record);
           return text;
         }));
         if(!current())return {state:'cancelled'};
@@ -112,12 +112,45 @@
     }
     draw();host.append(box);
   }
+  function paintUsage(host,record){
+    const stats=record.usageStats || {};
+    const lines=['inputTokens','outputTokens','cachedInputTokens','cacheWriteTokens']
+      .filter(key=>Number.isFinite(stats[key])).map(key=>t('model.'+key,{count:stats[key]}));
+    if(!lines.length)lines.push(t('未回报用量'));
+    if(record.transportNote)lines.push(record.transportNote);
+    host.textContent=lines.join(' · ');
+  }
+  function paintSampling(host,result){
+    if(!result.samplingDiff.length)return;
+    const table=element('table',null,'ab-sampling'),head=table.createTHead().insertRow();
+    table.dataset.abSampling='';
+    table.createCaption().textContent=t('采样参数与协议生效差异');
+    head.append(element('th',t('采样参数')),...sides.map(key=>element('th',key.toUpperCase()+' · '+result[key].protocol)));
+    const body=table.createTBody();
+    for(const item of result.samplingDiff){
+      const row=body.insertRow();
+      if(item.changed)row.dataset.abChanged='';
+      row.dataset.abParam=item.key;
+      const name=element('th',item.key);name.scope='row';row.append(name);
+      for(const key of sides){
+        const cell=row.insertCell(),param=item[key];
+        if(!param){cell.textContent='—';continue;}
+        cell.dataset.samplingStatus=param.status;
+        const saved=JSON.stringify(param.savedValue);
+        cell.append(element('span',saved.length>64?saved.slice(0,64)+'…':saved),
+          element('small',t(param.reasonKey)+(param.wireValue==null?'':' · '+param.wireField+' = '+param.wireValue)));
+      }
+    }
+    host.append(table);
+  }
   function paintComparison(host,result){
     const {a,b,lore,context,tokenDelta}=result;
     const delta=element('strong',t('ab.tokens',{a:a.totalTokens,b:b.totalTokens,delta:signed(tokenDelta)}),'ab-total');
     delta.dataset.abDelta=String(tokenDelta);host.replaceChildren(delta);
     for(const key of sides){
       const side=result[key];
+      if(side.bareCardRules?.length)host.append(element('small',sideName(key)+' · '+t('assembler.bareRules')+
+        ' · '+side.bareCardRules.map(field=>t('assembler.'+field)).join(' / ')));
       if(side.overLimit)host.append(element('small',sideName(key)+' · '+t('assembler.over',
         {n:side.totalTokens-side.contextWindow}),'assembler-warning'));
     }
@@ -134,6 +167,7 @@
       highlight(pre,context,key);col.append(pre);
     });
     host.append(box);
+    paintSampling(host,result);
   }
   const warnings={
     missing_block:'缺少状态块',unclosed_block:'状态块标签未闭合',multiple_blocks:'发现多个状态块，已取最后一个。',
@@ -197,6 +231,8 @@
     toolbar.insertBefore(toggle,toolbar.querySelector(':scope > .qc-more-trigger'));
     grid.append(panel);
     let baseline=null,busy=false,compared=null,profileId=restore?.profileId ?? '';
+    const choices=restore?.choices ?? {a:{},b:{}},frozen=restore?.frozen ?? {};
+    const pickers=element('div',null,'ab-pair');
     const header=element('header'),title=element('h3',t('A/B 试聊对比'));
     const refresh=button('abRefresh','刷新 A 基线',capture),hide=button('abClose','收起',close);
     refresh.title=t('将当前稿设为新的 A 基线。');
@@ -228,13 +264,14 @@
     }});
     connection.append(model,settings);actions.append(local,run,stop);
     const summary=element('section',null,'ab-summary'),responses=element('section'),status=element('section',null,'ab-status');
-    const outputs={};
+    const outputs={},usage={};
     pair(responses,(col,key)=>{
       const output=element('pre');
       output.dataset.abReply=key;output.dataset.noTranslate='';outputs[key]=output;col.append(output);
+      usage[key]=element('small',null,'help');usage[key].dataset.abUsage=key;col.append(usage[key]);
     });
     status.dataset.abStatus='';responses.append(status);responses.hidden=true;
-    panel.append(header,names,label('playtest.input',prompt),controls,profile,actions,
+    panel.append(header,names,pickers,label('playtest.input',prompt),controls,profile,actions,
       element('p',t('本地对比不发送数据。运行回复会向当前模型发送两份上下文。'),'help'),connection,notice,responses,summary);
 
     function attached(){
@@ -250,27 +287,71 @@
     }
     function setBusy(next){
       busy=next;stop.hidden=!next;
-      for(const el of [prompt,depth,budget,recursion,local,refresh])el.disabled=next;
+      for(const el of [prompt,depth,budget,recursion,local])el.disabled=next;
+      refresh.disabled=next || !!frozen.a;
+      for(const col of pickers.children){
+        col.querySelector('button').disabled=next;
+        for(const select of col.querySelectorAll('select'))select.disabled=next || !!frozen[col.dataset.abSide];
+      }
       responses.setAttribute('aria-busy',String(next));connectionChanged();
     }
     function cancel(){
       runner.stop();setBusy(false);
       notice.textContent=t('已停止，原稿已保留。');
     }
-    const selection=()=>({cardId:getCard()?.id ?? null,bookId:getBook()?.id ?? null,
+    const selection=key=>({...choices[key],cardId:getCard()?.id ?? null,bookId:getBook()?.id ?? null,
+      modelConfig:root.NIJANModel?.load(profileId),
       budget:budget.valueAsNumber,scanDepth:depth.valueAsNumber,recursion:recursion.checked,
       contextWindow:root.NIJANModel?.capabilities?.(profileId).manual || root.NIJANModel?.capabilities?.(profileId).context || 8192});
+    const take=key=>core().captureSideSnapshot(ui().state.lib,selection(key),key==='a'?baseline:undefined);
+    function currentSide(key){
+      const snapshot=frozen[key];
+      if(!snapshot)return take(key);
+      // Keep frozen author data untouched. A newly selected connection can
+      // use different wire names or override sampling in reasoning mode.
+      const config=root.NIJANModel.load(profileId) ?? {};
+      const support=root.TAChatPresetAssembly.resolveSamplingSupport(snapshot.chatPreset,config.protocol,config.providerId,config);
+      return {...snapshot,protocol:support.protocol,sampling:support.wireSampling,samplingSupport:support.rows};
+    }
+    function paintPickers(){
+      pickers.replaceChildren();
+      for(const key of sides){
+        const col=element('div'),snap=frozen[key];
+        col.dataset.abSide=key;
+        const toggle=button('abFreeze',snap?'解冻快照':'冻结快照',()=>{
+          if(busy)return;
+          try{
+            if(frozen[key])delete frozen[key];
+            else{
+              if(!budget.reportValidity() || !depth.reportValidity())return;
+              frozen[key]=take(key);
+            }
+            paintPickers();stale();
+            pickers.querySelector('[data-ab-freeze="'+key+'"]').focus({preventScroll:true});
+          }catch(error){notice.textContent=t(error.message);}
+        });
+        toggle.dataset.abFreeze=key;toggle.setAttribute('aria-pressed',String(!!snap));
+        toggle.setAttribute('aria-label',sideName(key)+' · '+toggle.textContent);
+        // A frozen side must keep showing its actual preset even after library edits.
+        const source=snap?{chatPresets:[snap.chatPreset].filter(Boolean),promptPresets:[snap.preset].filter(Boolean)}:ui().state.lib;
+        col.append(...root.TAContextAssemblerPanel.presetControls(source,snap ?? choices[key],'ab',
+          changes=>{choices[key]=changes;stale();},!!snap),toggle);
+        pickers.append(col);
+      }
+      refresh.disabled=busy || !!frozen.a;
+    }
     function paintNames(){
       const line=(key,card,book)=>{
         const el=element('div');
         el.append(element('b',sideName(key)),element('span',[card?.name,book?.name].filter(Boolean).join(' · ') || t('未命名')));
         return el;
       };
-      names.replaceChildren(line('a',baseline.card,baseline.book),line('b',getCard(),getBook()));
+      names.replaceChildren(line('a',baseline.card,baseline.book),
+        frozen.b?line('b',frozen.b.card,frozen.b.book):line('b',getCard(),getBook()));
     }
     function capture(){
       try{
-        const {cardId,bookId}=selection();
+        const {cardId,bookId}=selection('a');
         baseline=core().captureBaseline(ui().state.lib,cardId,bookId);compared=null;
         responses.hidden=true;summary.replaceChildren();paintNames();
         notice.textContent=t('已拍下 A 基线。修改左侧稿件后即可对比。');
@@ -283,7 +364,7 @@
       recursion.checked=saved?.recursion ?? !!defaults?.recursive_scanning;
       prompt.value=saved?.input ?? '';
       grid.classList.add('ab-split');panel.hidden=false;toggle.setAttribute('aria-expanded','true');
-      setBusy(false);
+      paintPickers();setBusy(false);
       if(saved){
         baseline=saved.baseline;paintNames();
         notice.textContent=t('请重新对比以查看最新改稿。');
@@ -293,6 +374,7 @@
     }
     function close(){
       runner.stop();busy=false;baseline=null;compared=null;
+      for(const key of sides){delete frozen[key];choices[key]={};}
       grid.classList.remove('ab-split');panel.hidden=true;toggle.setAttribute('aria-expanded','false');
       toggle.focus({preventScroll:true});toggle.scrollIntoView({block:'nearest'});
     }
@@ -304,7 +386,7 @@
       }
       responses.hidden=true;summary.replaceChildren();notice.textContent='';compared=null;
       try{
-        const result=core().compareAssembly(baseline,ui().state.lib,selection(),prompt.value);
+        const result=core().compareSides(currentSide('a'),currentSide('b'),prompt.value);
         compared=result.b;
         paintNames();paintComparison(summary,result);return result;
       }catch(error){notice.textContent=t(error.message);}
@@ -313,9 +395,12 @@
       const result=compare(true);
       if(!result)return;
       setBusy(true);status.replaceChildren();responses.hidden=false;
-      for(const key of sides)outputs[key].textContent='';
+      for(const key of sides)outputs[key].textContent=usage[key].textContent='';
       notice.textContent=t('playtest.running');
-      const reply=await runner.run(result,(key,text)=>{outputs[key].textContent=text;},attached,profileId);
+      const reply=await runner.run(result,(key,text,record)=>{
+        outputs[key].textContent=text;
+        if(record)paintUsage(usage[key],record);
+      },attached,profileId);
       if(!attached() || reply.state==='cancelled' || compared!==result.b || !recheck())return;
       setBusy(false);
       if(reply.state==='unavailable'){responses.hidden=true;notice.textContent=t('playtest.noModel');return;}
@@ -334,7 +419,7 @@
     function recheck(){
       if(!compared)return false;
       try{
-        if(core().currentInput(compared,ui().state.lib,selection(),prompt.value))return true;
+        if(frozen.b || core().currentInput(compared,ui().state.lib,selection('b'),prompt.value))return true;
       }catch{ /* Missing or replaced works also invalidate a running comparison. */ }
       stale();return false;
     }
@@ -353,13 +438,14 @@
       if(panel.contains(input)){
         if([prompt,budget,depth,recursion].includes(input))stale();
         return;
-      }else if(!input.matches('[data-field],[data-book-field],[data-greet],#attach-book,[data-toggle],.chip,.chip-input,[data-drop-greet],#add-greet'))return;
+      }else if(!input.matches('[data-field],[data-book-field],[data-greet],#attach-book,[data-toggle],.chip,.chip-input,[data-drop-greet],#add-greet,[data-depth-prompt],[data-depth-value],[data-depth-role]'))return;
       if(!compared || recheck())paintNames();
     }
     stage.addEventListener('input',invalidate,listen);
     stage.addEventListener('change',invalidate,listen);
     stage.addEventListener('click',event=>{
       if(event.target.matches('[data-toggle],.chip,[data-drop-greet],#add-greet'))invalidate(event);
+      if(event.target.matches('[data-clear-depth-prompt]') && attached())recheck();
     },listen);
     stage.addEventListener('keydown',event=>{
       if(event.key==='Enter' && event.target.matches('.chip-input'))invalidate(event);
@@ -369,7 +455,7 @@
     const removed=new MutationObserver(()=>{if(!panel.isConnected || !toggle.isConnected)dispose();});
     for(const parent of [stage.parentNode,stage,grid,toolbar])if(parent)removed.observe(parent,{childList:true});
     function snapshot(){
-      return !baseline || panel.hidden?null:{baseline,profileId,input:prompt.value,budget:budget.value,depth:depth.value,recursion:recursion.checked};
+      return !baseline || panel.hidden?null:{baseline,profileId,choices,frozen,input:prompt.value,budget:budget.value,depth:depth.value,recursion:recursion.checked};
     }
     function dispose(){
       if(lifetime.signal.aborted)return;

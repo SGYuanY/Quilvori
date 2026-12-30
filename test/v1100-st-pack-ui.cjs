@@ -238,7 +238,8 @@ suite('v1100-st-pack',async({win,open,run,click,wait,input,download})=>{
   assert.equal((await pack(characterPack)).regexScripts.some(row=>row.scriptName.startsWith('Salute')),false);
 
   await run(()=>TAI18n.save({lang:'en'}));
-  await open('prompts');await input('#blocks textarea','An edited prompt.');await run(()=>TAUI.flush());
+  await open('prompts');await click('[data-prompts-tab="legacy"]');
+  await input('#blocks textarea','An edited prompt.');await run(()=>TAUI.flush());
   const prompt=(await pack()).promptPresets[0];
   assert.equal(prompt.stOrderCharacterId,0);
   assert.equal(prompt.blocks[0].content,'An edited prompt.');

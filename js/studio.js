@@ -614,8 +614,7 @@ function createStudioState(ctx) {
     const active=sessionGuard(s,++ctx.revision);
     ctx.committedDraft=null;
     const controller=ctx.controller=new AbortController(),signal=controller.signal;
-    s.busy = true;
-    s.allowClear = false;
+    s.busy = true;s.allowClear = false;
     try {
       status(label);
       refresh();
@@ -627,9 +626,10 @@ function createStudioState(ctx) {
         else status(error.message);
         const record=root.NIJANModel.recordFor?.(signal);
         if(record){data().failedRecordId=record.id;if(record.recovery){data().recoveryRecordId=record.id;data().recoveryPreserved=false;}}
-        UI().toast(statusText(),{kind:'error',...(record && {taskId:record.id, action:{
-          label:UI().t('原始结果（排查用）'),onClick:()=>openTaskReply(record.id),
-        }})});
+        const budget=/^budget-(?:uncertain|exceeded)$/.test(error?.code) && !record?.output && !record?.reasoning;
+        UI().toast(statusText(),{kind:'error',taskId:record?.id,settings:budget,action:budget
+          ? {label:UI().t('打开模型设置'),onClick:()=>UI().openSettings({focus:'model-window',profileId})}
+          : record && {label:UI().t('原始结果（排查用）'),onClick:()=>openTaskReply(record.id)}});
         if (error.code === "needs-input") {
           if (startMode === "create") {
             if(root.TAStore.idKey(s.creationBatchId)===root.TAStore.idKey(historyBatch))rememberCreation("assistant", error.message);
@@ -1408,7 +1408,7 @@ function syncPairSelection(s,p){
     if(s.continuing)s.continuationMessages=s.pairMessages;
     sessions().switchWriting(s,'refineProject');
     s.writingSelections=[];s.writingDraftId=null;s.writingDraftRevision=null;s.writingSelectionEdited=false;
-    s.continuing=false;s.refineProject=null;s.pairMessages=[];delete s.detachedTarget;delete p.batch;
+    s.continuing=false;s.refineProject=null;s.pairMessages=[];delete s.detachedTarget;delete p.batch;delete p.batchOff;
   }
   if(s.mode==='pair')ensureProject(s);
   if(!sameChoice(s.bookId,p.bookId)){s.entries=[];s.focus='';}
@@ -2109,11 +2109,13 @@ function keepPendingReview(s,messages){
   const pending=plan=>plan.operations.some(op=>!op.applied && !op.rejected);
   const plans=s.plans.filter(plan=>sessions().editFor(plan,p)?pending(plan) || plan.editBefore?.length:
     plan.task==='pair-review' && sameChoice(plan.pair.cardId,p.cardId) &&
-    sameChoice(plan.pair.bookId,p.bookId) && (pending(plan) || plan.result.omittedDetails?.some(item=>item.retry) ||
+    sameChoice(plan.pair.bookId,p.bookId) && (root.TAStore.sameId(plan.id,p.batch?.previewId) ||
+      pending(plan) || plan.result.omittedDetails?.some(item=>item.retry) ||
       !plan.operations.length && (plan.result.suggestions?.length || plan.result.lockedSkipped?.length || plan.pair.intent==='clarify')));
-  if(!plans.length && !p.note && !p.writeScope && p.entries===null && !s.selection && !s.instruction && s.editReferences?.mode!=='selected')return;
+  if(!p.batch && !p.batchOff && !plans.length && !p.note && !p.writeScope && p.entries===null && !s.selection && !s.instruction && s.editReferences?.mode!=='selected')return;
   messages.push({...sessions().editForm(s),kind:'pending',editKind:s.kind,editEntries:s.entries,
-    role:'user',text:p.note,entries:p.entries,writeScope:p.writeScope ?? null,
+    role:'user',text:p.note,entries:p.entries,writeScope:p.writeScope ?? null,...(p.batch && {batch:p.batch}),
+    ...(p.batchOff===true && {batchOff:true}),
     plans:plans.map(plan=>({...plan,result:{...plan.result,rawReply:undefined}}))});
 }
 function restorePendingReview(s,row,card,book){
@@ -2123,6 +2125,7 @@ function restorePendingReview(s,row,card,book){
   if(typeof draft.text==='string')p.note=draft.text;
   if(typeof draft.instruction==='string')s.instruction=draft.instruction;
   if(!card && !book)return;
+  if(draft.batchOff===true)p.batchOff=true;
   if(Array.isArray(draft.entries) && book)p.entries=draft.entries;
   if(draft.writeScope && Array.isArray(draft.writeScope.cardFields) && Array.isArray(draft.writeScope.entryIds))
     p.writeScope=draft.writeScope;
@@ -3498,6 +3501,8 @@ function createStudioControls(ctx) {
     for(const picker of document.querySelectorAll('[data-studio-request],[data-polish-picker]'))
       root.TAProfilePicker.refresh(picker,picker.hasAttribute('data-polish-picker')?s.polishProfileId:profileId,!available || s.busy);
     root.TAPairReviewPanel?.paintConnection?.(!available || s.busy);
+    root.TAPairBatchPanel?.paintConnection?.(!available || s.busy);
+    root.TACreationAdaptive?.paintConnection?.(!available || s.busy);
     const model = available && api.load().model;
     document.getElementById("ai-connection").textContent =
       model || UI().t(status.opening ? "正在解锁保存的密钥…" : "连接模型");

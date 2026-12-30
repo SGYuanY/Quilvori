@@ -3,6 +3,7 @@ import {webcrypto} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
+import {uiRuns} from '../scripts/test-ui.mjs';
 
 const read = name => readFileSync(new URL('../' + name, import.meta.url), 'utf8');
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -73,6 +74,193 @@ function fixture(stored = {
     last: () => env.NIJANModel.history().at(-1),
   };
 }
+
+test('UI shards partition the full schedule once and keep every restart pair in order', () => {
+  const all = uiRuns([]), shards = [1, 2, 3, 4].map(i => uiRuns(['--shard', i + '/4']));
+  assert.deepEqual(shards.flat().sort(), all.slice().sort());
+  assert.equal(new Set(all.map(([phase]) => phase)).size, all.length);
+  const entries = Map.groupBy(all, ([, entry]) => entry);
+  let index = 0;
+  for (const [entry, group] of entries) {
+    assert.deepEqual(shards[index++ % 4].filter(([, file]) => file === entry), group);
+  }
+  for (const name of ['first-card', 'v1140-wave1', 'v1160-batch16c']) {
+    assert.deepEqual(uiRuns([name]).map(([phase]) => phase), [name, name + '-restart']);
+  }
+  assert.deepEqual(uiRuns(['--shard=2/4', '--force-prefers-reduced-motion']), shards[1]);
+  for (const args of [['--shard'], ['--shard=0/4'], ['--shard=2/1'], ['--shard=-1/4'], ['--shard=1/0'],
+    ['--shard=1/2/3'], ['--shard', 'a/b'], ['--shard=1/4', '--shard=2/4'], ['first-card', '--shard=1/4']])
+    assert.throws(() => uiRuns(args), /shard/);
+});
+
+test('unknown context permits automatic long pair planning but a stripped cap or a small known window blocks it', async () => {
+  const {env, model, pair, providers, queue, calls, history} = fixture();
+  const card = {id: 0, name: 'Pilot', description: '海'.repeat(9000)};
+  const ctx = {...pair.manuscripts(card, null), intent: 'revise', instruction: 'Polish', language: 'zh'};
+  const selection = {};
+  assert.ok(providers.estimatePayload(card.description) > 10316);
+  assert.equal(env.TAPairBatchPanel.wants(selection, ctx), true);
+  assert.equal(model.requestLimit(), 350000);
+  queue.push(chat({summary: 'Review', groups: [{title: 'One', rationale: 'Style', cardFields: ['description'],
+    entryIds: [], allowAddEntries: false}]}));
+  await env.TAPairBatchPanel.plan(selection, ctx, undefined, [], (_, op) => op(new AbortController().signal, () => true),
+    () => true, () => true);
+  assert.equal(selection.batch.snapshot.status, 'awaiting_confirm');
+  assert.equal(calls.length, 1);
+  assert.ok(JSON.stringify(calls[0].body).includes(card.description));
+  queue.push(Response.json({error: {message: 'max_completion_tokens unsupported'}}, {status: 400}));
+  await assert.rejects(model.runTask('pair-review:plan', ctx), {code: 'budget-uncertain'});
+  assert.equal(calls.length, 2);
+  model.save({contextWindow: 8192});
+  await assert.rejects(model.runTask('pair-review:plan', ctx), {code: 'budget-exceeded'});
+  assert.equal(calls.length, 2);
+  assert.deepEqual(plain(history.list().slice(0, 2).map(row => row.settings)), [true, true]);
+  assert.equal(history.task({id: 'unrelated', status: 'error', errorCode: 'bad-output'}).settings, false);
+});
+
+test('blueprint shrinking releases input capacity without weakening sample and known-window guards', () => {
+  const {providers: p} = fixture();
+  const report = (task, measuredInputTokens, cap, capabilities = {manual: 0, context: 0}) =>
+    p.checkRequestBudget({protocol: 'chat', task, measuredInputTokens, body: {max_tokens: cap}, capabilities});
+  const outline = 'world-blueprint:outline', entry = 'world-blueprint:entry';
+  for (const task of [outline, entry, 'world-blueprint:entry-continue']) {
+    assert.equal(report(task, 10000, 8192).fits, true);
+    assert.equal(report(task, 10000, 0).status, 'pause');
+    assert.equal(report(task, 10000, 8192, {context: 16384}).fits, false);
+  }
+  const large = report(outline, 119000, p.outlineAllowance(12));
+  assert.equal(large.windowTokens, 131072);assert.equal(large.status, 'shrink');
+  assert.equal(report(outline, 119000, p.outlineAllowance(p.outlineBatch(12))).fits, true);
+  const reduced = p.smallerEntryLimit(report(entry, 119000, 16384));
+  assert.ok(reduced >= 4096 && reduced < 16384);
+  assert.equal(report(entry, 119000, reduced).remainingTokens, 0);
+  assert.equal(report('pair-review:plan', 20000, 8192).windowTokens, null);
+  assert.equal(report('pair-review:plan', 20000, 8192, {context: 16384}).fits, false);
+  assert.equal(report('first-card:draft', 9000, 4096).windowTokens, 12288);
+  assert.equal(report('first-card:draft', 9000, 4096).fits, false);
+  assert.equal(report('first-card:draft', 1000, 0).status, 'pause');
+});
+
+test('large unknown-window blueprints plan every slot and shrink the wire reply at the 128K boundary', async () => {
+  const {env, model, lib, providers} = fixture();
+  vm.runInContext(read('js/record-edits.js'), env);
+  env.TALibraryDB = {identity: () => 'blueprint', database: () => null};
+  model.save({contextWindow: 0, maxOutputTokens: 65536, reasoningEffort: 'none'});
+  const bp = env.TAWorldBlueprint, sent = [];
+  const rows = Array.from({length: 12}, (_, id) => ({id, category: 'Port', comment: 'Port ' + id, constant: false,
+    keys: ['pier' + id], position: 'before_char', depth: 4, order: id, length: 'deep', summary: 'Tide'}));
+  const project = bp.project({title: 'Bay', overview: '海'.repeat(84000), rows});
+  env.fetch = async (_, {body}) => {
+    const wire = JSON.parse(body), {reference, current} = JSON.parse(wire.messages.at(-1).content);
+    sent.push({current, cap: wire.max_completion_tokens, input: providers.estimatePayload(body)});
+    assert.equal(reference.directory.length, rows.length);
+    assert.equal(reference.overview, project.overview);
+    const reply = current.stage === 'outline'
+      ? {rows: reference.directory.slice(current.offset, current.offset + current.count)}
+      : {content: 'Completed'};
+    return Response.json(chat(reply));
+  };
+  await bp.outline(project, lib);
+  assert.ok(sent[0].current.count < 12);
+  assert.equal(sent.reduce((n, row) => n + row.current.count, 0), 12);
+  for (const row of project.rows.slice(0, -1))Object.assign(row, {state: 'done', content: 'Earlier'});
+  await bp.queue(project, () => lib).run();
+  assert.equal(project.rows.at(-1).content, 'Completed', project.rows.at(-1).error);
+  assert.ok(sent.at(-1).cap >= 4096 && sent.at(-1).cap < 16384);
+  for (const {input, cap} of sent)assert.ok(input > 8000 && input + Math.ceil(input * .05) + cap <= 131072);
+});
+
+test('Studio offers the failed profile window setting only when budget preflight received no answer', async () => {
+  const {env} = fixture();
+  let toast, opened, record;
+  Object.assign(env.TAUI, {toast: (_, options) => { toast = options; }, openSettings: opts => { opened = opts; }});
+  Object.assign(env, {TALibraryDB: {identity: () => 'lib'}, sessionStorage: {setItem() {}}, queueSession() {},
+    document: {getElementById: () => null, querySelectorAll: () => []}, NIJANModel: {recordFor: () => record}});
+  const execute = vm.runInContext('const root=globalThis;\n' + read('src/studio/state.js') +
+    '\nstudioSession.state={...initial(),mode:"edit"};execute', env);
+  for (const code of ['budget-uncertain', 'budget-exceeded']) {
+    for (record of [undefined, {id: 'preflight'}, {id: 'partial', output: 'text'}, {id: 'reasoning', reasoning: 'note'}]) {
+      await execute('Review', () => { throw Object.assign(Error('Limit'), {code}); }, '', 'other');
+      assert.equal(toast.taskId, record?.id);
+      if (record?.output || record?.reasoning)assert.equal(toast.action.label, '原始结果（排查用）');
+      else {
+        assert.equal(toast.action.label, '打开模型设置');
+        opened = null;toast.action.onClick();
+        assert.deepEqual(plain(opened), {focus: 'model-window', profileId: 'other'});
+      }
+    }
+  }
+});
+
+test('R10-P3-01 pending refine receipts settle independently of the shared active session pointer', async () => {
+  for (const scenario of ['background', 'active', 'changed-before', 'changed-during']) {
+    const {env, lib} = fixture(), pointer = 'quilvori.creation.active.v1', receipts = new Map();
+    env.sessionStorage = {getItem: key => receipts.get(key) ?? null, setItem: (key, value) => receipts.set(key, value)};
+    env.TALibraryDB = {identity: () => 'lib'};
+    vm.runInContext(read('src/storage/creation-sessions-panel.js'), env);
+    const panel = env.TACreationSessionsPanel, pending = Promise.withResolvers();
+    const stamp = '2026-06-01T00:00:00.000Z', project = {id: 0, stamp}, refineProject = {id: 'pair'};
+    const s = {project, refineProject, active: 'refineProject'}, ctx = {state: s, historyEpoch: 1};
+    const slot = row => row.active, payload = {id: 'pair', title: 'Refine'};
+    const durable = {...payload, updatedAt: '2026-06-01T00:00:01.000Z'};
+    env.TACreationSessions = {normalize: row => row, save: () => pending.promise, reopen: async id => {
+      if (scenario === 'changed-during')env.localStorage.setItem(pointer, 'other');
+      return {session: id === 0 ? {id: 0, updatedAt: stamp} : durable};
+    }};
+    env.localStorage.setItem(pointer, '0');
+    const write = panel.commitQueued(ctx, s, refineProject, payload, pointer, slot, 1, 'lib', assert.fail);
+    const restored = plain(s);
+    if (scenario === 'background')restored.active = 'project';
+    if (scenario === 'changed-before')env.localStorage.setItem(pointer, 'other');
+    ctx.historyEpoch++;
+    await panel.restorePointer(ctx, lib, restored, pointer, slot, assert.fail);
+    pending.resolve(durable);await write;
+    const receipt = JSON.parse(receipts.get(pointer));
+    assert.equal(receipt.refineProject.pending, undefined);
+    assert.equal(receipt.refineProject.stamp, durable.updatedAt);
+    assert.equal(restored.refineProject.stamp, durable.updatedAt);
+    assert.equal(receipt.project.stamp, stamp);
+    assert.equal(env.localStorage.getItem(pointer), scenario === 'active' ? 'pair' : scenario === 'background' ? '0' : 'other');
+  }
+});
+
+test('shared draft separation waits for this tab’s view save and still rejects a newer peer revision', async () => {
+  for (const scenario of ['pending', 'debounced', 'peer', 'switched']) {
+    const {env} = fixture(), gate = Promise.withResolvers();
+    env.TALibraryDB = {identity: () => 'lib'};
+    vm.runInContext(read('src/storage/creation-sessions-panel.js'), env);
+    const panel = env.TACreationSessionsPanel, meta = {id: 0, stamp: 'before'};
+    const s = {project: meta, plans: [], creationBatchId: 0};
+    const ctx = {state: s, historyEpoch: 1, revision: 1, sessionDirty: scenario === 'debounced'};
+    let live = {id: 0, updatedAt: 'before', messages: []}, writes = 0;
+    env.TACreationSessions = {
+      normalize: row => row, get: async () => live,
+      async save(row, expected) {
+        assert.equal(expected, live.updatedAt);
+        live = {...row, updatedAt: ++writes === 1 ? 'view' : 'split'};
+        if (writes === 1)await gate.promise;
+        return live;
+      },
+    };
+    const flushPersist = () => {
+      ctx.sessionDirty = false;
+      return ctx.pendingSession ??= panel.commitQueued(ctx, s, meta, live, 'ptr', () => 'project', 1, 'lib', assert.fail);
+    };
+    env.NIJANStudio = {flushPersist};
+    if (!ctx.sessionDirty)flushPersist();
+    if (scenario === 'peer')ctx.pendingSession.then(() => { live = {...live, updatedAt: 'peer'}; });
+    const action = panel.separate(ctx, s, meta, next => ({id: 0, drafts: {creationBatchId: next.creationBatchId}}));
+    if (scenario === 'switched')ctx.revision++;
+    gate.resolve();
+    if (scenario === 'peer' || scenario === 'switched') {
+      await assert.rejects(action, scenario === 'peer' ? {code: 'session-conflict'} : /资料库已变化/);
+      assert.equal(s.creationBatchId, 0);assert.equal(writes, 1);
+    } else {
+      assert.equal(await action, true);
+      assert.equal(meta.stamp, 'split');assert.equal(writes, 2);assert.notEqual(s.creationBatchId, 0);
+    }
+  }
+});
 
 test('R6 Fix 1: blank maxOutputTokens omits artificial ceilings on long tasks and continuations across protocols and efforts', async () => {
   const protocols = [
@@ -295,10 +483,12 @@ test('R6 Fix 4: replacement allows empty arrays for optional array fields and re
     }],
   }));
   await assert.rejects(model.runTask('pair-review', ctx), /pair\.invalidValue/);
-  assert.equal(last().error, '模型建议清空栏位或写入了错误的格式，请重新拟稿。');
+  assert.equal(last().error, '模型建议清空栏位或写入了错误的格式，请重新拟稿。 · changes[0] · character / 0 / description');
+  assert.doesNotMatch(last().error, /Harbor pilot|Oops|Clear description/);
   assert.doesNotMatch(last().error, /pair\.invalidValue/);
   const msg = history.list('ai').find(row => row.taskId === last().id);
   assert.ok(msg && !msg.error.includes('pair.invalidValue') && msg.error.includes('模型建议清空栏位'));
+  assert.equal(msg.error,last().error);
 });
 
 test('R6 Fix 5: all new user-facing phrases have six matching translations with consistent placeholders', () => {

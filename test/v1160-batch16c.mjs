@@ -374,7 +374,12 @@ test('177-entry paired review confirms once, restores, switches writer and split
   f.respond=data=>data.writeScope.entryIds.includes(0)?success(data):reply('{"suggestions":[','length',4096);
   await act('confirm');
   assert.equal(selection.batch.snapshot.status,'failed',JSON.stringify(f.alerts));
-  assert.equal(calls.length,3);
+  // Every enabled group now runs even after a truncated reply. Only the
+  // first succeeds, so all remaining groups must be independently recoverable.
+  const initial=groups.length; // planning + all except the disabled last group
+  assert.equal(calls.length,initial);
+  assert.deepEqual(calls.slice(1).flatMap(c=>c.input.writeScope.entryIds),approved);
+  assert.deepEqual(copy(selection.batch.snapshot.groups.slice(1,-1).map(g=>g.status)),Array(initial-2).fill('failed'));
   const first=copy(s.plans[0].operations),failed=selection.batch.snapshot.groups[1];
   assert.equal(failed.status,'failed');assert.equal(first.length,2);
   assert.equal(first[0].after,'New pier.');
@@ -382,19 +387,22 @@ test('177-entry paired review confirms once, restores, switches writer and split
   assert.doesNotMatch(JSON.stringify(selection.batch),secrets);
   s=copy(s);s.pairSelection.profileId='B';
   await act('retry',failed.id);
-  assert.equal(calls.length,4);assert.equal(calls.at(-1).wire.model,'writer-B');
-  assert.deepEqual(calls[3].input.writeScope,calls[2].input.writeScope);
+  assert.equal(calls.length,initial+1);assert.equal(calls.at(-1).wire.model,'writer-B');
+  assert.deepEqual(calls[initial].input.writeScope,calls[2].input.writeScope);
   assert.deepEqual(copy(s.plans[0].operations),first);
   f.respond=success;await act('split',failed.id);
+  assert.equal(calls.length,initial+3);
+  assert.equal(s.pairSelection.batch.snapshot.status,'failed');
+  await act('retryFailed');
   const {snapshot}=s.pairSelection.batch;
   assert.equal(snapshot.status,'completed',JSON.stringify([s.pairSelection.batch.error,f.alerts]));
   assert.equal(snapshot.groups.at(-1).enabled,false);
-  const halves=calls.slice(4,6).map(c=>c.input.writeScope.entryIds);
+  const repairs=calls.slice(initial+1),halves=repairs.slice(0,2).map(c=>c.input.writeScope.entryIds);
   assert.deepEqual(halves.flat(),copy(failed.entryIds));assert.ok(Math.abs(halves[0].length-halves[1].length)<=1);
-  assert.ok(calls.slice(4).every(c=>c.wire.model==='writer-B' && c.wire.max_completion_tokens===16384 &&
+  assert.ok(repairs.every(c=>c.wire.model==='writer-B' && c.wire.max_completion_tokens===16384 &&
     c.input.batch.safeOutputTokens===model.outputBudget('pair-review','B').safeOutputTokens));
   for(const c of calls)assert.deepEqual(c.input.book,calls[0].input.book);
-  assert.deepEqual([calls[1],...calls.slice(4)].flatMap(c=>c.input.writeScope.entryIds),approved);
+  assert.deepEqual([calls[1],...repairs].flatMap(c=>c.input.writeScope.entryIds),approved);
   const [preview]=s.plans;
   assert.equal(s.plans.length,1);assert.deepEqual(copy(preview.operations.slice(0,2)),first);
   assert.deepEqual(copy(preview.operations.slice(1).map(op=>op.entryId)),approved);
@@ -545,7 +553,11 @@ test('16A–16C blueprint, drafting, review and budget captions retain every pla
     '依次写骨架、主开场和对话、备用开场及可选指令。','每批单独请求并保存。已分批的模块不再额外接力润色。',
     '重试本阶段','继续剩余批次','跳过本批并继续','单条仍被截断，请降低密度或重试。','转为 AIMD 分批续写',
     '分批规划精修','等待确认分组','确认并分批执行','放弃本次规划','等待执行','执行中','已暂停','已停止',
-    '本批失败','重试本批','折半拆批重试','允许新增条目','规划联合精修分组','pair.batchHint','pair.batchFilter','pair.batchCost',
+    '本批失败','重试本批','折半拆批重试','允许新增条目','规划联合精修分组','pair.batchHint','pair.batchOffHint','pair.batchFilter','pair.batchCost',
+    '本批已跳过','跳过本批','重新执行本批','本批补充说明（可留空）','按以上设置重试','按以上设置折半重试',
+    '继续未完成批次','重试全部失败批','pair.batchCounts','调整模型重试','减半批量重试',
+    '可先采纳其他批次的修改。请保留下方预览，直到补救结束。放弃规划会移除分组，已生成的预览仍会保留。',
+    '接口拒绝了所选安全阈值，已改用仅拦截高风险内容的设置重试。',
     '手动设置','接口目录上报','本会话实测上限','保守默认值','创作长卡时，优先选择上下文窗口充足、单次输出较长且支持分批续写的模型。',
     'model.batchBudget','model.observedPeak','model.estimatedPeak','本会话截断估算（无用量）','继续生成剩余目录','bp.outlinePending',
     '蓝图或目标已变化，请重新生成目录。',
@@ -553,6 +565,7 @@ test('16A–16C blueprint, drafting, review and budget captions retain every pla
     '草稿缺少分批断点，无法安全续写。请另起一稿、定向改稿或清除断点。'
   ];
   const placeholders=text=>text.match(/\{\{[^{}]+\}\}|\{[A-Za-z_]\w*\}/g)?.sort() || [];
+  assert.deepEqual(placeholders(catalog['pair.batchOffHint'].zh),['{count}']);
   for(const key of keys){
     const row=catalog[key];
     assert.ok(row,key);

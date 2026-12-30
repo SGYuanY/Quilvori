@@ -14,6 +14,7 @@
   type Persona = {id?: WorkId; name?: string; description?: string; title?: string; position?: number; depth?: number; role?: number};
   type Preset = Parameters<typeof TAPromptPresets.presetToExport>[0] & {id?: WorkId};
   type Input = {card?: LibraryCard | null; book?: (LibraryBook & {entries: LibraryEntry[]}) | null; persona?: Persona | null;
+    chatPreset?:TAChatPresets.ChatPresetDocument|null; scopeId?:WorkId|null; trigger?:string;
     preset?: Preset | null; messages?: readonly Message[]; dialogue?: string; contextWindow?: number; budget?: number;
     scanDepth?: number; recursion?: boolean; storyScene?: unknown; greetingIndex?: number; tokenProfile?: string};
   const app = globalThis as typeof globalThis & {
@@ -55,7 +56,8 @@
   }
 
   function assemble(input: Input = {}) {
-    const {card,preset,persona} = input;
+    const {card,preset,persona,chatPreset} = input;
+    const native=chatPreset && TAChatPresetAssembly.sequence(chatPreset,input.scopeId,input.trigger,card);
     const book=app.TAFormats.statusBook(card,input.book);
     const profile = persona && app.TAPersonas.writing(persona);
     const character = card?.name || 'Character', player = profile?.name || 'User';
@@ -105,12 +107,13 @@
         } else {
           const depth = slot === 'at_depth' ? nonnegative(entry.depth,4) : undefined;
           add(worldCategory(entry),slot,{id:book?.id,itemId:entry.id,field:'entry',name:book?.name},label,text,
-            depth === undefined ? 'system' : roleOf(entry.stSettings?.role),undefined,depth);
+            depth === undefined ? 'system' : roleOf(entry.stSettings?.role),undefined,depth,
+            native && depth!==undefined?entry.order:undefined);
         }
       }
     }
     for (const outlet of outlets.values()) outlet.text = outlet.entries.map(entry=>entry.text).join('\n');
-    if (preset) {
+    if (preset && !native) {
       const prompts = TAPromptPresets.presetToExport(preset).prompts;
       for (const [i, prompt] of prompts.entries()) {
         if (!prompt.enabled) continue;
@@ -127,9 +130,25 @@
     }
     const cardField = (field: 'system_prompt'|'description'|'personality'|'scenario'|'post_history_instructions', slot: string) =>
       add('card',slot,{id:card?.id,field,name:card?.name},field,card?.[field],'system','assembler.'+field);
-    for (const field of ['system_prompt','description','personality','scenario'] as const) cardField(field,'card');
-    cardField('post_history_instructions','card_post');
-    if (persona && profile?.description) {
+    const bareCardRules:string[]=[];
+    if(!native){
+      for (const field of ['system_prompt','description','personality','scenario'] as const) cardField(field,'card');
+      cardField('post_history_instructions','card_post');
+      if(!preset)for(const field of ['system_prompt','post_history_instructions'] as const)
+        if(card?.[field]?.trim())bareCardRules.push(field);
+    }else{
+      for(const field of ['description','personality','scenario'] as const)cardField(field,field);
+    }
+    const note=card?.stMetadata?.extensions?.depth_prompt;
+    if(card && card.depthPromptState!=='cleared' && note && typeof note==='object'){
+      const dp=note as Fields;
+      if(typeof dp.prompt==='string' && dp.prompt.trim()){
+        add('card','at_depth',{id:card.id,field:'depth_prompt',name:card.name},'depth_prompt',dp.prompt,
+          roleOf(dp.role),'assembler.depth_prompt',nonnegative(dp.depth,4));
+        if(!native && !preset)bareCardRules.push('depth_prompt');
+      }
+    }
+    if (persona && profile?.description && (!native || native.parts.some(p=>'marker' in p && p.marker==='personaDescription'))) {
       const position = persona.position ?? 0;
       const depth = position===4 || position===9 ? nonnegative(persona.depth,2) : undefined;
       const slot = depth!==undefined ? 'at_depth' : ({1:'persona_after',2:'persona_above_note',3:'persona_below_note'}[position] ?? 'persona_before');
@@ -143,21 +162,57 @@
         roleOf(message.role),message.name ? undefined : 'assembler.history');
 
     const blocks: Block[] = [];
-    for (const slot of ['preset_before','before_char','persona_before','card','persona_after','after_char','before_em','examples',
-      'after_em','before_an','persona_above_note','author_note','persona_below_note','after_an'])
-      for (const block of slots.get(slot) ?? []) blocks.push(block);
-    const turns = slots.get('history') ?? [], injections = slots.get('at_depth') ?? [];
-    const roleOrder = {assistant:0,user:1,system:2};
-    // Iterate the chronological history once. Depth zero follows the last real message.
-    injections.sort((a,b)=>b.depth!-a.depth! || (a.order??100)-(b.order??100) || roleOrder[a.role]-roleOrder[b.role] ||
-      Number(b.category==='preset')-Number(a.category==='preset'));
-    let next = 0;
-    for (let i=0;i<=turns.length;i++) {
-      while (injections[next] && injections[next]!.depth! >= turns.length-i) blocks.push(injections[next++]!);
-      const turn = turns[i]; if (turn) blocks.push(turn);
+    const append=(...names:string[])=>{
+      for(const name of names)for(const block of slots.get(name) ?? [])blocks.push(block);
+    };
+    function insertHistory(show:boolean){
+      const turns=show?slots.get('history') ?? []:[],injections=slots.get('at_depth') ?? [];
+      const roleOrder={assistant:0,user:1,system:2};
+      injections.sort((a,b)=>b.depth!-a.depth! || (a.order??100)-(b.order??100) || roleOrder[a.role]-roleOrder[b.role] ||
+        (native?0:Number(b.category==='preset')-Number(a.category==='preset')));
+      // Iterate the chronological history once. Depth zero follows the last real message.
+      let next=0;
+      for(let i=0;i<=turns.length;i++){
+        while(injections[next] && injections[next]!.depth!>=turns.length-i)blocks.push(injections[next++]!);
+        const turn=turns[i];if(turn)blocks.push(turn);
+      }
     }
-    for (const slot of ['card_post','post_history']) for (const block of slots.get(slot) ?? []) {
-      block.slot='post_history'; blocks.push(block);
+    if(native && chatPreset){
+      const markers:Record<string,string[]>={
+        worldInfoBefore:['before_char'],worldInfoAfter:['after_char'],personaDescription:['persona_before','persona_after',
+          'persona_above_note','persona_below_note'],charDescription:['description'],charPersonality:['personality'],
+        scenario:['scenario'],dialogueExamples:['before_em','examples','after_em'],chatHistory:['before_an','after_an'],
+      };
+      // Collect every depth injection before expanding history. A depth
+      // prompt can itself be listed after the history marker.
+      for(const [i,part] of native.parts.entries()){
+        if('marker' in part)continue;
+        const {prompt:p,text,rule}=part;
+        const depth=p.injection_position===1?nonnegative(p.injection_depth,4):undefined;
+        const source=rule?{id:card?.id,field:rule,name:card?.name}:
+          {id:chatPreset.id,itemId:p.identifier,field:'prompt',name:chatPreset.name};
+        add(rule?'card':'preset',depth===undefined?'native'+i:'at_depth',source,p.name || String(p.identifier),text,
+          roleOf(p.role),rule?'assembler.'+rule:undefined,depth,p.injection_order);
+      }
+      let historySeen=false;
+      for(const [i,part] of native.parts.entries()){
+        if('marker' in part){
+          append(...markers[part.marker]!);
+          if(part.marker==='chatHistory'){historySeen=true;insertHistory(true);}
+        }else append('native'+i);
+      }
+      if(!historySeen)insertHistory(false);
+      for(const block of blocks){
+        if(block.slot.startsWith('native'))block.slot='native';
+        if(['description','personality','scenario'].includes(block.slot))block.slot='card';
+      }
+    }else{
+      append('preset_before','before_char','persona_before','card','persona_after','after_char','before_em','examples',
+        'after_em','before_an','persona_above_note','author_note','persona_below_note','after_an');
+      insertHistory(true);
+      for(const slot of ['card_post','post_history'])for(const block of slots.get(slot) ?? []){
+        block.slot='post_history';blocks.push(block);
+      }
     }
     const byCategory = Object.fromEntries(categories.map(key=>[key,{chars:0,tokens:0,share:0}])) as Record<Category,Size & {share:number}>;
     let totalChars=0, totalTokens=0;
@@ -180,6 +235,7 @@
     for (const stat of Object.values(byCategory)) stat.share=totalTokens ? stat.tokens/totalTokens : 0;
     const contextWindow=nonnegative(input.contextWindow,8192) || 8192;
     return {blocks,outlets:Array.from(outlets.values()),simulation,totalChars,totalTokens,byCategory,contextWindow,
+      bareCardRules,skippedPrompts:native?.skippedPrompts ?? [],scopeId:native?.scopeId,
       utilization:totalTokens/contextWindow,overLimit:totalTokens>contextWindow};
   }
   function toModelMessages(assembled: Pick<ReturnType<typeof assemble>,'blocks'>): {role: Role; content: string}[] {
@@ -193,5 +249,6 @@
     }
     return result;
   }
-  Object.assign(globalThis,{TAContextAssembler:{assemble,toModelMessages,greeting}});
+  Object.assign(globalThis,{TAContextAssembler:{assemble,toModelMessages,greeting},
+    TAChatPresetAssembly:{...TAChatPresetAssembly,assembleChatPreset:assemble}});
 })();

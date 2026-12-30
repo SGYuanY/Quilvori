@@ -80,6 +80,30 @@ test('bad citations, excluded entries, register fields, duplicate changes and un
   assert.throws(()=>ai.validate('pair-review',report(),context),/pair.outside/);
 });
 
+test('16.5B failed selections identify the exact protocol address without quoting the manuscript or replacement',()=>{
+  const {core,context}=fixture();
+  context.selectedAdvice=[{title:'Selected',advice:'Revise',sources:[entry]}];
+  const source={...entry,quote:'The ferry leaves at dusk.'};
+  for(const [writes,detail] of [
+    [{changes:[{target:'character',id:0,field:'post_history_instructions',value:'private replacement'}]},
+      'changes[0].selectedAdvice · character / 0 / post_history_instructions'],
+    [{changes:[{target:'entry',id:'0',field:'comment',value:'private replacement'}]},
+      'changes[0].selectedAdvice · entry / 0 / comment'],
+    [{deleteEntries:[{id:1,reason:'private reason'}]},'deleteEntries[0].selectedAdvice · entry / 1'],
+    [{sources:[card],addEntries:[{comment:'New',content:'private body'}]},'addEntries[0].selectedAdvice'],
+    [{sources:[{...source,quote:'sk-private-key'}]},'sources[0] · entry / 0 / content'],
+  ]){
+    const item={title:'Review',advice:'Edit',sources:[source],...writes};
+    assert.throws(()=>core.validate({summary:'Plan',suggestions:[item]},context),err=>{
+      assert.equal(err.code,'pair-validation');assert.equal(err.detail,detail);
+      assert.equal(err.message,detail.startsWith('sources')?'pair.badQuote':'pair.outside');
+      assert.doesNotMatch(JSON.stringify(err),/private|ferry leaves/);return true;
+    });
+  }
+  assert.match(core.prompt,/intent=advice.*栏位本身.*sources.*""/);
+  assert.match(core.prompt,/enabled.*constant.*selective.*position.*depth.*order.*只读.*addEntries/);
+});
+
 test('card, book header and entry zero apply as one ordinary receipt and undo restores all three',()=>{
   const {lib,ai,context}=fixture();const before=JSON.stringify(lib);
   const p=ai.proposal(lib,'pair-review',report(),context);assert.equal(JSON.stringify(lib),before);

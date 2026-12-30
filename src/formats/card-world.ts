@@ -9,6 +9,7 @@ interface CardText {
   alternate_greetings: string[]; tags: string[];
 }
 interface LibraryCard extends Partial<CardText> {
+  depthPromptState?: 'set' | 'cleared';
   id?: WorkId; lockedFields?: string[]; createdAt?: string; talkativeness?: number | string; source?: unknown;
   stMetadata?: {header?: Fields; extra?: Fields; extensions?: Fields};
 }
@@ -102,6 +103,10 @@ function createCardWorldFormats(resourceSource: (value: unknown) => Fields | nul
     const {lockedFields, locked, ...extras} = value;
     return extras;
   }
+  function cardExtras(value?: Fields): Fields {
+    const {depthPromptState,...extras}=nativeExtras(value);
+    return extras;
+  }
 
   function signatureMetadata(card: LibraryCard) {
     const info = card.stMetadata || {};
@@ -121,7 +126,7 @@ function createCardWorldFormats(resourceSource: (value: unknown) => Fields | nul
     const originalTalk = extensions.talkativeness ?? original.header?.talkativeness;
     const talkValue = originalTalk !== undefined && Number(originalTalk) === Number(talk) ? originalTalk : talk;
     const data: NativeCard['data'] = {
-      ...nativeExtras(original.extra),
+      ...cardExtras(original.extra),
       name: character.name || '',
       description: character.description || '',
       personality: character.personality || '',
@@ -146,7 +151,7 @@ function createCardWorldFormats(resourceSource: (value: unknown) => Fields | nul
     };
     if (Array.isArray(book?.entries)) data.character_book = bookToCharacterBook(book);
     return {
-      ...nativeExtras(original.header),
+      ...cardExtras(original.header),
       name: data.name,
       description: data.description,
       personality: data.personality,
@@ -179,8 +184,8 @@ function createCardWorldFormats(resourceSource: (value: unknown) => Fields | nul
     const json = wrapper.data ? wrapper : single;
     const data = isRecord(json.data) ? json.data : json;
     const extensions = fields(data.extensions);
-    const header = otherFields(json, [...cardFields, 'lockedFields', 'locked', 'data', 'character_book', 'creatorcomment', 'extensions', 'source']);
-    const extra = data === json ? {} : otherFields(data, [...cardFields, 'lockedFields', 'locked', 'extensions', 'character_book']);
+    const header = otherFields(json, [...cardFields, 'lockedFields', 'locked', 'depthPromptState', 'data', 'character_book', 'creatorcomment', 'extensions', 'source']);
+    const extra = data === json ? {} : otherFields(data, [...cardFields, 'lockedFields', 'locked', 'depthPromptState', 'extensions', 'character_book']);
     const talk = Number(extensions.talkativeness ?? json.talkativeness ?? 0.5);
     const source = resourceSource(extensions.quilvori_source);
     function text(value: unknown): string {

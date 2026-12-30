@@ -365,7 +365,7 @@
   // </st-pack>
   // A package has no three-way base. Only compatible native cards with one
   // unambiguous identity can be updated without asking to replace the file.
-  function mergeCardPng(existingBytes,incomingBytes) {
+  function mergeCardPng(existingBytes,incomingBytes,options={}) {
     const png=root.TAPng;
     const record=value=>value!==null && typeof value==='object' && !Array.isArray(value);
     const fail=reason=>{ throw error(reason); };
@@ -394,12 +394,15 @@
         // V2/V3 extras and third-party extensions remain edition-specific.
         const data={};
         for (const field of fields) if (Object.hasOwn(after.data,field)) data[field]=after.data[field];
-        for (const key of ['talkativeness','world','regex_scripts','quilvori_source','depth_prompt']) {
+        for (const key of ['talkativeness','world','regex_scripts','quilvori_source']) {
           if (Object.hasOwn(after.data.extensions ?? {},key)) (data.extensions ??= {})[key]=after.data.extensions[key];
         }
+        const note=after.data.extensions?.depth_prompt;
+        if(record(note))(data.extensions ??= {}).depth_prompt=Object.fromEntries(
+          ['prompt','depth','role'].filter(key=>Object.hasOwn(note,key)).map(key=>[key,note[key]]));
         after={data};
       }
-      const next=syncMerge().mergeCard(before,after);
+      const next=syncMerge().mergeCard(before,after,options);
       for (const field of [...runtime,'spec','spec_version']) {
         if (Object.hasOwn(before,field)) next[field]=before[field];
         else delete next[field];
@@ -878,7 +881,8 @@
           const presets = records.filter(row=>row.preset).map(row=>row.preset);
           status.textContent = '';
           const assets={files,regex,presets,...settings};
-          if (action==='install') await root.TAStSyncPanel.open({...assets,mode:'standalone'});
+          if (action==='install') await root.TAStSyncPanel.open({...assets,mode:'standalone',
+            ...(records[0].card.depthPromptState==='cleared' && {clearDepthPrompt:true})});
           else exported(action,await root.TAStPack.download(records[0].card.name,assets,{transaction}),records,settings,transaction,desktop);
         } else {
           const files = await materialize(records,makeCardPng);

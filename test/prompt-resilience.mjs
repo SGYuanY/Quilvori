@@ -186,6 +186,36 @@ test('Stage 0: thinking-model output budget floors prevent 2048 truncation acros
   assert.equal(reasoningOnly.last().emptyReason, 'reasoning');
 });
 
+test('16.5B Gemini thresholds follow the adult preference and profile, with bounded option fallback', async () => {
+  const ok={candidates:[{content:{parts:[{text:'{"ideas":["Harbor"]}'}]},finishReason:'STOP'}]};
+  for(const [adult,profile,threshold] of [[true,'default','BLOCK_NONE'],[true,'strict','BLOCK_ONLY_HIGH'],
+    [false,'default','BLOCK_ONLY_HIGH'],['true','default','BLOCK_ONLY_HIGH']]){
+    const {model,prefs,calls,queue}=fixture({protocol:'gemini',profile});
+    prefs.adult=adult;
+    queue.push(ok,ok);
+    await model.testMessage('ping');
+    assert.equal(calls[0].body.safetySettings,undefined);
+    await model.runTask('ideas',{brief:'Harbor'});
+    const settings=calls[1].body.safetySettings;
+    assert.deepEqual(settings.map(row=>row.category),['HARASSMENT','HATE_SPEECH','SEXUALLY_EXPLICIT','DANGEROUS_CONTENT'].map(s=>'HARM_CATEGORY_'+s));
+    assert.ok(settings.every(row=>row.threshold===threshold));
+  }
+  const rejected=(message,status)=>Response.json({error:{message}},{status});
+  const {model,prefs,calls,queue,last}=fixture({protocol:'gemini'});
+  prefs.adult=true;
+  queue.push(rejected('Invalid value BLOCK_NONE',422),ok);
+  await model.runTask('ideas',{brief:'Port'});
+  assert.match(last().transportNote,/安全阈值.*高风险/);
+  queue.push(rejected('BLOCK_NONE not allowed',400),rejected('Unknown field safetySettings',422),ok);
+  await model.runTask('ideas',{brief:'Port'});
+  assert.deepEqual(calls.map(c=>c.body.safetySettings?.[0].threshold),
+    ['BLOCK_NONE','BLOCK_ONLY_HIGH','BLOCK_NONE','BLOCK_ONLY_HIGH',undefined]);
+  assert.match(last().transportNote,/移除/);
+  queue.push(rejected('Invalid manuscript',400));
+  await assert.rejects(model.runTask('ideas',{brief:'Port'}));
+  assert.equal(calls.length,6);
+});
+
 test('Stage 0: Gemini literary safetySettings attach to authoring tasks, auto-fallback if unsupported, and safety blocks are clearly labeled', async () => {
   const {model, calls, queue, last} = fixture({protocol: 'gemini'});
   // Connection test omits safetySettings; literary task includes BLOCK_ONLY_HIGH across all four harm categories.

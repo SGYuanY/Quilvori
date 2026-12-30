@@ -2,6 +2,8 @@
   if(!root.TAI18n)return;
   const languages=['zh','en','ja','ru','ko','th'];
   const rows={
+    chatPresetHistory:['对话预设快照','Chat preset snapshots','チャットプリセットのスナップショット','Снимки пресетов чата','채팅 프리셋 스냅샷','สแนปช็อตพรีเซ็ตแชต'],
+    chatPresetHistoryLimits:['对话预设快照保留策略','Chat preset retention settings','チャットプリセットの保存件数','Правила хранения снимков пресетов чата','채팅 프리셋 스냅샷 보관 설정','การตั้งค่าการเก็บสแนปช็อตพรีเซ็ตแชต'],
     creationSessions:['创作会话和记忆','Writing sessions and notes','創作セッションとメモ','Сеансы работы и заметки','창작 세션과 메모','เซสชันการเขียนและบันทึก'],
     'sessions.keep':['本次保留本机创作会话和记忆，未从备份恢复或核对会话。','Local writing sessions and notes were kept. Sessions were excluded from the restore and verification.','既存の創作セッションとメモを保持し、セッションは復元と照合の対象から外しました。','Локальные сеансы работы и заметки сохранены. Сеансы не восстанавливались и не проверялись.','기존 창작 세션과 메모를 유지했습니다. 세션은 복원 및 검증 대상에서 제외했습니다.','เก็บเซสชันการเขียนและบันทึกเดิมไว้ โดยไม่กู้คืนหรือตรวจสอบเซสชันจากข้อมูลสำรอง'],
     'sessions.replace':['已选择替换本机创作会话和记忆，预期会话数为 {count}。','You chose to replace local writing sessions and notes. The expected session count is {count}.','既存の創作セッションとメモの置き換えを選択しました。照合するセッションは {count} 件です。','Вы выбрали замену локальных сеансов работы и заметок. Ожидаемое число сеансов — {count}.','기존 창작 세션과 메모를 교체하도록 선택했습니다. 예상 세션 수는 {count}개입니다.','คุณเลือกแทนที่เซสชันการเขียนและบันทึกเดิม จำนวนเซสชันที่คาดไว้คือ {count}'],

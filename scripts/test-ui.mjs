@@ -3,13 +3,12 @@ import { mkdtemp, open, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import electron from 'electron';
 
-const sandbox = await mkdtemp(path.join(os.tmpdir(),'quilvori-ui-'));
-try {
-  const env = {...process.env, QUILVORI_TEST_PROFILE:sandbox};
-  delete env.ELECTRON_RUN_AS_NODE;
+const reduced='--force-prefers-reduced-motion';
+export function uiRuns(args) {
   const phases={
+    'v1165-chat-presets':'v1165-chat-presets-ui.cjs',
+    'v1165-chat-preset-ab':'v1165-chat-preset-ab-ui.cjs',
     'v1160-release-r6':'v1160-release-r6-ui.cjs',
     'v1160-batch16c':'v1160-batch16c-ui.cjs',
     'v1160-batch16c-restart':'v1160-batch16c-ui.cjs',
@@ -124,10 +123,20 @@ try {
     'library-workflows':'library-workflows-ui.cjs',
     'system-messages':'system-messages-ui.cjs',
   };
-  const runner = fileURLToPath(new URL('../test/ui-runner.cjs',import.meta.url));
-  const args=process.argv.slice(2), reduced='--force-prefers-reduced-motion';
-  if(args[0]==='--')args.shift();
-  const selected=args.filter(arg=>arg!==reduced);
+  const selected=[];
+  let shard;
+  for(let i=args[0]==='--'?1:0;i<args.length;i++){
+    const arg=args[i];
+    if(arg===reduced)continue;
+    if(arg!=='--shard' && !arg.startsWith('--shard=')){selected.push(arg);continue;}
+    if(shard)throw new Error('Duplicate --shard');
+    const value=arg==='--shard'?args[++i]:arg.slice('--shard='.length);
+    const [index,count]=(value || '').split('/').map(Number);
+    if(!/^[1-9]\d*\/[1-9]\d*$/.test(value) || !Number.isSafeInteger(index) || !Number.isSafeInteger(count) || index>count)
+      throw new Error('Expected --shard k/N with 1 <= k <= N');
+    shard={index,count};
+  }
+  if(shard && selected.length)throw new Error('Cannot combine --shard with named UI phases');
   // Either selection needs both processes on this invocation's fresh profile.
   const blueprint=['v1160-batch16c','v1160-batch16c-restart'];
   if(blueprint.some(name=>selected.includes(name)))selected.push(...blueprint);
@@ -139,9 +148,33 @@ try {
     const index=runs.findIndex(([phase])=>phase===name);
     if(index!==-1)runs.splice(index+1,0,[name+'-restart',phases[name]]);
   }
+  if(!shard)return runs;
+  // Each entry owns a profile across its restart phases, including the
+  // dynamically inserted ones. Distribute only after expansion.
+  const groups=Map.groupBy(runs,([,entry])=>entry);
+  return [...groups.values()].filter((_,i)=>i%shard.count===shard.index-1).flat();
+}
+
+if(process.argv[1]===fileURLToPath(import.meta.url))await runUI(process.argv.slice(2));
+async function runUI(args) {
+  const runs=uiRuns(args);
+  const {default:electron}=await import('electron');
+  const runner = fileURLToPath(new URL('../test/ui-runner.cjs',import.meta.url));
+  const sandbox = await mkdtemp(path.join(os.tmpdir(),'quilvori-ui-'));
+  const env = {...process.env, QUILVORI_TEST_PROFILE:sandbox};
+  delete env.ELECTRON_RUN_AS_NODE;
+  try {
+    await runPhases(runs,runner,sandbox,env,electron,args.includes(reduced));
+  } finally {
+    const cleanup = path.resolve(sandbox);
+    if (path.dirname(cleanup) !== path.resolve(os.tmpdir()) || !path.basename(cleanup).startsWith('quilvori-ui-')) throw new Error('Unexpected test profile path');
+    await rm(cleanup,{recursive:true,force:true,maxRetries:8,retryDelay:200});
+  }
+}
+async function runPhases(runs,runner,sandbox,env,electron,reduceMotion) {
   for (const [phase,test] of runs) {
     const entry = fileURLToPath(new URL('../test/'+test,import.meta.url));
-    const flags = ['--user-data-dir='+sandbox,'--disable-gpu',...(args.includes(reduced)?[reduced]:[]),runner,entry];
+    const flags = ['--user-data-dir='+sandbox,'--disable-gpu',...(reduceMotion?[reduced]:[]),runner,entry];
     // Native children can outlive a terminal pipe on Windows. Keep a real file
     // open until Electron exits, then report the output through the Node parent.
     const logPath = path.join(sandbox,phase+'.log'), log = await open(logPath,'w');
@@ -157,8 +190,4 @@ try {
     }
     if (result) { process.exitCode=result; break; }
   }
-} finally {
-  const cleanup = path.resolve(sandbox);
-  if (path.dirname(cleanup) !== path.resolve(os.tmpdir()) || !path.basename(cleanup).startsWith('quilvori-ui-')) throw new Error('Unexpected test profile path');
-  await rm(cleanup,{recursive:true,force:true,maxRetries:8,retryDelay:200});
 }

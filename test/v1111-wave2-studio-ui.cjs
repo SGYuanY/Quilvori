@@ -236,6 +236,7 @@ suite('v1111-wave2-studio',async({win,open,run,wait,click,input,download})=>{
   });
   for(const [view,kind] of [['regex','regex'],['prompts','preset'],['quick','quick'],['sections','sections']]){
     await go(view);
+    if(view==='prompts')await click('[data-prompts-tab="legacy"]');
     if(view==='sections'){
       await click('[data-sec=style]');
       await run(async()=>{await TAUI.flush();q('.section-transfer').open=true;});

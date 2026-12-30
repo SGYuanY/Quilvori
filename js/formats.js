@@ -105,6 +105,10 @@ function createCardWorldFormats(resourceSource) {
         const { lockedFields, locked, ...extras } = value;
         return extras;
     }
+    function cardExtras(value) {
+        const { depthPromptState, ...extras } = nativeExtras(value);
+        return extras;
+    }
     function signatureMetadata(card) {
         const info = card.stMetadata || {};
         const header = { ...info.header };
@@ -123,7 +127,7 @@ function createCardWorldFormats(resourceSource) {
         const originalTalk = extensions.talkativeness ?? original.header?.talkativeness;
         const talkValue = originalTalk !== undefined && Number(originalTalk) === Number(talk) ? originalTalk : talk;
         const data = {
-            ...nativeExtras(original.extra),
+            ...cardExtras(original.extra),
             name: character.name || '',
             description: character.description || '',
             personality: character.personality || '',
@@ -149,7 +153,7 @@ function createCardWorldFormats(resourceSource) {
         if (Array.isArray(book?.entries))
             data.character_book = bookToCharacterBook(book);
         return {
-            ...nativeExtras(original.header),
+            ...cardExtras(original.header),
             name: data.name,
             description: data.description,
             personality: data.personality,
@@ -185,8 +189,8 @@ function createCardWorldFormats(resourceSource) {
         const json = wrapper.data ? wrapper : single;
         const data = isRecord(json.data) ? json.data : json;
         const extensions = fields(data.extensions);
-        const header = otherFields(json, [...cardFields, 'lockedFields', 'locked', 'data', 'character_book', 'creatorcomment', 'extensions', 'source']);
-        const extra = data === json ? {} : otherFields(data, [...cardFields, 'lockedFields', 'locked', 'extensions', 'character_book']);
+        const header = otherFields(json, [...cardFields, 'lockedFields', 'locked', 'depthPromptState', 'data', 'character_book', 'creatorcomment', 'extensions', 'source']);
+        const extra = data === json ? {} : otherFields(data, [...cardFields, 'lockedFields', 'locked', 'depthPromptState', 'extensions', 'character_book']);
         const talk = Number(extensions.talkativeness ?? json.talkativeness ?? 0.5);
         const source = resourceSource(extensions.quilvori_source);
         function text(value) {
@@ -1130,9 +1134,19 @@ async function backupBlob(packet) {
     ].join('\n');
   }
 
+  function checkChatPresets(library){
+    if(library && Object.hasOwn(library,'chatPresets')){
+      const rows=library.chatPresets;
+      if(!Array.isArray(rows) || !rows.every(row=>root.TAChatPresets?.valid(row)))
+        throw Error(t('存档结构无效')+' (chatPresets)');
+    }
+    return library;
+  }
   function portableLibrary(library,omitIndex) {
     // The folder-reader index is keyed by names of directories on this device.
-    const copy={...library};
+    const copy={...checkChatPresets(library)};
+    delete copy.chatPresetSync;
+    if(copy.chatPresets)copy.chatPresets=structuredClone(copy.chatPresets);
     if (library.settings?.folderImports) {
       copy.settings={...library.settings};
       if(omitIndex)delete copy.settings.folderImports;
@@ -1178,6 +1192,16 @@ async function backupBlob(packet) {
       }
     }
     if(Object.keys(personaHistory).length)portableState={...portableState,personaHistory};
+    // v1.15 and v1.16 ignore this sidecar and still recognize every legacy owner.
+    if(workState && (Object.hasOwn(workState,'chatPresetHistory') || Object.hasOwn(workState,'chatPresetSync'))){
+      portableState={...portableState};
+      delete portableState.chatPresetSync;
+      if(Object.hasOwn(workState,'chatPresetHistory')){
+        const history=root.TAChatPresetHistory.normalize(workState.chatPresetHistory);
+        if(history.snapshots.length || history.limits.length)portableState.chatPresetHistory=history;
+        else delete portableState.chatPresetHistory;
+      }
+    }
     const hints=workState ? root.TAFileHints.forRestore(syncHints,library) : [];
     return {
       atelier: 'tavern-atelier',
@@ -1193,7 +1217,7 @@ async function backupBlob(packet) {
     if (!json || json.atelier !== 'tavern-atelier' || !json.library) {
       throw new Error('这不是叙翎集的整库备份');
     }
-    return json.library;
+    return checkChatPresets(json.library);
   }
 
   function restoreIndexedRows(kept,extra,property,accepts,label) {
@@ -1219,7 +1243,7 @@ async function backupBlob(packet) {
   function readBackup(json) {
     if (!json?.atelier){
       if(json && (Object.hasOwn(json,'backupVersion') || Object.hasOwn(json,'workState')))throw new Error('工作状态备份格式不受支持');
-      return {library:json,workState:null};
+      return {library:checkChatPresets(json),workState:null};
     }
     const library=backupLibrary(json);
     if (json.backupVersion===2) {

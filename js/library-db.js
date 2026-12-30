@@ -254,6 +254,7 @@
   // File authorizations and common versions belong to this device, outside library exports.
   const bindingStores={worldBooks:'worldSync',characters:'cardSync'};
   const syncRange=name=>IDBKeyRange.bound([name],[name,[]]);
+  const presetVersions='chatPresetHistory',presetLimits='chatPresetHistoryLimit',presetSync='chatPresetSync';
   // Existing v6 databases already have this control store, including releases
   // without its optional file indexes. Separate keys keep drafts out of list reads.
   const trashInfo='trashSummary',trashBody='trashReceipt';
@@ -441,10 +442,10 @@
     const change=options.fileBinding, reset=options.clear || options.transfer?.mode==='replace' || change?.reset;
     if(reset || batch.full){
       const layout=batch.full && batch.rows.find(row=>row.key===layoutKey).value;
-      for(const [kind,store] of Object.entries(bindingStores)){
-        for(const prefix of [store,store+'Hint']){
+      for(const [kind,store] of [...Object.entries(bindingStores),['chatPresets',presetSync]]){
+        for(const prefix of store===presetSync?[store]:[store,store+'Hint']){
           const range=syncRange(prefix);
-          if(reset){control.delete(range);continue;}
+          if(reset || store===presetSync && options.identity){control.delete(range);continue;}
           const ids=new Set((layout.find(([field])=>field===kind)?.[1] || []).map(root.TAStore.idKey));
           const cursor=control.openKeyCursor(range);
           cursor.onsuccess=()=>{
@@ -512,6 +513,91 @@
     // Never follow it into a replacement collection, even in this window.
     const identity=libraryIdentity;
     return enqueue(()=>operation(head=>head?.seq===currentRevision && headIdentity(head)===identity));
+  }
+  // Use compound keys in the existing v7 control table. The preset ID in the
+  // key is canonical, while the stored document retains its original type.
+  const presetKey=(prefix,id)=>{
+    const key=root.TAStore.idKey(id);
+    if(key===undefined)throw conflict();
+    return [prefix,key];
+  };
+  const snapshotKey=row=>[...presetKey(presetVersions,row.presetId),row.id];
+  function clearPresetHistory(control){
+    control.delete(syncRange(presetVersions));
+    control.delete(syncRange(presetLimits));
+  }
+  function restorePresetHistory(control,state){
+    clearPresetHistory(control);
+    if(!state)return;
+    const {snapshots,limits}=root.TAChatPresetHistory.normalize(state);
+    for(const row of snapshots)control.add(row,snapshotKey(row));
+    for(const row of limits)control.add(row,presetKey(presetLimits,row.presetId));
+  }
+  function editPresetHistory(control,change,done,abort){
+    // Read limits and rows under the same writer lock as the document change.
+    const versions=control.getAll(syncRange(presetVersions)),limits=control.getAll(syncRange(presetLimits));
+    limits.onsuccess=()=>{
+      try{
+        const before={version:1,snapshots:versions.result,limits:limits.result};
+        const next=root.TAChatPresetHistory.apply(before,change);
+        const kept=new Set(next.snapshots.map(row=>String(row.id)));
+        for(const row of before.snapshots)if(!kept.has(String(row.id)))control.delete(snapshotKey(row));
+        for(const row of change.snapshots)if(kept.has(String(row.id)))control.add(row,snapshotKey(row));
+        if(change.clear!==undefined)control.delete(presetKey(presetLimits,change.clear));
+        if(change.limit)control.put(change.limit,presetKey(presetLimits,change.limit.presetId));
+        done(next);
+      }catch(error){abort(error);}
+    };
+  }
+  async function readPresetData(read){
+    if(!activeDatabase)throw unavailable();
+    const owner=libraryIdentity,control=activeDatabase.transaction(['library']).objectStore('library');
+    const [head,result]=await Promise.all([request(control.get(headKey)),read(control)]);
+    if(headIdentity(head)!==owner || owner!==libraryIdentity || head?.seq!==currentRevision)throw staleRevision();
+    return result;
+  }
+  function readChatPresetHistory(){
+    return readPresetData(async control=>{
+      const [snapshots,limits]=await Promise.all([request(control.getAll(syncRange(presetVersions))),
+        request(control.getAll(syncRange(presetLimits)))]);
+      return root.TAChatPresetHistory.normalize({version:1,snapshots,limits});
+    });
+  }
+  function writePresetData(write){
+    if(!activeDatabase)throw unavailable();
+    return enqueueDraftWrite(valid=>new Promise((resolve,reject)=>{
+      const tx=activeDatabase.transaction(['library'],'readwrite'),control=tx.objectStore('library');
+      let failure,result;
+      const abort=error=>{failure=error;tx.abort();};
+      tx.onabort=()=>reject(storageError(failure || tx.error));
+      tx.oncomplete=()=>resolve(result);
+      const head=control.get(headKey);
+      head.onsuccess=()=>{
+        if(!valid(head.result))return abort(staleRevision());
+        try{write(control,value=>{result=value;touchWork(tx);},abort);}
+        catch(error){abort(error);}
+      };
+    }));
+  }
+  async function updateChatPresetHistory(change){
+    const patch=structuredClone(change);
+    return writePresetData((control,done,abort)=>editPresetHistory(control,patch,done,abort));
+  }
+  async function readChatPresetSync(id){
+    const key=presetKey(presetSync,id);
+    const row=await readPresetData(control=>request(control.get(key)));
+    if(row===undefined)return null;
+    if(!root.TAStore.sameId(row.presetId,id) || root.TAChatPresets.hasSensitiveData(row))throw conflict();
+    return row.value;
+  }
+  async function saveChatPresetSync(id,value){
+    const key=presetKey(presetSync,id),row={presetId:id,value:structuredClone(value)};
+    if(root.TAChatPresets.hasSensitiveData(row))throw conflict();
+    return writePresetData((control,done)=>{
+      if(value===null)control.delete(key);
+      else control.put(row,key);
+      done();
+    });
   }
   // Session drafts never enter the manuscript store. In a legacy browser
   // where IndexedDB is absent keep just a live-window copy, scoped to its owner.
@@ -658,15 +744,17 @@
     if(withLibrary)names.push(records);
     if(includeSessions)names.push(sessions);
     const tx=db.transaction(names),ctrl=tx.objectStore('library'),policies=tx.objectStore('versionLimits');
-    const [head,token,drafts,versions,model,keys,limits,parts,files,history]=await Promise.all([
+    const [head,token,drafts,versions,model,keys,limits,parts,files,history,presetRows,retention]=await Promise.all([
       request(ctrl.get(headKey)),request(ctrl.get('workRevision')),request(tx.objectStore('drafts').getAll()),
       request(tx.objectStore('versions').getAll()),request(tx.objectStore('creationRecords').getAll()),
       request(policies.getAllKeys()),request(policies.getAll()),withLibrary?request(tx.objectStore(records).getAll()):null,
       includeFiles?syncData(ctrl,false):null,
       includeSessions?request(tx.objectStore(sessions).getAll()):null,
+      request(ctrl.getAll(syncRange(presetVersions))),request(ctrl.getAll(syncRange(presetLimits))),
     ]);
     if(!allowDetached && (head?.seq??0)!==expected)throw conflict();
     const work=root.TAWorkBackup.normalize({drafts,versions,records:model.filter(row=>!row.localRecovery),
+      ...(presetRows.length || retention.length?{chatPresetHistory:{version:1,snapshots:presetRows,limits:retention}}:{}),
       ...(history?{creationSessions:history.map(row=>sessionRow(row,headIdentity(head)))}:{}),limits:keys.map((key,i)=>{
       const [kind,id]=JSON.parse(key);return {kind,id,keep:limits[i]};
     })});
@@ -698,6 +786,7 @@
   }
   function restoreWork(tx,transfer,owner) {
     const history=root.TAHistory, state=transfer.data;
+    restorePresetHistory(tx.objectStore('library'),state.chatPresetHistory);
     for(const name of ['drafts','creationRecords',...history.tables])tx.objectStore(name).clear();
     for(const row of state.drafts)tx.objectStore('drafts').add(row);
     for(const row of state.records)tx.objectStore('creationRecords').add(row);
@@ -741,7 +830,7 @@
     },detachSessions,abort);
   }
   function commit(db,expected,batch,options={}) {
-    const {guard,snapshots=[],importSnapshots=[],draft,clear,archive,epoch,transfer,session}=options;
+    const {guard,snapshots=[],importSnapshots=[],chatPresetSnapshots=[],draft,clear,archive,epoch,transfer,session}=options;
     const detach=options.identity && !clear && transfer?.data.creationSessions===undefined && db.objectStoreNames?.contains(sessions);
     const history=root.TAHistory,trash=options.trash;
     const tables=['library',records];
@@ -816,7 +905,8 @@
             }
             if(trash?.add)addTrash(control,trash.add);
             else if(trash)removeTrash(control,trash.remove,abort);
-            const boundary=batch.full || transfer || clear || draft || session || snapshots.length || importSnapshots.length || options.restore || options.fileBinding || options.identity;
+            const boundary=batch.full || transfer || clear || draft || session || snapshots.length || importSnapshots.length ||
+              chatPresetSnapshots.length || options.restore || options.fileBinding || options.identity;
             const identity=options.identity ?? headIdentity(old) ?? root.TAStore.uid('library');
             control.put({seq:expected+1,format,scopedSince:boundary ? expected+1 : old?.scopedSince ?? expected,identity},headKey);
             if (archive) control.put(archive,archiveKey);
@@ -825,12 +915,18 @@
             if (transfer) restoreWork(tx,transfer,identity);
             if (detach) detachLocalSessions(tx,identity,!transfer,abort);
             if (clear) {
+              clearPresetHistory(control);
               control.put(epoch,'creationEpoch'); control.delete(archiveKey);
               for (const name of [...history.tables,'drafts','creationRecords',sessions]) tx.objectStore(name).clear();
             }
             if (importSnapshots.length) history.appendImported(tx,importSnapshots,snapshots,abort);
             else if (snapshots.length) history.append(tx,snapshots);
-            if (clear || transfer || draft || session || snapshots.length || importSnapshots.length) touchWork(tx,transfer?.epoch);
+            if(chatPresetSnapshots.length){
+              if(transfer || clear)throw conflict();
+              editPresetHistory(control,{snapshots:chatPresetSnapshots},()=>{},abort);
+            }
+            if (clear || transfer || draft || session || snapshots.length || importSnapshots.length || chatPresetSnapshots.length)
+              touchWork(tx,transfer?.epoch);
           } catch (error) { abort(error); }
         }
         if (batch.full) {
@@ -1014,9 +1110,10 @@
       currentRevision=revision;
       return review.library;
     });
-    store.save=(library,guard,snapshots,draft,scopes,restore,transfer,importSnapshots,fileBinding,syncHints,replacement=false,trashMutation,session,forbidBoundDeletion)=>{
+    store.save=(library,guard,snapshots,draft,scopes,restore,transfer,importSnapshots,fileBinding,syncHints,replacement=false,trashMutation,session,forbidBoundDeletion,chatPresetSnapshots=[])=>{
       if (locked) throw new Error('请先恢复资料库。');
       const trash=store.trashChange(trashMutation);
+      const presetSnapshots=structuredClone(chatPresetSnapshots);
       if(trash && (replacement || transfer?.mode==='replace') || session && (replacement || transfer))throw conflict();
       let batch;
       const promote=scopes?.some(([field])=>flatCollections.has(field));
@@ -1031,6 +1128,7 @@
         if(replacement || transfer?.mode==='replace')await root.TARestorePoints?.beforeChange();
         await persist(batch,{guard,undo:trash?.add || replacement || transfer?.mode==='replace'?'current':'keep',
           snapshots,draft,restore,transfer,importSnapshots,fileBinding,fileIdentity:identity,syncHints,trash,session,forbidBoundDeletion,
+          chatPresetSnapshots:presetSnapshots,
           identity:replacement || transfer?.mode==='replace' ? store.uid('library') : undefined});
         if(transfer)clearEpoch=transfer.epoch;
       });
@@ -1108,6 +1206,7 @@
   }
   root.TALibraryDB={start,workingState,readCommittedLibrary,previewBaseline,rehearse,rehearsalName,syncInventory,fileOwners,assertFileOwner,syncHints:async()=>(await syncInventory()).hints,
     listCreationSessions,getCreationSession,saveCreationSession,deleteCreationSession,clearArchivedCreationSessions,
+    readChatPresetHistory,updateChatPresetHistory,readChatPresetSync,saveChatPresetSync,clearChatPresetSync:id=>saveChatPresetSync(id,null),
     reviewEdits,replacementGuard,assertCurrent,touchWork,enqueueDraftWrite,workBinding,worldBinding:id=>workBinding('worldBooks',id),database:()=>activeDatabase,revision:()=>currentRevision,clearEpoch:()=>clearEpoch,
     identity:()=>activeDatabase?libraryIdentity:root.TAStore.legacyIdentity()};
 })(globalThis);

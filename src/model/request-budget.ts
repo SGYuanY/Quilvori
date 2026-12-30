@@ -124,9 +124,12 @@ namespace TAModelProviders {
     const totalTokens=inputTokens+reservedTokens+safetyTokens;
     const contextWindow=positive(capabilities.manual) || positive(capabilities.context);
     const uncertainWindow=!contextWindow;
-    // Legacy requests with no reported window still obey the transport's
-    // character guard. Keep the conservative ceiling for samples and retries.
-    const windowTokens=contextWindow || (scoped ? Math.min(32768,8192+reservedTokens) : outputCapOmitted ? 131072 : null);
+    // Planning reads the same manuscript as a single review (transport guard).
+    // A fixed blueprint ceiling lets a smaller reply free space for the input.
+    const windowTokens=contextWindow || (
+      task.startsWith('first-card:') ? Math.min(32768,8192+reservedTokens) :
+      task.startsWith('world-blueprint:') || outputCapOmitted ? 131072 : null
+    );
     const remainingTokens=windowTokens===null ? null : windowTokens-totalTokens;
     const uncertainCap=outputCapOmitted && uncertainWindow && scoped;
     const fits=(remainingTokens===null || remainingTokens>=0) && !uncertainCap;

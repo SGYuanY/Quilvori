@@ -218,6 +218,29 @@
     }
     return value;
   }
+  const pairTargets=new Map([
+    ['card','character'],['char','character'],['character','character'],['book','book'],['entry','entry'],
+    ['world','book'],['worldbook','book'],['lorebook','book'],['lore','entry'],['worldentry','entry'],['world_entry','entry'],
+  ]);
+  // A literal #id can itself be a valid ID. Only strip a decoration when
+  // the named target type has exactly one match and no literal match.
+  function pairId(id,target,context){
+    if(typeof id!=='string' || !id.startsWith('#') || id.length<2)return id;
+    const rows=target==='character'?[context?.card]:target==='book'?[context?.book]:
+      target==='entry'?context?.book?.entries:undefined;
+    if(!Array.isArray(rows) || rows.some(row=>row?.id===id))return id;
+    const matches=rows.filter(row=>row?.id!=null && root.TAStore.sameId(row.id,id.slice(1)));
+    return matches.length===1?matches[0].id:id;
+  }
+  function pairAddress(item,context,deletion=false){
+    if(!object(item))return item;
+    const next={...item};
+    if(typeof item.target==='string')next.target=pairTargets.get(item.target.toLowerCase()) ?? item.target;
+    const remove=deletion || item.action==='delete_entry';
+    if(own(item,'id'))next.id=pairId(item.id,remove?'entry':next.target,context);
+    if(remove && own(item,'entryId'))next.entryId=pairId(item.entryId,'entry',context);
+    return next;
+  }
   function normalizeTask(task,parsed,context={}){
     if(!object(parsed))return {result:parsed,ignored:[]};
     if(task==='status:design' || task==='regex:revise' || task.startsWith('create:'))
@@ -274,6 +297,13 @@
           [field,normalizeArrayField(field,item)]));
         return {...change,fields};
       })};
+    } else if(task==='pair-review:plan' && Array.isArray(value.groups)){
+      value={...value,groups:value.groups.map(group=>{
+        if(!object(group))return group;
+        const next={cardFields:[],entryIds:[],allowAddEntries:false,...group};
+        if(Array.isArray(next.entryIds))next.entryIds=next.entryIds.map(id=>pairId(id,'entry',context));
+        return next;
+      })};
     } else if(task==='pair-review'){
       if(context?.intent==='clarify'){
         if(value.assumptions===undefined)value={...value,assumptions:[]};
@@ -283,8 +313,12 @@
         if(Array.isArray(value.suggestions))value={...value,suggestions:value.suggestions.map(item=>{
           if(!object(item))return item;
           const next={...item};
-          if(Array.isArray(item.changes))next.changes=item.changes.map(ch=>
-            object(ch) && typeof ch.field==='string' && own(ch,'value') ? {...ch,value:normalizeArrayField(ch.field,ch.value)} : ch);
+          if(Array.isArray(item.sources))next.sources=item.sources.map(row=>pairAddress(row,context));
+          if(Array.isArray(item.deleteEntries))next.deleteEntries=item.deleteEntries.map(row=>pairAddress(row,context,true));
+          if(Array.isArray(item.changes))next.changes=item.changes.map(row=>{
+            const ch=pairAddress(row,context);
+            return object(ch) && typeof ch.field==='string' && own(ch,'value') ? {...ch,value:normalizeArrayField(ch.field,ch.value)} : ch;
+          });
           if(Array.isArray(item.addEntries))next.addEntries=item.addEntries.map(entry=>{
             if(!object(entry))return entry;
             const copyEntry={...entry};

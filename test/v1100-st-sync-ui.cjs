@@ -259,6 +259,7 @@ app.whenReady().then(async()=>{
   await close();
 
   await open('prompts');
+  await click('[data-prompts-tab="legacy"]');
   await run(async()=>{
     const text=document.querySelector('#blocks textarea');
     text.value='Edited prompt';text.dispatchEvent(new Event('input',{bubbles:true}));

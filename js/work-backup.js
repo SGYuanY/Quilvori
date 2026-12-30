@@ -192,6 +192,10 @@
       batches.get(batch).push(row?.plan);
     }
     const state={drafts:input.drafts.map(row=>draft(row,batches.get(batchKey(row?.plan)))),versions:input.versions.map(snapshot),limits:input.limits.map(limit),records:input.records.map(record)};
+    if(own(input,'chatPresetHistory')){
+      const history=root.TAChatPresetHistory.normalize(input.chatPresetHistory);
+      if(history.snapshots.length || history.limits.length)state.chatPresetHistory=history;
+    }
     if(own(input,'creationSessions')){
       if(!Array.isArray(input.creationSessions))fail('creationSessions');
       state.creationSessions=input.creationSessions.map(row=>{
@@ -331,6 +335,12 @@
   function merge(local,incoming,library,maps=new Map(),isolateStatus,sourceIds,includeSessions=true) {
     const out=structuredClone(local), copies=[], batchMap=new Map(), planMap=new Map();
     const {idKey,sameId}=root.TAStore;
+    if(incoming.chatPresetHistory){
+      const history=root.TAChatPresetHistory;
+      const destinations=new Map((library.chatPresets || []).map(row=>[idKey(row.id),row.id]));
+      for(const [key,id] of maps.get('chatPresets') || [])destinations.set(key,id);
+      out.chatPresetHistory=history.merge(local.chatPresetHistory ?? history.empty(),incoming.chatPresetHistory,destinations);
+    }
     const owners=new Map(),bookEntries=new Map(),copyOwners=new Map();
     for(const kind of ['characters','worldBooks','personas','regexScripts','assets','stickerPacks','writingReferences','authoringPresets','quickReplySets']){
       for(const item of library[kind] || []){
@@ -691,7 +701,7 @@
         const missingCard=remap(pair,'cardId','characters',''),missingBook=remap(pair,'bookId','worldBooks','');
         if(missingCard || missingBook || object(form) && row.kind==='pair-refine' && (lostCard || lostBook)){
           form.detachedTarget=true;
-          if(pair){pair.entries=null;delete pair.writeScope;}
+          if(pair){pair.entries=null;delete pair.writeScope;delete pair.batchOff;}
         }
         const batch=batchMap.get(idKey(form?.creationBatchId)),planId=planMap.get(idKey(form?.writingDraftId));
         if(batch!==undefined && !sameId(batch,form.creationBatchId))form.creationBatchId=batch;
@@ -709,7 +719,7 @@
         function editor(target){
           alignEdit(target);
           if(object(target) && (lostCard || lostBook || missingCard || missingBook)){
-            for(const key of ['selection','selectionSource','manualEdits','writeScope','entries','editEntries'])delete target[key];
+            for(const key of ['selection','selectionSource','manualEdits','writeScope','entries','editEntries','batchOff'])delete target[key];
           }
         }
         editor(form);
@@ -851,6 +861,7 @@
       versions:state.versions.map(v=>({...v,entity:entity(v.kind,v.id)})),
       limits:state.limits.map(v=>({key:entity(v.kind,v.id),keep:v.keep})),
       records:state.records,
+      ...(state.chatPresetHistory ? {chatPresetHistory:root.TAChatPresetHistory.normalize(state.chatPresetHistory)} : {}),
       ...(creationSessions ? {creationSessions} : {}),
     };
   }

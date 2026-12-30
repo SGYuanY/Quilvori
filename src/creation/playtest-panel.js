@@ -63,7 +63,7 @@
     try{
       base=regenerate?core.regenerateState(session):nextState();
       if(base.messages.at(-1)?.role!=='user')throw Error('playtest.empty');
-      built=core.buildTurn(base,library());inspection=core.inspect(built);
+      built=core.buildTurn(base,library(),model().load(profileId));inspection=core.inspect(built);
     }catch(error){issue=tr(error.message);panel()?.paintNotices();return;}
     if(!regenerate){session=base;input='';}
     issue='';view='sent';
@@ -76,7 +76,8 @@
     }
     root.addEventListener('nijan-task',progress);
     try{
-      const result=await model().chat(built.modelMessages,{signal:active.controller.signal,profileId,label:t('tab'),scopeSummary:t('scope')});
+      const result=await model().chat(built.modelMessages,{signal:active.controller.signal,profileId,label:t('tab'),scopeSummary:t('scope'),
+        sampling:built.sampling});
       if(job!==active)return;
       session=regenerate ? core.addSwipe(session,built,result.text,result.record.reasoning,inspection)
         : core.finishTurn(base,built,result.text,result.record.reasoning,inspection);
@@ -214,10 +215,10 @@
     });
     follow.disabled=!session.manualBook || !!job || saving;bookGroup.append(field(tr('世界书'),bookPick),follow);
     box.append(field(tr('角色卡'),cardPick),bookGroup);
-    for(const [id,rows] of [['persona',lib.personas],['preset',lib.promptPresets]]){
-      const select=picker(id,rows,session[id+'Id']);select.onchange=()=>updateSelection({[id+'Id']:byId(rows,select.value)?.id ?? null});
-      box.append(field(tr('assembler.'+id),select));
-    }
+    const persona=picker('persona',lib.personas,session.personaId);
+    persona.onchange=()=>updateSelection({personaId:byId(lib.personas,persona.value)?.id ?? null});
+    box.append(field(tr('assembler.persona'),persona),
+      ...root.TAContextAssemblerPanel.presetControls(lib,session,'playtest',updateSelection,!!job || saving));
     const greetings=core.greetingsOf(card),g=el('select');g.dataset.playtestPick='greeting';
     if(!greetings.length)opt(g,'',tr('不选用'));
     for(const item of greetings)opt(g,item.index,item.index?tr('assembler.alternate',{n:item.index}):tr('assembler.greeting'));

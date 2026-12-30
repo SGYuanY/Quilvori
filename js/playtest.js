@@ -140,6 +140,8 @@
         const greetings = greetingsOf(card), greeting = greetings.find(g => g.index === selection.greetingIndex) ?? greetings[0];
         return { version: 1, cardId: card?.id ?? selection.cardId ?? null, bookId: selection.bookId ?? null, personaId: selection.personaId ?? null,
             presetId: selection.presetId ?? null, manualBook: selection.manualBook === true, greetingIndex: greeting?.index ?? 0,
+            ...(selection.presetKind && { presetKind: selection.presetKind, scopeId: selection.scopeId ?? null }),
+            ...(selection.trigger && { trigger: selection.trigger }),
             contextWindow: integer(selection.contextWindow) && selection.contextWindow > 0 ? selection.contextWindow : 8192,
             budget: integer(selection.budget) ? selection.budget : 2048, scanDepth: Math.min(integer(selection.scanDepth) ? selection.scanDepth : 2, 1000),
             recursion: selection.recursion === true, storyChoices: [], turns: [], messages: greeting ? [{ role: 'assistant', content: greeting.text, greeting: true }] : [] };
@@ -182,10 +184,16 @@
             throw Error('playtest.missing');
         return item;
     }
-    function buildTurn(session, library) {
+    function buildTurn(session, library, modelConfig = {}) {
         const card = resolve(library.characters, session.cardId);
         const book = images.TAStBundle.stickerBook(library, card, resolve(library.worldBooks, session.bookId));
-        const persona = resolve(library.personas, session.personaId), preset = resolve(library.promptPresets, session.presetId);
+        const persona = resolve(library.personas, session.personaId);
+        const kind = session.presetKind ?? 'legacy';
+        const preset = kind === 'legacy' ? resolve(library.promptPresets, session.presetId) : null;
+        const chatPreset = kind === 'native' ? resolve(library.chatPresets ?? [], session.presetId) : null;
+        if (kind === 'native' && !chatPreset)
+            throw Error('playtest.missing');
+        const support = chatPreset ? TAChatPresetAssembly.resolveSamplingSupport(chatPreset, modelConfig.protocol, modelConfig.providerId, modelConfig) : null;
         const messages = session.messages.map(({ role, content }) => ({ role, content }));
         const speaker = card?.name ?? '';
         const actions = new Map(branches(book, speaker).filter(b => b.enabled).map(b => [b.rule.id, b]));
@@ -200,7 +208,8 @@
                 return { mes: m.content, is_user: m.role === 'user', ...(marker ? { extra: { quilvori_story_event: marker } } : {}) };
             }) }) : undefined;
         const { budget, scanDepth, recursion, contextWindow } = session;
-        const assembled = app.TAContextAssembler.assemble({ card, book, persona, preset, messages, budget, scanDepth, recursion, contextWindow, storyScene });
+        const assembled = app.TAContextAssembler.assemble({ card, book, persona, preset, chatPreset, scopeId: session.scopeId,
+            trigger: session.trigger, messages, budget, scanDepth, recursion, contextWindow, storyScene });
         const modelMessages = app.TAContextAssembler.toModelMessages(assembled);
         const { selected, skipped, verifyInST } = assembled.simulation;
         // Runtime-only evidence is a warning, not a reproducible assertion. A quiet turn
@@ -211,7 +220,7 @@
         const absent = activated.length ? undefined : skipped.find(hit => !uncertain.has(hit.entry));
         const turn = { bookId: book?.id ?? null, inputCount: messages.length, budget, scanDepth, recursion, contextWindow, storyScene,
             expectations: absent ? [expected(absent.entry, false)] : activated };
-        return { ...turn, assembled, modelMessages, storyChoices };
+        return { ...turn, assembled, modelMessages, storyChoices, ...(support && { sampling: support.wireSampling }) };
     }
     function inspect(built) {
         const { byCategory, totalTokens, contextWindow, overLimit, simulation } = built.assembled;
@@ -402,6 +411,8 @@
     }
     function validSession(v) {
         if (!object(v) || v.version !== 1 || !controlValues(v) || !integer(v.greetingIndex) || typeof v.manualBook !== 'boolean' ||
+            (v.presetKind !== undefined && (typeof v.presetKind !== 'string' || !['none', 'legacy', 'native'].includes(v.presetKind))) ||
+            (v.scopeId != null && !validId(v.scopeId)) || (v.trigger !== undefined && typeof v.trigger !== 'string') ||
             ![v.cardId, v.bookId, v.personaId, v.presetId].every(id => id === null || validId(id)) ||
             !Array.isArray(v.messages) || !Array.isArray(v.turns))
             return false;
@@ -857,7 +868,7 @@
     try{
       base=regenerate?core.regenerateState(session):nextState();
       if(base.messages.at(-1)?.role!=='user')throw Error('playtest.empty');
-      built=core.buildTurn(base,library());inspection=core.inspect(built);
+      built=core.buildTurn(base,library(),model().load(profileId));inspection=core.inspect(built);
     }catch(error){issue=tr(error.message);panel()?.paintNotices();return;}
     if(!regenerate){session=base;input='';}
     issue='';view='sent';
@@ -870,7 +881,8 @@
     }
     root.addEventListener('nijan-task',progress);
     try{
-      const result=await model().chat(built.modelMessages,{signal:active.controller.signal,profileId,label:t('tab'),scopeSummary:t('scope')});
+      const result=await model().chat(built.modelMessages,{signal:active.controller.signal,profileId,label:t('tab'),scopeSummary:t('scope'),
+        sampling:built.sampling});
       if(job!==active)return;
       session=regenerate ? core.addSwipe(session,built,result.text,result.record.reasoning,inspection)
         : core.finishTurn(base,built,result.text,result.record.reasoning,inspection);
@@ -1008,10 +1020,10 @@
     });
     follow.disabled=!session.manualBook || !!job || saving;bookGroup.append(field(tr('世界书'),bookPick),follow);
     box.append(field(tr('角色卡'),cardPick),bookGroup);
-    for(const [id,rows] of [['persona',lib.personas],['preset',lib.promptPresets]]){
-      const select=picker(id,rows,session[id+'Id']);select.onchange=()=>updateSelection({[id+'Id']:byId(rows,select.value)?.id ?? null});
-      box.append(field(tr('assembler.'+id),select));
-    }
+    const persona=picker('persona',lib.personas,session.personaId);
+    persona.onchange=()=>updateSelection({personaId:byId(lib.personas,persona.value)?.id ?? null});
+    box.append(field(tr('assembler.persona'),persona),
+      ...root.TAContextAssemblerPanel.presetControls(lib,session,'playtest',updateSelection,!!job || saving));
     const greetings=core.greetingsOf(card),g=el('select');g.dataset.playtestPick='greeting';
     if(!greetings.length)opt(g,'',tr('不选用'));
     for(const item of greetings)opt(g,item.index,item.index?tr('assembler.alternate',{n:item.index}):tr('assembler.greeting'));
@@ -1560,10 +1572,8 @@
         const effective = app.TAStBundle?.stickerBook(lib, card, book) ?? book;
         return { card, book, cardId: card?.id ?? null, bookId: book?.id ?? null, effective };
     }
-    function captureBaseline(lib, cardId, bookId) {
-        const selected = works(lib, cardId, bookId);
-        // Copy the actual authored book even when the simulator suppresses a generated sticker instruction.
-        const snapshot = structuredClone({ ...selected, followCard: bookId === undefined });
+    function freezeCopy(value) {
+        const snapshot = structuredClone(value);
         const stack = [snapshot];
         while (stack.length) {
             const item = stack.pop();
@@ -1576,7 +1586,32 @@
         }
         return snapshot;
     }
-    function assemble(work, lib, settings, userMessage) {
+    function captureBaseline(lib, cardId, bookId) {
+        const selected = works(lib, cardId, bookId);
+        // Copy the actual authored book even when the simulator suppresses a generated sticker instruction.
+        return freezeCopy({ ...selected, followCard: bookId === undefined });
+    }
+    function resolveSide(lib, selection, baseline) {
+        const selected = baseline ?? works(lib, selection.cardId ?? null, selection.bookId);
+        const kind = selection.presetKind ?? (selection.presetId != null && selection.presetId !== '' ? 'legacy' : 'none');
+        const persona = resolve(lib.personas, selection.personaId);
+        const preset = kind === 'legacy' ? resolve(lib.promptPresets, selection.presetId) : null;
+        const chatPreset = kind === 'native' ? resolve(lib.chatPresets, selection.presetId) : null;
+        if (kind !== 'none' && !preset && !chatPreset)
+            throw Error('playtest.missing');
+        const scopeId = chatPreset ? TAChatPresetStitch.scopeOf(chatPreset, selection.scopeId ?? chatPreset.meta.activeScopeId).character_id : null;
+        const config = selection.modelConfig ?? {};
+        const support = chatPreset ? TAChatPresetAssembly.resolveSamplingSupport(chatPreset, selection.protocol, selection.providerId, config) : { protocol: selection.protocol ?? config.protocol ?? '', rows: [], wireSampling: {} };
+        // Take the sampling projection only. The profile can contain device credentials.
+        const { budget, scanDepth, recursion, contextWindow, tokenProfile, greetingIndex, trigger } = selection;
+        return { ...selected, persona, personaId: persona?.id ?? null, preset, chatPreset, presetKind: kind,
+            presetId: chatPreset?.id ?? preset?.id ?? null, scopeId, budget, scanDepth, recursion, contextWindow, tokenProfile,
+            greetingIndex, trigger, sampling: support.wireSampling, samplingSupport: support.rows, protocol: support.protocol };
+    }
+    function captureSideSnapshot(lib, selection, baseline = undefined) {
+        return freezeCopy(resolveSide(lib, selection, baseline));
+    }
+    function assemble(work, settings, userMessage, persona, preset, chatPreset) {
         const { card, effective: book } = work;
         const greetings = app.TAPlaytest.greetingsOf(card);
         const greeting = greetings.find(row => row.index === settings.greetingIndex) ?? greetings[0];
@@ -1589,7 +1624,7 @@
             messages: messages.map(m => ({ mes: m.content, is_user: m.role === 'user' })) });
         const { budget, scanDepth, recursion, contextWindow, tokenProfile } = settings;
         const assembled = app.TAContextAssembler.assemble({ card, book, messages, storyScene, budget, scanDepth, recursion, contextWindow,
-            tokenProfile, persona: resolve(lib.personas, settings.personaId), preset: resolve(lib.promptPresets, settings.presetId) });
+            tokenProfile, persona, preset, chatPreset, scopeId: settings.scopeId, trigger: settings.trigger });
         const { totalTokens, overLimit, simulation } = assembled;
         const verify = new Map(simulation.verifyInST.map(row => [row.entry, row.reasons]));
         const evidence = ({ entry, hits, secondary, reason }) => ({ id: entry.id, name: entry.comment || String(entry.id),
@@ -1599,15 +1634,16 @@
         const opening = assembled.blocks.find(block => block.included && block.category === 'dialogue' && block.role === 'assistant');
         return { cardId: work.cardId, bookId: work.bookId, statusInput: statusInput(card, opening?.text ?? '', true),
             modelMessages: app.TAContextAssembler.toModelMessages(assembled), totalTokens, overLimit, contextWindow: assembled.contextWindow,
+            ...(settings.presetKind && { bareCardRules: assembled.bareCardRules, skippedPrompts: assembled.skippedPrompts }),
             budgetUsed: simulation.budgetUsed, limit: simulation.limit, selected: simulation.selected.map(evidence), skipped: simulation.skipped.map(evidence) };
     }
     // A is frozen. Recheck the current side only, without concatenating role
     // labels into the text or treating unrelated metadata as a prompt change.
     function currentInput(sent, lib, selection, userMessage) {
-        const work = works(lib, selection.cardId ?? null, selection.bookId);
-        const now = assemble(work, lib, selection, userMessage);
+        const now = sideInput(resolveSide(lib, selection), userMessage);
         const same = app.TAStore.sameValue;
-        return same(sent.modelMessages, now.modelMessages) && same(sent.statusInput, now.statusInput);
+        return same(sent.modelMessages, now.modelMessages) && same(sent.statusInput, now.statusInput) &&
+            (!sent.sampling || same(sent.sampling, now.sampling));
     }
     // Two linear passes keep a readable changed span even for long, almost identical prompts.
     // Do not split a supplementary Unicode character at either highlight boundary.
@@ -1631,9 +1667,25 @@
     function compareAssembly(baseline, liveLib, selection = {}, userMessage = '') {
         const { cardId = baseline.cardId, bookId = baseline.followCard ? undefined : baseline.bookId } = selection;
         const live = works(liveLib, cardId, bookId);
-        const a = assemble(baseline, liveLib, selection, userMessage), b = assemble(live, liveLib, selection, userMessage);
+        const persona = resolve(liveLib.personas, selection.personaId), preset = resolve(liveLib.promptPresets, selection.presetId);
+        return compareInputs(assemble(baseline, selection, userMessage, persona, preset), assemble(live, selection, userMessage, persona, preset));
+    }
+    function sideInput(side, userMessage) {
+        return { ...assemble(side, side, userMessage, side.persona, side.preset, side.chatPreset),
+            sampling: side.sampling, protocol: side.protocol, scopeId: side.scopeId, presetKind: side.presetKind, presetId: side.presetId };
+    }
+    function compareSides(sideA, sideB, userMessage = '') {
+        const left = new Map(sideA.samplingSupport.map(row => [row.key, row]));
+        const right = new Map(sideB.samplingSupport.map(row => [row.key, row]));
+        const samplingDiff = Array.from(new Set([...left.keys(), ...right.keys()]), key => {
+            const a = left.get(key) ?? null, b = right.get(key) ?? null;
+            return { key, a, b, changed: !app.TAStore.sameValue(a, b) };
+        });
+        return { ...compareInputs(sideInput(sideA, userMessage), sideInput(sideB, userMessage)), samplingDiff };
+    }
+    function compareInputs(a, b) {
         // Entry IDs are unique only inside a book. A different book can also have entry 0.
-        const sameBook = app.TAStore.sameId(baseline.bookId, live.bookId);
+        const sameBook = app.TAStore.sameId(a.bookId, b.bookId);
         const aIds = new Set(a.selected.map(hit => String(hit.id))), bIds = new Set(b.selected.map(hit => String(hit.id)));
         const added = b.selected.filter(hit => !sameBook || !aIds.has(String(hit.id)));
         const removed = a.selected.filter(hit => !sameBook || !bIds.has(String(hit.id)));
@@ -1688,12 +1740,17 @@
         const input = (card) => statusInput(card, app.TAPlaytest.greetingsOf(card)[0]?.text ?? '');
         return compareTurns(input(baselineCard), input(liveCard), replyA, replyB);
     }
-    Object.assign(globalThis, { TAAbPlaytest: { captureBaseline, compareAssembly, compareReplies, compareTurns, currentInput } });
+    Object.assign(globalThis, { TAAbPlaytest: { captureBaseline, compareAssembly, compareReplies, compareTurns, currentInput, captureSideSnapshot, compareSides } });
 })();
 (function(root){
   'use strict';
   const langs=['zh','en','ja','ru','ko','th'];
   const rows={
+    '冻结快照':['Freeze snapshot','スナップショットを固定','Зафиксировать снимок','스냅샷 고정','ตรึงสแนปช็อต'],
+    '解冻快照':['Unfreeze snapshot','固定を解除','Снять фиксацию','스냅샷 고정 해제','เลิกตรึงสแนปช็อต'],
+    '采样参数':['Sampling','サンプリング','Сэмплирование','샘플링','การสุ่มตัวอย่าง'],
+    '采样参数与协议生效差异':['Sampling and protocol support','サンプリングとプロトコルの適用差分','Сэмплирование и поддержка протоколом','샘플링 및 프로토콜 적용 차이','การสุ่มตัวอย่างและการรองรับของโปรโตคอล'],
+    '未回报用量':['Usage not reported','使用量の報告なし','Расход не указан','사용량 보고 없음','ไม่มีรายงานการใช้งาน'],
     'A/B 试聊对比':['A/B playtest','A/B 試しチャット比較','Сравнение диалогов A/B','A/B 테스트 채팅 비교','เปรียบเทียบแชต A/B'],
     'A · 基线稿':['A · Baseline','A · 基準稿','A · Исходник','A · 기준 원고','A · ฉบับตั้งต้น'],
     'B · 当前稿':['B · Current draft','B · 現在の稿','B · Текущий текст','B · 현재 원고','B · ฉบับปัจจุบัน'],
@@ -1780,9 +1837,9 @@
         const results=await Promise.allSettled(sides.map(async(key,i)=>{
           const signal=controllers[i].signal;
           if(!current())return;
-          const {text}=await api.chat(comparison[key].modelMessages,{signal,profileId,
+          const {text,record}=await api.chat(comparison[key].modelMessages,{signal,profileId,sampling:comparison[key].sampling,
             label:t('A/B 试聊对比')+' · '+sideName(key),scopeSummary:t('playtest.scope')});
-          if(current())write(key,text);
+          if(current())write(key,text,record);
           return text;
         }));
         if(!current())return {state:'cancelled'};
@@ -1838,12 +1895,45 @@
     }
     draw();host.append(box);
   }
+  function paintUsage(host,record){
+    const stats=record.usageStats || {};
+    const lines=['inputTokens','outputTokens','cachedInputTokens','cacheWriteTokens']
+      .filter(key=>Number.isFinite(stats[key])).map(key=>t('model.'+key,{count:stats[key]}));
+    if(!lines.length)lines.push(t('未回报用量'));
+    if(record.transportNote)lines.push(record.transportNote);
+    host.textContent=lines.join(' · ');
+  }
+  function paintSampling(host,result){
+    if(!result.samplingDiff.length)return;
+    const table=element('table',null,'ab-sampling'),head=table.createTHead().insertRow();
+    table.dataset.abSampling='';
+    table.createCaption().textContent=t('采样参数与协议生效差异');
+    head.append(element('th',t('采样参数')),...sides.map(key=>element('th',key.toUpperCase()+' · '+result[key].protocol)));
+    const body=table.createTBody();
+    for(const item of result.samplingDiff){
+      const row=body.insertRow();
+      if(item.changed)row.dataset.abChanged='';
+      row.dataset.abParam=item.key;
+      const name=element('th',item.key);name.scope='row';row.append(name);
+      for(const key of sides){
+        const cell=row.insertCell(),param=item[key];
+        if(!param){cell.textContent='—';continue;}
+        cell.dataset.samplingStatus=param.status;
+        const saved=JSON.stringify(param.savedValue);
+        cell.append(element('span',saved.length>64?saved.slice(0,64)+'…':saved),
+          element('small',t(param.reasonKey)+(param.wireValue==null?'':' · '+param.wireField+' = '+param.wireValue)));
+      }
+    }
+    host.append(table);
+  }
   function paintComparison(host,result){
     const {a,b,lore,context,tokenDelta}=result;
     const delta=element('strong',t('ab.tokens',{a:a.totalTokens,b:b.totalTokens,delta:signed(tokenDelta)}),'ab-total');
     delta.dataset.abDelta=String(tokenDelta);host.replaceChildren(delta);
     for(const key of sides){
       const side=result[key];
+      if(side.bareCardRules?.length)host.append(element('small',sideName(key)+' · '+t('assembler.bareRules')+
+        ' · '+side.bareCardRules.map(field=>t('assembler.'+field)).join(' / ')));
       if(side.overLimit)host.append(element('small',sideName(key)+' · '+t('assembler.over',
         {n:side.totalTokens-side.contextWindow}),'assembler-warning'));
     }
@@ -1860,6 +1950,7 @@
       highlight(pre,context,key);col.append(pre);
     });
     host.append(box);
+    paintSampling(host,result);
   }
   const warnings={
     missing_block:'缺少状态块',unclosed_block:'状态块标签未闭合',multiple_blocks:'发现多个状态块，已取最后一个。',
@@ -1923,6 +2014,8 @@
     toolbar.insertBefore(toggle,toolbar.querySelector(':scope > .qc-more-trigger'));
     grid.append(panel);
     let baseline=null,busy=false,compared=null,profileId=restore?.profileId ?? '';
+    const choices=restore?.choices ?? {a:{},b:{}},frozen=restore?.frozen ?? {};
+    const pickers=element('div',null,'ab-pair');
     const header=element('header'),title=element('h3',t('A/B 试聊对比'));
     const refresh=button('abRefresh','刷新 A 基线',capture),hide=button('abClose','收起',close);
     refresh.title=t('将当前稿设为新的 A 基线。');
@@ -1954,13 +2047,14 @@
     }});
     connection.append(model,settings);actions.append(local,run,stop);
     const summary=element('section',null,'ab-summary'),responses=element('section'),status=element('section',null,'ab-status');
-    const outputs={};
+    const outputs={},usage={};
     pair(responses,(col,key)=>{
       const output=element('pre');
       output.dataset.abReply=key;output.dataset.noTranslate='';outputs[key]=output;col.append(output);
+      usage[key]=element('small',null,'help');usage[key].dataset.abUsage=key;col.append(usage[key]);
     });
     status.dataset.abStatus='';responses.append(status);responses.hidden=true;
-    panel.append(header,names,label('playtest.input',prompt),controls,profile,actions,
+    panel.append(header,names,pickers,label('playtest.input',prompt),controls,profile,actions,
       element('p',t('本地对比不发送数据。运行回复会向当前模型发送两份上下文。'),'help'),connection,notice,responses,summary);
 
     function attached(){
@@ -1976,27 +2070,71 @@
     }
     function setBusy(next){
       busy=next;stop.hidden=!next;
-      for(const el of [prompt,depth,budget,recursion,local,refresh])el.disabled=next;
+      for(const el of [prompt,depth,budget,recursion,local])el.disabled=next;
+      refresh.disabled=next || !!frozen.a;
+      for(const col of pickers.children){
+        col.querySelector('button').disabled=next;
+        for(const select of col.querySelectorAll('select'))select.disabled=next || !!frozen[col.dataset.abSide];
+      }
       responses.setAttribute('aria-busy',String(next));connectionChanged();
     }
     function cancel(){
       runner.stop();setBusy(false);
       notice.textContent=t('已停止，原稿已保留。');
     }
-    const selection=()=>({cardId:getCard()?.id ?? null,bookId:getBook()?.id ?? null,
+    const selection=key=>({...choices[key],cardId:getCard()?.id ?? null,bookId:getBook()?.id ?? null,
+      modelConfig:root.NIJANModel?.load(profileId),
       budget:budget.valueAsNumber,scanDepth:depth.valueAsNumber,recursion:recursion.checked,
       contextWindow:root.NIJANModel?.capabilities?.(profileId).manual || root.NIJANModel?.capabilities?.(profileId).context || 8192});
+    const take=key=>core().captureSideSnapshot(ui().state.lib,selection(key),key==='a'?baseline:undefined);
+    function currentSide(key){
+      const snapshot=frozen[key];
+      if(!snapshot)return take(key);
+      // Keep frozen author data untouched. A newly selected connection can
+      // use different wire names or override sampling in reasoning mode.
+      const config=root.NIJANModel.load(profileId) ?? {};
+      const support=root.TAChatPresetAssembly.resolveSamplingSupport(snapshot.chatPreset,config.protocol,config.providerId,config);
+      return {...snapshot,protocol:support.protocol,sampling:support.wireSampling,samplingSupport:support.rows};
+    }
+    function paintPickers(){
+      pickers.replaceChildren();
+      for(const key of sides){
+        const col=element('div'),snap=frozen[key];
+        col.dataset.abSide=key;
+        const toggle=button('abFreeze',snap?'解冻快照':'冻结快照',()=>{
+          if(busy)return;
+          try{
+            if(frozen[key])delete frozen[key];
+            else{
+              if(!budget.reportValidity() || !depth.reportValidity())return;
+              frozen[key]=take(key);
+            }
+            paintPickers();stale();
+            pickers.querySelector('[data-ab-freeze="'+key+'"]').focus({preventScroll:true});
+          }catch(error){notice.textContent=t(error.message);}
+        });
+        toggle.dataset.abFreeze=key;toggle.setAttribute('aria-pressed',String(!!snap));
+        toggle.setAttribute('aria-label',sideName(key)+' · '+toggle.textContent);
+        // A frozen side must keep showing its actual preset even after library edits.
+        const source=snap?{chatPresets:[snap.chatPreset].filter(Boolean),promptPresets:[snap.preset].filter(Boolean)}:ui().state.lib;
+        col.append(...root.TAContextAssemblerPanel.presetControls(source,snap ?? choices[key],'ab',
+          changes=>{choices[key]=changes;stale();},!!snap),toggle);
+        pickers.append(col);
+      }
+      refresh.disabled=busy || !!frozen.a;
+    }
     function paintNames(){
       const line=(key,card,book)=>{
         const el=element('div');
         el.append(element('b',sideName(key)),element('span',[card?.name,book?.name].filter(Boolean).join(' · ') || t('未命名')));
         return el;
       };
-      names.replaceChildren(line('a',baseline.card,baseline.book),line('b',getCard(),getBook()));
+      names.replaceChildren(line('a',baseline.card,baseline.book),
+        frozen.b?line('b',frozen.b.card,frozen.b.book):line('b',getCard(),getBook()));
     }
     function capture(){
       try{
-        const {cardId,bookId}=selection();
+        const {cardId,bookId}=selection('a');
         baseline=core().captureBaseline(ui().state.lib,cardId,bookId);compared=null;
         responses.hidden=true;summary.replaceChildren();paintNames();
         notice.textContent=t('已拍下 A 基线。修改左侧稿件后即可对比。');
@@ -2009,7 +2147,7 @@
       recursion.checked=saved?.recursion ?? !!defaults?.recursive_scanning;
       prompt.value=saved?.input ?? '';
       grid.classList.add('ab-split');panel.hidden=false;toggle.setAttribute('aria-expanded','true');
-      setBusy(false);
+      paintPickers();setBusy(false);
       if(saved){
         baseline=saved.baseline;paintNames();
         notice.textContent=t('请重新对比以查看最新改稿。');
@@ -2019,6 +2157,7 @@
     }
     function close(){
       runner.stop();busy=false;baseline=null;compared=null;
+      for(const key of sides){delete frozen[key];choices[key]={};}
       grid.classList.remove('ab-split');panel.hidden=true;toggle.setAttribute('aria-expanded','false');
       toggle.focus({preventScroll:true});toggle.scrollIntoView({block:'nearest'});
     }
@@ -2030,7 +2169,7 @@
       }
       responses.hidden=true;summary.replaceChildren();notice.textContent='';compared=null;
       try{
-        const result=core().compareAssembly(baseline,ui().state.lib,selection(),prompt.value);
+        const result=core().compareSides(currentSide('a'),currentSide('b'),prompt.value);
         compared=result.b;
         paintNames();paintComparison(summary,result);return result;
       }catch(error){notice.textContent=t(error.message);}
@@ -2039,9 +2178,12 @@
       const result=compare(true);
       if(!result)return;
       setBusy(true);status.replaceChildren();responses.hidden=false;
-      for(const key of sides)outputs[key].textContent='';
+      for(const key of sides)outputs[key].textContent=usage[key].textContent='';
       notice.textContent=t('playtest.running');
-      const reply=await runner.run(result,(key,text)=>{outputs[key].textContent=text;},attached,profileId);
+      const reply=await runner.run(result,(key,text,record)=>{
+        outputs[key].textContent=text;
+        if(record)paintUsage(usage[key],record);
+      },attached,profileId);
       if(!attached() || reply.state==='cancelled' || compared!==result.b || !recheck())return;
       setBusy(false);
       if(reply.state==='unavailable'){responses.hidden=true;notice.textContent=t('playtest.noModel');return;}
@@ -2060,7 +2202,7 @@
     function recheck(){
       if(!compared)return false;
       try{
-        if(core().currentInput(compared,ui().state.lib,selection(),prompt.value))return true;
+        if(frozen.b || core().currentInput(compared,ui().state.lib,selection('b'),prompt.value))return true;
       }catch{ /* Missing or replaced works also invalidate a running comparison. */ }
       stale();return false;
     }
@@ -2079,13 +2221,14 @@
       if(panel.contains(input)){
         if([prompt,budget,depth,recursion].includes(input))stale();
         return;
-      }else if(!input.matches('[data-field],[data-book-field],[data-greet],#attach-book,[data-toggle],.chip,.chip-input,[data-drop-greet],#add-greet'))return;
+      }else if(!input.matches('[data-field],[data-book-field],[data-greet],#attach-book,[data-toggle],.chip,.chip-input,[data-drop-greet],#add-greet,[data-depth-prompt],[data-depth-value],[data-depth-role]'))return;
       if(!compared || recheck())paintNames();
     }
     stage.addEventListener('input',invalidate,listen);
     stage.addEventListener('change',invalidate,listen);
     stage.addEventListener('click',event=>{
       if(event.target.matches('[data-toggle],.chip,[data-drop-greet],#add-greet'))invalidate(event);
+      if(event.target.matches('[data-clear-depth-prompt]') && attached())recheck();
     },listen);
     stage.addEventListener('keydown',event=>{
       if(event.key==='Enter' && event.target.matches('.chip-input'))invalidate(event);
@@ -2095,7 +2238,7 @@
     const removed=new MutationObserver(()=>{if(!panel.isConnected || !toggle.isConnected)dispose();});
     for(const parent of [stage.parentNode,stage,grid,toolbar])if(parent)removed.observe(parent,{childList:true});
     function snapshot(){
-      return !baseline || panel.hidden?null:{baseline,profileId,input:prompt.value,budget:budget.value,depth:depth.value,recursion:recursion.checked};
+      return !baseline || panel.hidden?null:{baseline,profileId,choices,frozen,input:prompt.value,budget:budget.value,depth:depth.value,recursion:recursion.checked};
     }
     function dispose(){
       if(lifetime.signal.aborted)return;

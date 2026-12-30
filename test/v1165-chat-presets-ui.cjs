@@ -1,0 +1,368 @@
+/* Real preload, isolated IndexedDB and an ST profile. Intercept only the
+   model provider, file chooser and native folder chooser. */
+'use strict';
+const assert=require('node:assert/strict');
+const fs=require('node:fs/promises');
+const path=require('node:path');
+const os=require('node:os');
+const {app,BrowserWindow,dialog,session}=require('electron');
+const {poll,waitForWorkbench}=require('./desktop-readiness.cjs');
+const sandbox=process.env.QUILVORI_TEST_PROFILE;
+assert.ok(sandbox && path.dirname(sandbox)===os.tmpdir() && path.basename(sandbox).startsWith('quilvori-ui-'));
+const device=path.join(sandbox,'chat-preset-device'),external=[],errors=[];
+app.setPath('userData',device);app.setPath('sessionData',device);
+app.on('browser-window-created',(_,win)=>{
+  win.hide();win.webContents.setBackgroundThrottling(false);
+  win.webContents.on('console-message',({level,message})=>{
+    if(level==='error' || /content security policy|violates.*directive/i.test(message))errors.push(message);
+  });
+});
+app.whenReady().then(()=>session.defaultSession.webRequest.onBeforeRequest((request,done)=>{
+  const network=/^(https?|wss?|ftp):/i.test(request.url);
+  if(network)external.push(request.url);
+  done({cancel:network});
+}));
+require('../electron/main');
+
+app.whenReady().then(async()=>{
+  const win=BrowserWindow.getAllWindows()[0],api=win.webContents.debugger;
+  const run=(fn,...args)=>win.webContents.executeJavaScript('('+fn.toString()+')(...'+JSON.stringify(args)+')',true);
+  const wait=(fn,description,...args)=>poll(()=>run(fn,...args),description,180);
+  const button=key=>'[data-cp="'+key+'"]',field=key=>'[data-cp-field="'+key+'"]';
+  const tab=key=>'[data-prompts-tab="'+key+'"]';
+  const present=q=>wait(selector=>!!document.querySelector(selector),q,q);
+  const click=q=>run(selector=>{
+    const node=document.querySelector(selector);
+    if(!node?.getClientRects().length || node.matches(':disabled') || node.closest('[inert]'))
+      throw Error('Unavailable control '+selector+' '+document.querySelector('.cp-message')?.textContent);
+    node.click();
+  },q);
+  const act=key=>click(button(key));
+  const edit=(q,value)=>run((selector,value)=>{
+    const node=document.querySelector(selector);
+    if(!node || node.matches(':disabled'))throw Error('Input unavailable '+selector);
+    node.value=value;
+    if(node.value!==String(value))throw Error('Invalid option '+value);
+    node.dispatchEvent(new Event(node.tagName==='SELECT'?'change':'input',{bubbles:true}));
+  },q,value);
+  const dialogIdle=()=>wait(()=>!document.querySelector('.cp-dialog[aria-busy=true]'),'dialog idle');
+  const closed=()=>wait(()=>!document.querySelector('dialog.cp-dialog'),'closed dialog');
+  const finish=async key=>{await act(key);await closed();};
+  const current=()=>run(()=>TAStore.byId(TAUI.state.lib.chatPresets,document.querySelector('[data-cp-field=library]').value));
+  const snapshots=id=>run(async id=>(await TAChatPresetHistory.read()).snapshots.filter(r=>TAStore.sameId(r.presetId,id)),id);
+  const saved=()=>wait(()=>document.querySelector('[data-cp=save]')?.disabled &&
+    document.querySelector('[data-cp=discard]')?.disabled && TAUI.state.save==='saved','commit');
+  const setFile=(value,name='Cloud.json')=>run((value,name)=>{
+    TAUI.pickFile=async()=>new File([JSON.stringify(value)],name,{type:'application/json'});
+  },value,name);
+  const open=async tab=>{
+    await win.loadFile(path.join(__dirname,'..','prompts.html'),tab?{query:{tab}}:{});
+    await waitForWorkbench(run,'prompts');
+  };
+  await waitForWorkbench(run,'index');
+  await run(async()=>{
+    TAI18n.save({lang:'zh'});
+    const lib=TAStore.emptyLibrary();
+    lib.promptPresets=[{id:0,name:'Legacy',blocks:[
+      {id:0,name:'Legacy zero',role:'system',kind:'system',enabled:true,content:'Legacy body'}]}];
+    lib.characters=[{...TACharacterEditor.create(),id:0,name:'Mara',description:'A guide.'}];
+    lib.worldBooks=[{id:'0',name:'Harbor',entries:[]}];
+    await TAUI.commitLibrary(TAStore.verify(lib),[],true);
+  });
+  await open('legacy');await present('#blocks');
+  await open();api.attach('1.3');
+  await present('[data-prompts-pane=native]');
+  assert.equal(await run(()=>document.querySelectorAll('[data-prompts-tab]').length),3);
+  await run(()=>TASearch.open({kind:'block',parentId:'0',id:0,field:'content'}));
+  assert.deepEqual(await run(()=>[document.querySelector('[data-prompts-pane]').dataset.promptsPane,
+    document.activeElement.dataset.block,document.activeElement.value]),['legacy','0','Legacy body']);
+  await click(tab('native'));
+  await click(tab('legacy'));await present('#st-sync-preset');await present('#new-preset');
+  await click(tab('authoring'));await present('[data-preset-new]');
+  await click(tab('native'));await act('new');await edit('dialog '+field('name'),'Starter');
+  await finish('create');
+  assert.equal((await current()).name,'Starter');
+  await act('convert');await finish('convert-confirm');
+  assert.equal((await current()).prompts.filter(p=>p.marker).length,8);
+  assert.equal(await run(()=>TAUI.state.lib.promptPresets[0].blocks[0].content),'Legacy body');
+  const payload=await run(()=>{
+    const p=TAChatPresets.createDefaultChatPreset('Cloud'),raw=TAChatPresets.exportNativePreset(p);
+    raw.prompts.unshift({identifier:0,name:'Private',content:'PRIVATE_SENTINEL',role:'system'},
+      {identifier:'depth',name:'A'.repeat(100),content:'At night',role:'assistant',injection_position:1,injection_depth:5});
+    raw.prompt_order[1].character_id=0;
+    raw.prompt_order[1].order.unshift({identifier:'0',enabled:true},{identifier:'depth',enabled:true});
+    raw.prompt_order.reverse();
+    raw.reverse_proxy='DEVICE_PROXY';raw.api_key='DEVICE_KEY';raw.custom_include_headers='DEVICE_HEADER';
+    raw.vendor={keep:42,openai_model:'DEVICE_MODEL'};
+    return raw;
+  });
+  await setFile(payload);
+  await act('import');await present('[data-cp-dialog=import]');
+  const report=await run(()=>document.querySelector('[data-cp-report]').textContent);
+  assert.match(report,/reverse_proxy/);assert.match(report,/vendor.openai_model/);assert.doesNotMatch(report,/DEVICE_/);
+  await finish('import-confirm');
+  const imported=await current();
+  assert.equal(imported.meta.activeScopeId,0);assert.deepEqual(imported.rawParams.vendor,{keep:42});
+  assert.doesNotMatch(JSON.stringify(imported),/DEVICE_/);
+  await click('[data-cp-block="0"]');await click(field('lockedIdentifiers'));await click(field('noSendIdentifiers'));
+  assert.ok(await run(()=>document.querySelector('[data-cp-field=content]').matches(':disabled')));
+  await click('[data-cp-block=chatHistory]');
+  assert.equal(await run(()=>document.querySelector('[data-cp-field=content]')),null);
+  await run(()=>{document.querySelector('.cp-params').open=true;});
+  await edit(field('temperature'),'0.32');await act('save');await saved();
+  const locked=await current();
+  assert.deepEqual(locked.meta.lockedIdentifiers,[0]);assert.deepEqual(locked.meta.noSendIdentifiers,[0]);
+  assert.equal(locked.rawParams.temperature,0.32);
+  assert.deepEqual((await snapshots(locked.id)).map(r=>r.value),[imported]);
+
+  // A failed snapshot must abort the library write, even after reloading.
+  assert.ok(await run(async()=>{
+    const lib=structuredClone(TAUI.state.lib);lib.chatPresets[0].name='DO NOT COMMIT';
+    try{await TAUI.commitLibrary(lib,[],false,null,{chatPresetSnapshots:[{invalid:true}]});return false;}
+    catch{return true;}
+  }));
+  await open();
+  assert.deepEqual(await current(),locked);
+  await act('stitch');await present('[data-cp-dialog=stitch]');
+  assert.equal(await run(()=>document.querySelectorAll('[data-cp-source=chatHistory]').length),0);
+  const zero='[data-cp-source="0"]';
+  await click(zero);await edit(field('anchor-id'),'chatHistory');await edit(field('policy'),'overwrite');
+  await act('preview-stitch');await dialogIdle();
+  assert.ok(await run(()=>document.querySelector('.cp-message').textContent===TAUI.t('chatPreset.locked')));
+  assert.equal(await run(()=>!!document.querySelector('[data-cp=apply-stitch]')),false);
+  await edit(field('policy'),'rename');await act('preview-stitch');await dialogIdle();
+  await finish('apply-stitch');
+  const stitched=await current();
+  assert.equal(stitched.prompts.find(p=>p.identifier==='0_2').content,'Legacy body');
+  assert.deepEqual(stitched.prompt_order[1],locked.prompt_order[1]);
+  assert.deepEqual((await snapshots(locked.id)).map(r=>r.value),[imported,locked]);
+  await act('undo');await wait(()=>TAUI.state.lib.chatPresets[0].prompts.every(p=>p.identifier!=='0_2'),'undo stitch');
+  assert.deepEqual(await current(),locked);
+  await act('history');await present(field('limit'));await edit(field('limit'),'2');
+  await act('limit');await wait(()=>document.querySelectorAll('dialog[open] [data-cp=restore]').length===2,'snapshot limit');
+  await finish('close');
+  assert.equal((await snapshots(locked.id)).length,2);
+  console.log('Verified all tabs, legacy conversion, import report, lock, privacy, atomic abort, stitch and exact undo.');
+
+  await run(async()=>{
+    await NIJANModel.ready;
+    NIJANModel.save({providerId:'custom',protocol:'chat',baseUrl:'https://fixture.invalid/v1',useDesktopProxy:false,
+      model:'writer',key:'offline-only',contextWindow:128000});
+    await NIJANModel.flushCredentials();
+    window.requestBodies=[];
+    window.fetch=async(_url,options)=>{
+      requestBodies.push(options.body);
+      const data=requestBodies.length===1?{changes:[{identifier:'main',content:'Revised visible line'}]}:
+        requestBodies.length===2?{explanation:'Read-only commentary'}:
+        {summary:'Weather',adaptedContent:'Mara looks at the rain.',adaptedKeys:[],notes:''};
+      return Response.json({choices:[{message:{content:JSON.stringify(data)},finish_reason:'stop'}]});
+    };
+  });
+  await act('revise');await present('[data-cp-dialog=revise]');
+  for(const id of ['0','chatHistory'])assert.ok(await run(id=>document.querySelector(
+    '[data-cp-field=revise-id][value="'+id+'"]').disabled,id));
+  await click(field('revise-id')+'[value=main]');await edit(field('instruction'),'Polish this.');
+  await act('request-revise');await dialogIdle();
+  assert.equal(await run(()=>document.querySelector('.cp-diff:last-child pre')?.textContent),'Revised visible line');
+  assert.deepEqual(await current(),locked,'model changes wait for confirmation');
+  await finish('apply-revise');
+  const revised=await current();
+  assert.equal(revised.prompts.find(p=>p.identifier==='main').content,'Revised visible line');
+  assert.equal(revised.prompts[0].content,'PRIVATE_SENTINEL');
+  assert.deepEqual((await snapshots(locked.id)).at(-1).value,locked);
+  await act('structure');await present('.cp-channels');
+  assert.equal(await run(()=>document.querySelectorAll('.cp-lane').length),8);
+  assert.ok(await run(()=>!!document.querySelector('.cp-connected svg') && !!document.querySelector('.cp-depth')));
+  await click('[data-cp-node="0"]');
+  assert.equal(await run(()=>document.querySelector('.cp-detail pre[data-no-translate]').textContent),'PRIVATE_SENTINEL');
+  await run(()=>{
+    const node=document.querySelector('[data-cp-node="0"]');
+    node.focus();node.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));
+  });
+  assert.equal(await run(()=>document.activeElement.dataset.cpNode),'main');
+  assert.equal(await run(()=>requestBodies.length),1,'local structure has no requests');
+  await act('explain');await dialogIdle();
+  assert.ok(await run(()=>document.querySelector('.cp-body').textContent.includes('Read-only commentary')));
+  assert.deepEqual(await current(),revised);
+  const log=await run(()=>({requests:requestBodies,records:NIJANModel.history().filter(r=>r.task.startsWith('chat-preset:'))}));
+  assert.equal(log.requests.length,2);assert.equal(log.records.length,2);
+  for(const body of log.requests)assert.match(body,/chatHistory/);
+  assert.doesNotMatch(JSON.stringify(log),/PRIVATE_SENTINEL|DEVICE_/);
+  await finish('locate');
+  assert.equal(await run(()=>document.querySelector('[data-cp-block][aria-pressed=true]').dataset.cpBlock),'main');
+
+  const reduced=app.commandLine.hasSwitch('force-prefers-reduced-motion');
+  for(const width of [390,1440]){
+    await api.sendCommand('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});
+    await wait(w=>innerWidth===w,'viewport '+width,width);
+    for(const lang of ['en','ja','ru','ko','th','zh']){
+      await run(lang=>{TAI18n.save({lang});TAI18n.apply();TAUI.renderStage();},lang);
+      const position=await run(()=>document.querySelector('[data-cp-field=position]').closest('label')
+        .querySelector('.field-label').textContent);
+      assert.equal(position,{zh:'注入位置',en:'Insertion position',ja:'挿入位置',ru:'Позиция вставки',
+        ko:'삽입 위치',th:'ตำแหน่งแทรก'}[lang]);
+      await act('structure');await present('.cp-channels');
+      const view=await run(async()=>{
+        await document.fonts.ready;
+        const selectors=['html','#stage','.cp-tabs','.cp-native','.cp-grid','.cp-editor','.cp-sequence','.cp-dialog',
+          '.cp-body','.cp-lanes','.cp-node','.cp-detail','.cp-actions'];
+        const overflow=selectors.flatMap(q=>[...document.querySelectorAll(q)]
+          .filter(el=>el.clientWidth && el.scrollWidth>el.clientWidth+1).map(el=>[q,el.clientWidth,el.scrollWidth]));
+        const node=document.querySelector('.cp-node'),style=getComputedStyle(node);
+        return {overflow,lang:TAI18n.prefs.lang,reduced:matchMedia('(prefers-reduced-motion: reduce)').matches,
+          motion:[style.transitionDuration,style.animationName],button:document.querySelector('[data-cp=explain]').textContent,
+          title:document.querySelector('.cp-dialog h2').textContent,expected:TAUI.t('结构拆解')};
+      });
+      assert.equal(view.lang,lang);assert.equal(view.title,view.expected);
+      assert.deepEqual(view.overflow,[],lang+' '+width+'px '+JSON.stringify(view.overflow));
+      if(lang!=='zh')assert.doesNotMatch(view.button,/分组解说/);
+      if(reduced)assert.ok(view.reduced);
+      if(view.reduced)assert.deepEqual(view.motion,['0s','none']);
+      if(lang==='zh' && process.env.QUILVORI_SYNC_SAMPLE_DIR){
+        await run(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+        const image=await win.webContents.capturePage();
+        await fs.writeFile(path.join(process.env.QUILVORI_SYNC_SAMPLE_DIR,'structure-'+width+'.png'),image.toPNG());
+      }
+      await finish('close');
+    }
+  }
+  assert.equal(await run(()=>requestBodies.length),2);
+  console.log('Verified guarded revision, private request and log boundaries, read-only explanation, keyboard and six locales at 390/1440 px. Reduced motion',reduced);
+
+  // Add, edit and send a real library fragment without opening a modal manager.
+  await click(tab('authoring'));await click('[data-preset-new]');
+  await edit('[data-preset-name]','Weather');await edit('[data-preset-content]','Rain at dusk.');
+  await edit('[data-preset-source-names]','Rain');
+  await click('[data-preset-save]');
+  await wait(()=>TAUI.state.lib.authoringPresets.length===1 && !!document.querySelector('[data-preset-edit]'),'saved snippet');
+  await click('[data-preset-edit]');await edit('[data-preset-content]','Rain at noon.');
+  await click('[data-preset-save]');
+  await wait(()=>TAUI.state.lib.authoringPresets[0]?.content==='Rain at noon.' && !!document.querySelector('[data-preset-edit]'),'edited snippet');
+  await edit('[data-preset-search]','Weather');
+  const sourceId=await run(()=>TAUI.state.lib.authoringPresets[0].id);
+  await click('[data-preset-apply="'+sourceId+'"]');await edit('[data-preset-card]','0');
+  await click('[data-preset-preview]');await present('[data-preset-adapted]');
+  assert.equal(await run(()=>document.querySelector('[data-preset-adapted]').value),'Mara at noon.');
+  assert.equal(await run(()=>requestBodies.length),2);
+  await edit('[data-preset-mode]','ai');await click('[data-preset-preview]');
+  await present('[data-preset-adapted]');
+  assert.equal(await run(()=>document.querySelector('[data-preset-adapted]').value),'Mara looks at the rain.');
+  assert.equal(await run(()=>requestBodies.length),3);
+  await click('[data-preset-back]');
+  // Wait through commitLibrary's deferred stage refresh, then check the
+  // mounted status and the actual work, not just the successful transaction.
+  async function inlineAction(action,message){
+    await run(()=>{window.snippetPane=document.querySelector('section.authoring-presets');});
+    await click('[data-preset-'+action+']');
+    await wait(()=>TAUI.state.save==='saved' && !!document.querySelector('[data-preset-new]:enabled') &&
+      !document.querySelector('[data-preset-commit]'),'snippet '+action);
+    const result=await run(async message=>{
+      await new Promise(resolve=>setTimeout(resolve,0));
+      const status=document.querySelector('section.authoring-presets [data-preset-status]');
+      const same=window.snippetPane===status?.closest('section.authoring-presets');
+      delete window.snippetPane;
+      return {same,visible:!!status?.getClientRects().length,text:status?.textContent,expected:TAUI.t(message)};
+    },message);
+    assert.equal(result.text,result.expected,action+' status');
+    assert.ok(result.same && result.visible,action+' on original inline panel');
+  }
+  for(const kind of ['character_field','world_entry']){
+    const works=()=>run(()=>({card:TAUI.state.lib.characters[0],book:TAUI.state.lib.worldBooks[0]}));
+    const before=await works();
+    await click('[data-preset-apply="'+sourceId+'"]');
+    await edit('[data-preset-card]','0');
+    await edit('[data-preset-kind]',kind);
+    if(kind==='world_entry')await edit('[data-preset-book]','0');
+    else await edit('[data-preset-field]','description');
+    await click('[data-preset-preview]');await present('[data-preset-adapted]');
+    await inlineAction('commit','预设已写入。');
+    const after=await works();
+    if(kind==='world_entry'){
+      assert.deepEqual(after.card,before.card);
+      assert.equal(after.book.entries.length,1);
+      assert.equal(after.book.entries[0].content,'Mara at noon.');
+    }else{
+      assert.deepEqual(after.book,before.book);
+      assert.equal(after.card.description,'A guide.\n\nMara at noon.');
+    }
+    await inlineAction('undo','已撤销上次操作。');
+    assert.deepEqual(await works(),before);
+  }
+  await click('[data-preset-stitch="'+sourceId+'"]');
+  await present('[data-cp-dialog=stitch]');
+  assert.equal(await run(()=>document.querySelector('[data-cp-source]:checked')?.dataset.cpSource),String(sourceId));
+  await edit(field('anchor'),'at_depth');await edit(field('depth'),'0');await edit(field('weight'),'32');
+  await act('preview-stitch');await dialogIdle();await finish('apply-stitch');
+  const withSnippet=await current(),snippet=withSnippet.prompts.find(p=>p.identifier===sourceId);
+  assert.deepEqual([snippet.content,snippet.injection_position,snippet.injection_depth,snippet.injection_order],['Rain at noon.',1,0,32]);
+  await click(tab('authoring'));await click('[data-preset-delete="'+sourceId+'"]');
+  await click('[data-preset-confirm-delete]');await wait(()=>TAUI.state.lib.authoringPresets.length===0,'removed snippet');
+  await click(tab('native'));
+  assert.deepEqual(await current(),withSnippet);
+  await act('stitch');
+  await setFile({prompts:[{identifier:'tmp',content:'Temporary'}],api_key:'DEVICE_TEMP'});
+  await act('external');await dialogIdle();await present('[data-cp-source=tmp]');
+  assert.doesNotMatch(await run(()=>document.querySelector('.cp-dialog').textContent),/DEVICE_TEMP/);
+  await finish('close');
+  assert.equal(await run(()=>TAUI.state.lib.chatPresets.length),3,'temporary inputs are not saved');
+
+  const portable=await run(doc=>TAChatPresets.exportNativePreset(doc),withSnippet);
+  const changed={...portable,temperature:0.72};
+  await act('sync');await present('[data-cp-dialog=sync]');
+  await setFile(portable);await act('base');await dialogIdle();
+  await setFile(changed);await act('compare');await dialogIdle();
+  assert.equal(await run(()=>document.querySelector('[data-cp-change="rawParams/temperature"]').value),'disk');
+  await finish('merge');
+  assert.equal((await current()).rawParams.temperature,0.72);
+  assert.deepEqual((await snapshots(locked.id)).at(-1).value,withSnippet);
+
+  const folder=await fs.mkdtemp(path.join(await fs.realpath(sandbox),'chat-presets-'));
+  const profile=path.join(folder,'data','reader'),dir=path.join(profile,'OpenAI Settings');
+  await fs.mkdir(dir,{recursive:true});await fs.mkdir(path.join(profile,'characters'));
+  await fs.writeFile(path.join(profile,'settings.json'),'{}');
+  const file=path.join(dir,'Rain.json');
+  const bytes=Buffer.from('\uFEFF'+JSON.stringify({...portable,reverse_proxy:'DEVICE_PROXY',api_key:'DEVICE_KEY',
+    custom_include_headers:'DEVICE_HEADER',openai_model:'DEVICE_MODEL'},null,2)+'\r\n');
+  await fs.writeFile(file,bytes);
+  dialog.showOpenDialog=async()=>({canceled:false,filePaths:[folder]});
+  const target={path:folder,user:'reader'};
+  const read=await run(target=>nijanDesktop.stSyncReadPreset(target,'Rain.json'),target);
+  assert.ok(read.ok);assert.deepEqual(read.preset,portable);
+  assert.doesNotMatch(JSON.stringify(read),/DEVICE_/);
+  await act('sync');await present(button('browse'));await act('browse');await dialogIdle();
+  await act('pull');await dialogIdle();
+  const conflict='[data-cp-change="rawParams/temperature"]';
+  assert.equal(await run(q=>document.querySelector(q).value,conflict),'');
+  await act('merge');await dialogIdle();
+  assert.ok(await run(()=>!document.querySelector('.cp-message').hidden));
+  await edit(conflict,'disk');
+  await fs.appendFile(file,' ');
+  await act('merge');await dialogIdle();
+  assert.ok(await run(()=>document.querySelector('.cp-message').textContent.includes('酒馆文件已更改')));
+  assert.equal((await current()).rawParams.temperature,0.72);
+  await fs.writeFile(file,bytes);
+  await act('pull');await dialogIdle();await edit(conflict,'local');await finish('merge');
+  const binding=await run(id=>TALibraryDB.readChatPresetSync(id),locked.id);
+  assert.doesNotMatch(JSON.stringify(binding),/DEVICE_/);
+  assert.equal(binding.base.rawParams.temperature,portable.temperature);
+  await act('sync');await present(button('connect'));await act('connect');await dialogIdle();
+  await act('plan-overwrite');await dialogIdle();
+  assert.doesNotMatch(await run(()=>document.querySelector('.cp-dialog').textContent),/DEVICE_/);
+  await act('write');await dialogIdle();await present(button('rollback'));
+  const disk=JSON.parse((await fs.readFile(file,'utf8')).replace(/^\uFEFF/,''));
+  assert.deepEqual([disk.reverse_proxy,disk.api_key,disk.custom_include_headers,disk.openai_model,disk.temperature],
+    ['DEVICE_PROXY','DEVICE_KEY','DEVICE_HEADER','DEVICE_MODEL',0.72]);
+  await act('rollback');await dialogIdle();await finish('confirm-rollback');
+  assert.deepEqual(await fs.readFile(file),bytes);
+  assert.equal(await run(id=>TALibraryDB.readChatPresetSync(id),locked.id),null);
+  await act('structure');await click('[data-cp-node=depth]');await act('noSendIdentifiers');
+  await wait(()=>document.querySelector('[data-cp-node=depth][aria-pressed=true]') &&
+    TAUI.state.lib.chatPresets[0].meta.noSendIdentifiers.includes('depth'),'preserve selected node after privacy toggle');
+  await act('send-block');await present('[data-cp-dialog=stitch]');
+  assert.equal(await run(()=>document.querySelector('[data-cp-source]:checked').dataset.cpSource),'depth');
+  await finish('close');
+  console.log('Verified inline snippet management, temporary source, offline merge, real IPC redaction, stale pull, overwrite and byte-exact rollback.');
+  api.detach();
+  assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
+  console.log('Native preset UI passed. External requests 0, console and CSP errors 0.');
+}).then(()=>app.exit(0),error=>{console.error(error.stack || error);app.exit(1);});

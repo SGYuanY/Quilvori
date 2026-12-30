@@ -94,7 +94,7 @@ function review(f,saved){
     execute:async(_,op,_batch,id)=>{profiles.push(id);return op(new AbortController().signal,()=>true);}};
   const ctx={...app.TAPairReview.manuscripts(card,null),intent:'revise',instruction:p.note,language:'en'};
   const api=app.TAPairBatchPanel;
-  return {s,p,card,ctx,profiles,plan:()=>api.plan(p,ctx,p.profileId,[],host.execute,()=>true,host.persist),
+  return {s,p,card,ctx,profiles,host,plan:(input=ctx)=>api.plan(p,input,p.profileId,[],host.execute,()=>true,host.persist),
     act:(action,value)=>api.act(p,host,action,value)};
 }
 const group=(...fields)=>({title:fields[0],rationale:'Consistency',cardFields:fields,entryIds:[],allowAddEntries:false});
@@ -260,12 +260,201 @@ test('B switching model after failure preserves completed previews and disabled 
   assert.deepEqual(copy(b.s.plans[0].operations[0]),first);
   assert.deepEqual(f.alerts,[]);
 });
+test('16.5B per-group diagnostics, model selection and notes survive sibling repairs and prior adoption',async()=>{
+  const f=twoWriters(),a=review(f);
+  f.answers.push({summary:'Three',groups:[group('description'),group('scenario'),group('first_mes')]},
+    report('description'),report('unknown_field'),()=>reply('{"suggestions":[','length',4096));
+  await a.plan();await a.act('confirm');
+  const card=a.p.batch,[first,second,third]=card.snapshot.groups;
+  assert.deepEqual(copy(card.snapshot.groups.map(g=>g.status)),['completed','failed','failed']);
+  const error=card.groupErrors[second.id],other=copy(card.groupErrors[third.id]);
+  assert.equal(error.code,'pair-validation');assert.equal(other.code,'incomplete-output');
+  assert.notEqual(error.id,other.id);
+  assert.match(error.detail,/changes\[0\] · character \/ 0 \/ unknown_field/);
+  assert.doesNotMatch(JSON.stringify(card.groupErrors),/East gate|Fog\.|offline-only|suggestions"/);
+  const preview=a.s.plans[0],key=preview.operations[0].key;
+  const receipt=f.app.NIJANAI.commit(f.lib,preview);
+  a.host.sessionGuidance=()=>({sessionMemoryDigest:{toneAndGenre:'',lockedFacts:[],rejectedDirections:[],
+    acceptedSummary:['description'],updatedAt:'today'}});
+  await a.act('skip',third.id);
+  assert.equal(card.snapshot.groups[2].status,'skipped');assert.deepEqual(copy(card.groupErrors[third.id]),other);
+  const success=field=>{
+    const next=report(field);next.suggestions[0].sources[0].quote='Fog.';return next;
+  };
+  f.answers.push(success('scenario'));await a.act('retry',{id:second.id,profileId:'b',note:'  One change  '});
+  assert.equal(a.p.profileId,'default');assert.equal(f.requests.at(-1).model,'writer-b');
+  const retry=payloads(f).at(-1);
+  assert.equal(retry.batch.note,'One change');assert.equal(retry.batch.retryDetail,error.detail);
+  assert.equal(retry.batch.retryReason,'pair-validation');assert.equal(retry.instruction,'Polish');
+  assert.equal(retry.card.description,'Fog.');assert.equal(a.s.plans.length,1);
+  assert.deepEqual(copy(card.groupErrors[third.id]),other);assert.equal(card.groupErrors[second.id],undefined);
+  assert.equal(card.snapshot.status,'completed');assert.deepEqual(copy(card.snapshot.groups[0]),copy(first));
+  assert.equal(preview.operations[0].key,key);assert.equal(preview.operations[0].applied,true);
+  f.answers.push(success('first_mes'));await a.act('retry',third.id);
+  assert.equal(f.requests.at(-1).model,'writer');assert.equal(payloads(f).at(-1).batch.note,undefined);
+  assert.deepEqual(copy(card.groupErrors),{});assert.equal(preview.operations.length,3);
+  const secondReceipt=f.app.NIJANAI.commit(f.lib,preview);
+  f.app.NIJANAI.undo(f.lib,secondReceipt,preview);f.app.NIJANAI.undo(f.lib,receipt,preview);
+  assert.equal(a.card.description,'East gate.');assert.equal(a.card.scenario,'Harbor.');
+  assert.deepEqual(f.alerts,[]);
+});
+
+async function failedBookBatch(f,selected){
+  const a=review(f),book={id:0,name:'Port',entries:[{id:0,content:'Dock'},{id:1,content:'Ferry'}]};
+  f.lib.worldBooks=[book];
+  a.p.bookId='0';
+  if(selected)a.p.entries=['0',1];
+  else a.p.writeScope={cardFields:[],entryIds:['0',1],allowAddEntries:false};
+  const manuscripts=f.app.TAPairReview.manuscripts(a.card,book,a.p.entries,false,a.p.writeScope);
+  const {intent,instruction,language}=a.ctx;
+  const groups=book.entries.map(({id})=>({title:'Batch '+id,rationale:'Edit',cardFields:[],entryIds:[id],allowAddEntries:false}));
+  const remove={summary:'Remove',suggestions:[{title:'Dock',advice:'Merge',
+    sources:[{target:'entry',id:'0',field:'content',quote:'Dock'}],deleteEntries:[{id:0,reason:'Duplicate'}]}]};
+  f.answers.push({summary:'Plan',groups},remove,()=>reply('{"suggestions":[','length',4096));
+  await a.plan({...manuscripts,intent,instruction,language});await a.act('confirm');
+  assert.deepEqual(copy(a.p.batch.snapshot.groups.map(g=>g.status)),['completed','failed']);
+  return {...a,book,retry:()=>a.act('retry',a.p.batch.snapshot.groups[1].id)};
+}
+
+test('16.5B R1 direct retry filters only accepted deletions from a stale explicit write scope',async()=>{
+  const f=fixture(),a=await failedBookBatch(f,false);
+  const scope=copy(a.p.writeScope);
+  f.app.NIJANAI.commit(f.lib,a.s.plans[0]);
+  assert.deepEqual(a.book.entries.map(e=>e.id),[1]);
+  const outside=a.book.entries.pop();
+  await a.retry();
+  assert.equal(f.requests.length,3);assert.equal(f.alerts.pop(),f.app.TAUI.t('pair.outsideWriteScope'));
+  a.book.entries.push(outside);
+  const change={target:'entry',id:'1',field:'content'};
+  f.answers.push({summary:'Revise',suggestions:[{title:'Ferry',advice:'Polish',
+    sources:[{...change,quote:'Ferry'}],changes:[{...change,value:'New ferry'}]}]});
+  await a.retry();
+  assert.deepEqual(f.alerts,[]);assert.equal(f.requests.length,4);
+  assert.deepEqual(payloads(f).at(-1).writeScope.entryIds,[1]);
+  assert.deepEqual(copy(a.p.writeScope),scope);
+  assert.equal(a.p.batch.snapshot.status,'completed');
+  assert.equal(a.s.plans[0].operations[1].after,'New ferry');
+});
+
+test('16.5B R1 a missing selected book gives a localized stale warning before a retry request',async()=>{
+  const f=fixture(),a=await failedBookBatch(f,true);
+  f.lib.worldBooks=[];
+  await a.retry();
+  assert.deepEqual(f.alerts,[f.app.TAUI.t('pair.stale')]);assert.equal(f.requests.length,3);
+  assert.equal(a.p.batch.snapshot.groups[1].status,'failed');
+});
+
+test('16.5B a failed checkpoint prevents spending on this and subsequent groups, then resumes only pending work',async()=>{
+  const f=fixture(),a=review(f);
+  f.answers.push({summary:'Two',groups:[group('description'),group('scenario')]});
+  await a.plan();
+  a.host.persist=async()=>false;
+  await a.act('confirm');
+  const batch=a.p.batch,first=batch.snapshot.groups[0].id;
+  assert.equal(batch.snapshot.status,'paused');assert.equal(batch.groupErrors[first].code,'session-save-failed');
+  assert.equal(f.requests.length,1);
+  a.host.persist=async()=>true;
+  f.answers.push(report('scenario'));await a.act('resume');
+  assert.equal(f.requests.length,2);assert.equal(batch.snapshot.status,'failed');
+  assert.equal(batch.snapshot.groups[1].status,'completed');
+  f.answers.push(report('description'));await a.act('retryFailed');
+  assert.equal(batch.snapshot.status,'completed');assert.equal(a.s.plans[0].operations.length,2);
+});
+
+test('16.5B adopted sessions retain an active empty preview, not unrelated or superseded empty plans',()=>{
+  const {app}=fixture();
+  const keep=vm.runInContext('(function(root,sessions,sameChoice,studioSession={}){'+read('src/studio/review.js')+
+    '\nreturn keepPendingReview;})',app)(app,()=>({editFor:()=>false,editForm:()=>({})}),app.TAStore.sameId);
+  for(const status of ['stopped','failed','completed']){
+    const p={cardId:0,bookId:'1',entries:null,note:'',batch:{previewId:'0',snapshot:{status}}};
+    const plan={id:0,task:'pair-review',pair:{cardId:'0',bookId:1,intent:'revise'},operations:[],
+      result:{suggestions:[],scopeSkipped:[{}],rawReply:'private'}};
+    const messages=[];
+    keep({pairSelection:p,plans:[plan,{...plan,id:1},{...plan,pair:{...plan.pair,bookId:2}}]},messages);
+    assert.equal(messages.length,1);assert.equal(messages[0].batch.snapshot.status,status);
+    assert.deepEqual(copy(messages[0].plans.map(row=>row.id)),[0]);
+    assert.doesNotMatch(JSON.stringify(messages),/private/);
+  }
+});
+
+test('16.5C explicit opt-out wins for both large direct revisions and checked advice, until re-enabled',()=>{
+  const f=fixture({maxOutputTokens:1024}),a=review(f),{wants,controls}=f.app.TAPairBatchPanel;
+  a.card.description='海'.repeat(6000);
+  const input={...a.ctx,card:a.card},advice={...input,selectedAdvice:report('description').suggestions};
+  assert.equal(wants({batchMode:true},{...input,selectedAdvice:[]}),false);
+  for(const context of [input,advice]){
+    assert.equal(wants({batchMode:false},context),true);
+    assert.equal(wants({batchMode:true,batchOff:true},context),false);
+    assert.equal(wants({batchMode:false,batchOff:true},context),false);
+  }
+  const elements=[];
+  f.app.document={createElement(){const el={dataset:{},append(){}};elements.push(el);return el;}};
+  f.app.TAWorkLocks={matching:()=>[]};
+  a.p.batchMode=false;a.s.busy=false;
+  const update=controls({append(){}},a.p,f.lib,a.host);
+  const [toggle,,hint]=elements;
+  const change=checked=>{toggle.checked=checked;toggle.onchange();};
+  assert.ok(toggle.checked && !toggle.disabled);
+  change(false);
+  assert.deepEqual([a.p.batchMode,a.p.batchOff,toggle.checked,hint.hidden],[false,true,false,false]);
+  assert.ok(hint.textContent.includes(f.languages['pair.batchOffHint'].en.split('{count}')[0]));
+  assert.doesNotMatch(hint.textContent,/\{count\}/);
+  a.s.busy=true;update();assert.equal(toggle.disabled,true);
+  a.s.busy=false;change(true);
+  assert.ok(!('batchOff' in a.p) && !a.p.batchMode && toggle.checked);
+  a.card.description='East gate.';update();
+  assert.ok(!toggle.checked && hint.hidden);
+  change(true);assert.ok(a.p.batchMode && !('batchOff' in a.p));
+  change(false);assert.ok(!a.p.batchMode && !('batchOff' in a.p) && hint.hidden);
+});
+test('16.5C pending opt-out alone survives adoption and refresh, but never follows another target',()=>{
+  const f=fixture(),a=review(f),{app,lib}=f,{p,s}=a;
+  const sessions=()=>({editFor:()=>false,editForm:()=>({}),restoreEditor(){},switchWriting(){}});
+  const api=vm.runInContext('(function(root,sessions,sameChoice,studioSession={}){'+read('src/studio/review.js')+
+    '\nreturn {keepPendingReview,restorePendingReview};})',app)(app,sessions,app.TAStore.sameId);
+  const messages=[];
+  p.note='';p.batchMode=false;api.keepPendingReview(s,messages);assert.equal(messages.length,0);
+  p.batchOff=true;api.keepPendingReview(s,messages);assert.equal(messages[0].batchOff,true);
+  delete p.batchOff;api.restorePendingReview(s,{messages:copy(messages)},a.card,null);
+  assert.equal(p.batchOff,true);
+  const panel=app.TAPairReviewPanel;
+  panel.openWork(s,lib,'character',0);assert.equal(p.batchOff,true);
+  lib.worldBooks=[{id:0,entries:[]}];a.card.embeddedBookId='0';
+  panel.selection(s,lib);assert.equal(p.bookId,0);assert.ok(!('batchOff' in p));
+  p.batchOff=true;panel.selection(s,lib);assert.equal(p.batchOff,true);
+  lib.characters.push({id:'00',name:'Other'});
+  panel.openWork(s,lib,'character','00');assert.ok(!('batchOff' in p));
+  p.batchOff=true;s.refineProject={boundWorks:{characterId:0}};s.mode='edit';
+  const sync=vm.runInContext('(function(root,sessions,sameChoice,lib,studioSession={}){'+read('src/studio/edit.js')+
+    '\nreturn syncPairSelection;})',app)(app,sessions,app.TAStore.sameId,()=>lib);
+  sync(s,p);assert.ok(!('batchOff' in p));
+  p.batchOff=true;lib.characters.pop();panel.selection(s,lib);assert.ok(!('batchOff' in p));
+});
+test('16.5C backup merge retains the override only for a restored pair with both references intact',()=>{
+  const f=fixture(),{app,lib}=f;
+  const boundWorks={characterId:'0',bookId:0},pairSelection={cardId:0,bookId:'0',batchOff:true};
+  const drafts=app.TACreationSessions.create({kind:'pair-refine',status:'drafting',boundWorks,drafts:{pairSelection}});
+  const adopted=app.TACreationSessions.create({kind:'pair-refine',status:'adopted',boundWorks,
+    messages:[{kind:'pending',text:'Keep',batchOff:true,plans:[]}]});
+  const empty={drafts:[],versions:[],limits:[],records:[]};
+  for(const missing of [null,'characters','worldBooks']){
+    const ids={characters:new Set(['0']),worldBooks:new Set(['0'])};
+    if(missing)ids[missing].clear();
+    const next=app.TAWorkBackup.merge(empty,{...empty,creationSessions:[drafts,adopted]},lib,new Map(),undefined,ids).state.creationSessions;
+    const pending=next.find(row=>row.status==='adopted').messages[0];
+    assert.equal(pending.text,'Keep');
+    assert.equal(pending.batchOff,missing?undefined:true);
+    assert.equal(next.find(row=>row.status==='drafting').drafts.pairSelection.batchOff,missing?undefined:true);
+  }
+});
 test('B detaching an adopted session removes pending review batches from the old library',()=>{
   const sessions=fixture().app.TACreationSessions;
   const saved=sessions.create({kind:'pair-refine',status:'adopted',messages:[
-    {kind:'pending',batch:{snapshot:{groups:[{entryIds:[0]}]}},plans:[]},{kind:'note',text:'Keep'}]});
+    {kind:'pending',batchOff:true,batch:{snapshot:{groups:[{entryIds:[0]}]}},plans:[]},{kind:'note',text:'Keep'}]});
   assert.ok(saved.messages[0].batch);
+  assert.equal(saved.messages[0].batchOff,true);
   sessions.detach(saved,'new-library');
+  assert.equal(Object.hasOwn(saved.messages[0],'batchOff'),false);
   assert.equal(Object.hasOwn(saved.messages[0],'batch'),false);
   assert.equal(saved.messages[1].text,'Keep');
 });
@@ -703,13 +892,20 @@ test('Release R1 checkpoints exclude pin text and connection data while the auth
 function controls(f,a){
   const nodes=[];
   f.app.document={createElement(){
-    const node={dataset:{},append(){},setAttribute(){},add(){}};
+    const node={dataset:{},children:[],append(...items){this.children.push(...items);},setAttribute(){},add(){},
+      replaceChildren(){this.children=[];},querySelector(selector){
+        if(selector==='[data-profile-id]')return this.children.find(child=>child.dataset.profileId!==undefined);
+      }};
     nodes.push(node);return node;
   }};
   f.app.Option=class {};
   f.app.TACreationAdaptive.mount({querySelector:()=>({parentElement:{before(){}}})},a.s,
-    {...a.host,generateCreation:()=>a.run()});
-  return {action:name=>nodes.find(n=>n.dataset.createBatchAction===name),text:nodes.map(n=>n.textContent).join(' ')};
+    {...a.host,generateCreation:async(_note,_plan,_count,_retry,resumeKind,skip)=>{
+      Object.assign(a.host,{resumeKind,skip});
+      try{return await a.run();}finally{delete a.host.skip;delete a.host.resumeKind;}
+    }});
+  return {action:name=>nodes.find(n=>n.dataset.createBatchAction===name),profile:nodes.find(n=>n.dataset.profileId!==undefined),
+    text:nodes.map(n=>n.textContent).join(' ')};
 }
 function backupState(f,s,includeSessions){
   const {creationBatchId,adaptive}=s;
@@ -957,6 +1153,66 @@ test('Release R3 refill from a failed run requests no more directory rows than i
 });
 
 const wrongTitle={world:{name:'Harbor',entries:[entry('Wrong')]}};
+test('16.5B skipping a blocked world title saves the cursor first and refill restores the requested count',async()=>{
+  const f=fixture(),a=creation(f,'world',{count:7,length:'short'});
+  f.answers.push(outline(7),full,wrongTitle);
+  assert.equal((await a.run()).issues.length,1);
+  const before=copy(a.s.plans[0]),keep=f.app.TAStudioDrafts.keep;
+  f.app.TAStudioDrafts.keep=async()=>{throw Error('No space');};
+  const refused=await controls(f,a).action('skip').onclick();
+  assert.equal(refused.issues[0].reason,'No space');
+  assert.equal(a.s.adaptive.world.progress.cursor,4);assert.deepEqual(copy(a.s.plans[0]),before);
+  assert.equal(f.requests.length,3);
+  f.app.TAStudioDrafts.keep=keep;
+  f.answers.push(input=>{
+    assert.equal(f.writes.at(-1).adaptive.cursor,5);
+    assert.deepEqual(input.worldBatch.titles,[title(5),title(6)]);
+    return full(input);
+  });
+  await controls(f,a).action('skip').onclick();
+  assert.equal(a.s.adaptive.world.progress.done,true);
+  assert.deepEqual(a.s.plans[0].operations[0].value.entries.map(e=>e.comment).join('|'),
+    [0,1,2,3,5,6].map(title).join('|'));
+  backup(f,a.s);
+  const b=creation(f,'world',{},copy(a.s));
+  f.answers.push({name:'Harbor',rows:[title(4)]},full);
+  await controls(f,b).action('refill').onclick();
+  assert.equal(payloads(f).at(-2).worldOutline.count,1);
+  assert.equal(b.s.adaptive.world.progress.cursor,7);assert.equal(b.s.adaptive.world.progress.done,true);
+  assert.equal(b.s.plans[0].operations[0].value.entries.length,7);assert.equal(controls(f,b).action('refill'),undefined);
+  assert.ok(f.writes.every(row=>row.adaptive.step<=61));backup(f,b.s);
+});
+
+test('16.5B skipping the last world title charges nothing and remains refillable at step 61',async()=>{
+  const f=fixture(),a=creation(f,'world',{count:6,length:'deep'});
+  f.answers.push(outline(6),full,full,full,full,full,wrongTitle);
+  await a.run();
+  a.s.adaptive.world.progress.step=a.s.plans[0].adaptive.step=61;
+  await controls(f,a).action('skip').onclick();
+  assert.equal(f.requests.length,7);assert.equal(a.s.plans[0].adaptive.step,61);
+  assert.equal(a.s.plans[0].adaptive.done,true);assert.equal(a.s.plans[0].adaptive.cursor,6);
+  assert.ok(controls(f,a).action('refill'));backup(f,a.s);
+});
+
+for(const action of ['retry-model','halve'])test('16.5B world '+action+' affects only the failed request and never persists a model override',async()=>{
+  const f=twoWriters(),a=creation(f,'world',{count:10,length:'short'});
+  a.s.profileId=a.host.profileId='default';
+  f.answers.push(outline(10),full,wrongTitle);
+  assert.equal((await a.run()).issues.length,1);
+  assert.equal(a.s.adaptive.world.progress.size,4);
+  const panel=controls(f,a);
+  panel.profile.value='b';panel.profile.onchange();
+  f.answers.push(full,full,...action==='halve'?[full]:[]);
+  await panel.action(action).onclick();
+  assert.deepEqual(f.requests.map(w=>w.model),['writer','writer','writer','writer-b','writer',...action==='halve'?['writer']:[]]);
+  const sizes=payloads(f).slice(3).map(r=>r.worldBatch.count);
+  assert.deepEqual(sizes,action==='halve'?[2,3,1]:[4,2]);
+  assert.equal(a.s.adaptive.world.progress.done,true);
+  assert.equal(a.s.profileId,'default');assert.equal(f.model.load().model,'writer');
+  assert.doesNotMatch(JSON.stringify(a.s.adaptive),/writer-b|profileId|offline-only/);
+  backup(f,a.s);
+});
+
 function deleteFirst(f,a){
   const plan=a.s.plans[0],entryId=plan.operations[0].value.entries[0].id;
   a.s.plans[0]=f.app.NIJANCreation.changeDraft(plan,{remove:true,entryId});
@@ -1057,6 +1313,68 @@ test('Release R4 the draft owns the refill boundary across a stale step-61 sessi
   assert.ok(!Object.hasOwn(run,'stopAt') && !Object.hasOwn(a.s.plans[0].adaptive,'stopAt'));
   assert.deepEqual(payloads(f).slice(before).map(c=>c.worldBatch?.titles),[[title(4)],[title(4)]]);
   backup(f,a.s);
+});
+
+test('R5-P3-01 retry at step 61 saves only the matching paused session, without a new draft or model call',async()=>{
+  const f=fixture(),a=await failedRefill(f),plan=a.s.plans[0],opt=a.s.adaptive.world;
+  plan.adaptive.step=opt.progress.step=61;
+  assert.equal(controls(f,a).action('retry-save'),undefined,'a model error still needs a normal retry');
+  const requests=f.requests.length,writes=f.writes.length;
+  a.host.persist=()=>false;
+  await controls(f,a).action('resume').onclick();
+  const failed=opt.progress;
+  assert.equal(failed.status,'failed');assert.equal(failed.cursor,plan.adaptive.cursor);
+  await controls(f,a).action('retry-save').onclick();
+  assert.equal(opt.progress,failed,'a second failure stays retryable');
+  a.host.persist=()=>{a.checkpoints.push(copy(a.s));return true;};
+  await controls(f,a).action('retry-save').onclick();
+  assert.deepEqual(a.checkpoints.at(-1).adaptive.world.progress,copy(plan.adaptive));
+  assert.equal(opt.progress.stopAt,4);assert.equal(opt.progress.step,61);
+  assert.ok(controls(f,a).action('resume'));assert.equal(controls(f,a).action('retry-save'),undefined);
+  assert.equal(f.requests.length,requests);assert.equal(f.writes.length,writes);backup(f,a.s);
+});
+
+test('R5-P3-01 a cold restart uses the durable two-row refill after natural saturation at step 61',async()=>{
+  const f=fixture(),a=creation(f,'world',{count:60,length:'deep'});
+  const prefix=outline(6).rows.map(entry);
+  f.answers.push(()=>reply('{"world":{"name":"Harbor","entries":['+prefix.map(e=>JSON.stringify(e)).join(',')+',{"comment":"Cut','length',8192));
+  await assert.rejects(f.model.runTask('create:world',{brief:'Harbor'},{workBatch:'draft-0',collectWorks:true}),{code:'incomplete-output'});
+  a.s.adaptive.world.fromId=f.model.history().at(-1).id;
+  let next=6;
+  const page=({worldOutline})=>reply({name:'Harbor',rows:Array.from({length:worldOutline.count},()=>title(next++))});
+  f.answers.push(...Array(5).fill(page),...Array(51).fill(full),input=>{
+    a.s.adaptive.world.progress.status='paused';return full(input);
+  });
+  assert.equal((await a.run()).paused,true);
+  assert.equal(a.s.plans[0].adaptive.step,53);
+  for(let i=0;i<4;i++){
+    deleteFirst(f,a);
+    if(i>=2)f.answers.push(page);
+    f.answers.push(full);await controls(f,a).action('refill').onclick();
+    assert.equal(a.s.plans[0].operations[0].value.entries.length,58);
+  }
+  deleteFirst(f,a);f.answers.push(page,wrongTitle);
+  await controls(f,a).action('refill').onclick();
+  const session=copy(a.s),old=session.adaptive.world.progress;
+  assert.deepEqual([old.step,old.cursor,old.stopAt,old.target],[61,56,57,59]);
+  deleteFirst(f,a);
+  a.host.persist=()=>false;
+  const before=f.requests.length;
+  await controls(f,a).action('refill').onclick();
+  session.plans=copy(a.s.plans);
+  const saved=session.plans[0].adaptive;
+  assert.deepEqual([saved.step,saved.cursor,saved.stopAt,saved.target],[61,56,58,60]);
+  const cold=creation(f,'world',{},session),resume=controls(f,cold).action('resume');
+  assert.equal(f.requests.length,before);
+  assert.deepEqual(cold.checkpoints.at(-1)?.adaptive.world.progress,saved);
+  f.answers.push(page,full,full);await resume.onclick();
+  const progress=cold.s.adaptive.world.progress;
+  assert.equal(progress.cursor,58);assert.equal(progress.status,'paused');assert.equal(progress.stopAt,undefined);
+  assert.deepEqual(payloads(f).slice(before).flatMap(p=>p.worldBatch?.titles || []),[title(62),title(63)]);
+  f.answers.push(page,full,full);await controls(f,cold).action('resume').onclick();
+  assert.equal(progress.done,true);assert.equal(progress.step,61);
+  assert.deepEqual(copy(cold.s.plans[0].operations[0].value.entries.map(e=>e.comment)),outline(66).rows.slice(6));
+  backup(f,cold.s);
 });
 
 test('Release R4 both checkpoint readers reject invalid limits, completed refills and character limits',async()=>{

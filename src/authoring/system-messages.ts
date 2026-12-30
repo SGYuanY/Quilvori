@@ -224,7 +224,7 @@
         model: record.model ?? old?.model, protocol: record.protocol ?? old?.protocol,
         scope: record.scope ?? old?.scope, reasoning: record.reasoning ?? old?.reasoning, output: record.output ?? old?.output,
         error: record.error ?? old?.error, usage: record.usageStats ?? record.usage ?? old?.usage,
-        settings: failed && (!record.errorCode || /request|http|network|timeout|protocol|config|connect|auth/i.test(record.errorCode) ||
+        settings: failed && (!record.errorCode || /request|http|network|timeout|protocol|config|connect|auth|budget/i.test(record.errorCode) ||
           Number(record.httpStatus) >= 400), read: old?.status === status && old.read}, extraKeys);
     }
     function mark(id?: string) {

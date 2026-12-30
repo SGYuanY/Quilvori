@@ -133,6 +133,19 @@ suite('v1160-release-r6', async ({win, open, run, wait, click, input}) => {
       focused: true, inCard: true, inSameGrid: true, presetsInSameCard: true, presetCount: 5, blankPressed: 'true',
     });
 
+    // The context shortcuts edit only the selected profile's window.
+    assert.deepEqual(await run(() => [...document.querySelectorAll('#model-window-presets [data-window-preset]')]
+      .map(btn => btn.dataset.windowPreset)), ['', '32768', '65536', '128000', '200000']);
+    assert.equal(await run(() => document.querySelector('[data-window-preset="128000"]').getAttribute('aria-pressed')), 'true');
+    await click('[data-window-preset="200000"]');
+    await wait(() => NIJANModel.load().contextWindow === 200000, 'context window saved');
+    await click('[data-window-preset=""]');
+    await wait(() => !NIJANModel.load().contextWindow, 'provider window restored');
+    await input('#model-window', '128000');
+    await wait(() => NIJANModel.load().contextWindow === 128000, 'manual context window saved');
+    assert.equal(await run(() => document.querySelector('[data-window-preset="128000"]').getAttribute('aria-pressed')), 'true');
+    assert.equal(await run(() => NIJANModel.effectiveOutputLimit()), 0);
+
     // Clicking preset 65536 updates input, pressed state, saved config, and Studio header.
     await click('[data-output-preset="65536"]');
     await wait(() => NIJANModel.effectiveOutputLimit() === 65536, 'preset 65536 saved');

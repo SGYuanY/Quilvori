@@ -14,7 +14,8 @@
   interface Snapshot {kind: string; id: Id; time: number; reason: string; label?: string; value: Item;}
   interface Draft {plan: {id: string; operations: {value: Item}[]};}
   interface Archive {id: Id; label?: string;}
-  interface WorkState {creationSessions?: Item[]; drafts: Draft[]; versions: Snapshot[]; limits: Key[]; records: Archive[];}
+  interface WorkState {creationSessions?: Item[]; drafts: Draft[]; versions: Snapshot[]; limits: Key[]; records: Archive[];
+    chatPresetHistory?:TAChatPresetHistory.State;}
   interface Options {
     scope?: Key[];
     state?: WorkState | null;
@@ -332,6 +333,12 @@
       if(state.creationSessions)collection('creationSessions',state.creationSessions,disk.creationSessions ?? [],r=>String(r.id),r=>({kind:'creationSessions',id:r.id,name:r.title}));
       collection('records',state.records,disk.records,r=>String(r.id),r=>({kind:'records',id:r.id,name:r.label}));
       collection('limits',state.limits,disk.limits,key,r=>({kind:r.kind,id:r.id}));
+      if(state.chatPresetHistory || disk.chatPresetHistory){
+        collection('chatPresetHistory',state.chatPresetHistory?.snapshots ?? [],disk.chatPresetHistory?.snapshots ?? [],
+          r=>String(r.id),r=>({kind:'chatPresetHistory',id:r.presetId,name:r.label}));
+        collection('chatPresetHistoryLimits',state.chatPresetHistory?.limits ?? [],disk.chatPresetHistory?.limits ?? [],
+          r=>String(r.presetId),r=>({kind:'chatPresetHistoryLimits',id:r.presetId}));
+      }
     }
     const versions=state?.versions ?? options.snapshots,actualVersions=disk?.versions ?? options.diskSnapshots;
     if(versions && actualVersions){

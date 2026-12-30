@@ -349,6 +349,7 @@ await test('every registered privileged IPC rejects remote and subframe callers 
     'card-sync:quickExport','card-sync:reveal',
     'sync-directory:pick','sync-directory:refresh','sync-directory:read','sync-directory:confirm','sync-directory:locate','sync-directory:peek','sync-directory:aliases','sync-directory:close',
     'st-sync:inspect','st-sync:plan','st-sync:apply','st-sync:rollback',
+    'st-sync:readPreset','st-sync:planNativePreset','st-sync:applyNativePreset',
     'persona-sync:bind','persona-sync:write','persona-sync:restore',
   ].sort());
   for (const kind of ['remote', 'iframe', 'unknown-local']) {
@@ -389,6 +390,14 @@ await test('desktop export receipts stay with the initiating frame, wait for com
   const stale=begin();sender.mainFrame=contents().mainFrame;stale('completed');
   assert.deepEqual(sent,expected);
   win.close();assert.equal(session.listenerCount('will-download'),0);
+});
+
+await test('native preset IPC rejects a different local window before reading or writing a profile',async()=>{
+  const env=mainEnvironment(),sender=contents(local('prompts.html'));
+  for(const action of ['readPreset','planNativePreset','applyNativePreset']){
+    const result=await env.handlers.get('st-sync:'+action)({sender,senderFrame:sender.mainFrame});
+    assert.deepEqual(native(result),{ok:false,code:'unsafe-path'});
+  }
 });
 
 await test('model channels reject a different local window before networking or signing',async()=>{

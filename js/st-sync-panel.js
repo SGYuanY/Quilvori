@@ -61,7 +61,7 @@
     if (!bridge?.stSyncInspect) return;
     const {t,esc}=root.TAUI, profile=root.TAThemeSTPanel;
     const {files=[],regex=[],presets=[],story=false,mode='standalone',choices,note='',
-      expressionConfig,quickReplyBindings}=structuredClone(options);
+      expressionConfig,quickReplyBindings,clearDepthPrompt}=structuredClone(options);
     const dialog=document.createElement('dialog');
     dialog.id='st-sync';
     dialog.setAttribute('aria-labelledby','st-sync-title');
@@ -279,6 +279,7 @@
         mode:node.mode.value,presetFile:node.mode.value==='inject'?node.preset.value:''};
       if (expressionConfig!==undefined) result.expressionConfig=expressionConfig;
       if (quickReplyBindings!==undefined) result.quickReplyBindings=quickReplyBindings;
+      if (clearDepthPrompt===true) result.clearDepthPrompt=true;
       if (choices) {
         const rows=choices.rows.filter((_,index)=>choiceInputs[index].checked);
         if (choices.type==='regex') result.regex.push(...root.TAFormats.regexToExport(rows));
