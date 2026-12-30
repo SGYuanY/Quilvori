@@ -17,6 +17,13 @@
   // Retry choices live for one action only. Neither the session nor its
   // portable draft checkpoint stores a provider override.
   const worldRetries=new WeakMap();
+  const retryProfiles=new WeakMap();
+  function paintConnection(disabled){
+    for(const picker of document.querySelectorAll('[data-create-batch-model]')){
+      const selected=retryProfiles.get(picker);
+      if(selected)root.TAProfilePicker.refresh(picker,selected(),disabled);
+    }
+  }
   const lookup=(s,batch,kind)=>s.plans.find(row=>row.task==='create:'+kind && store().sameId(row.batchId,batch));
   const work=plan=>plan?.operations.find(op=>op.kind==='add')?.value;
   function check(ok,message='pair.invalidValue'){
@@ -600,6 +607,7 @@
             if(root.TAProfilePicker){
               const picker=root.TAProfilePicker.create({profileId,disabled:s.busy,onChange:id=>{profileId=id;}});
               picker.dataset.createBatchModel=kind;
+              retryProfiles.set(picker,()=>profileId);
               bar.append(picker,button('retry-model','调整模型重试',()=>retry(false),s.busy));
             }
             if(run.size>1 && run.rows.length>=goal && goal-run.cursor>1)
@@ -628,5 +636,5 @@
       return generate('',null,0,null,'world');
     },s.busy));
   }
-  root.TACreationAdaptive={run,mount,offer,decode};
+  root.TACreationAdaptive={run,mount,offer,decode,paintConnection};
 })(globalThis);

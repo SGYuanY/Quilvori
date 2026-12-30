@@ -94,7 +94,7 @@ function review(f,saved){
     execute:async(_,op,_batch,id)=>{profiles.push(id);return op(new AbortController().signal,()=>true);}};
   const ctx={...app.TAPairReview.manuscripts(card,null),intent:'revise',instruction:p.note,language:'en'};
   const api=app.TAPairBatchPanel;
-  return {s,p,card,ctx,profiles,host,plan:()=>api.plan(p,ctx,p.profileId,[],host.execute,()=>true,host.persist),
+  return {s,p,card,ctx,profiles,host,plan:(input=ctx)=>api.plan(p,input,p.profileId,[],host.execute,()=>true,host.persist),
     act:(action,value)=>api.act(p,host,action,value)};
 }
 const group=(...fields)=>({title:fields[0],rationale:'Consistency',cardFields:fields,entryIds:[],allowAddEntries:false});
@@ -297,6 +297,51 @@ test('16.5B per-group diagnostics, model selection and notes survive sibling rep
   f.app.NIJANAI.undo(f.lib,secondReceipt,preview);f.app.NIJANAI.undo(f.lib,receipt,preview);
   assert.equal(a.card.description,'East gate.');assert.equal(a.card.scenario,'Harbor.');
   assert.deepEqual(f.alerts,[]);
+});
+
+async function failedBookBatch(f,selected){
+  const a=review(f),book={id:0,name:'Port',entries:[{id:0,content:'Dock'},{id:1,content:'Ferry'}]};
+  f.lib.worldBooks=[book];
+  a.p.bookId='0';
+  if(selected)a.p.entries=['0',1];
+  else a.p.writeScope={cardFields:[],entryIds:['0',1],allowAddEntries:false};
+  const manuscripts=f.app.TAPairReview.manuscripts(a.card,book,a.p.entries,false,a.p.writeScope);
+  const {intent,instruction,language}=a.ctx;
+  const groups=book.entries.map(({id})=>({title:'Batch '+id,rationale:'Edit',cardFields:[],entryIds:[id],allowAddEntries:false}));
+  const remove={summary:'Remove',suggestions:[{title:'Dock',advice:'Merge',
+    sources:[{target:'entry',id:'0',field:'content',quote:'Dock'}],deleteEntries:[{id:0,reason:'Duplicate'}]}]};
+  f.answers.push({summary:'Plan',groups},remove,()=>reply('{"suggestions":[','length',4096));
+  await a.plan({...manuscripts,intent,instruction,language});await a.act('confirm');
+  assert.deepEqual(copy(a.p.batch.snapshot.groups.map(g=>g.status)),['completed','failed']);
+  return {...a,book,retry:()=>a.act('retry',a.p.batch.snapshot.groups[1].id)};
+}
+
+test('16.5B R1 direct retry filters only accepted deletions from a stale explicit write scope',async()=>{
+  const f=fixture(),a=await failedBookBatch(f,false);
+  const scope=copy(a.p.writeScope);
+  f.app.NIJANAI.commit(f.lib,a.s.plans[0]);
+  assert.deepEqual(a.book.entries.map(e=>e.id),[1]);
+  const outside=a.book.entries.pop();
+  await a.retry();
+  assert.equal(f.requests.length,3);assert.equal(f.alerts.pop(),f.app.TAUI.t('pair.outsideWriteScope'));
+  a.book.entries.push(outside);
+  const change={target:'entry',id:'1',field:'content'};
+  f.answers.push({summary:'Revise',suggestions:[{title:'Ferry',advice:'Polish',
+    sources:[{...change,quote:'Ferry'}],changes:[{...change,value:'New ferry'}]}]});
+  await a.retry();
+  assert.deepEqual(f.alerts,[]);assert.equal(f.requests.length,4);
+  assert.deepEqual(payloads(f).at(-1).writeScope.entryIds,[1]);
+  assert.deepEqual(copy(a.p.writeScope),scope);
+  assert.equal(a.p.batch.snapshot.status,'completed');
+  assert.equal(a.s.plans[0].operations[1].after,'New ferry');
+});
+
+test('16.5B R1 a missing selected book gives a localized stale warning before a retry request',async()=>{
+  const f=fixture(),a=await failedBookBatch(f,true);
+  f.lib.worldBooks=[];
+  await a.retry();
+  assert.deepEqual(f.alerts,[f.app.TAUI.t('pair.stale')]);assert.equal(f.requests.length,3);
+  assert.equal(a.p.batch.snapshot.groups[1].status,'failed');
 });
 
 test('16.5B a failed checkpoint prevents spending on this and subsequent groups, then resumes only pending work',async()=>{

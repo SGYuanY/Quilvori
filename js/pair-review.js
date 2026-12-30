@@ -1385,8 +1385,10 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
         }
         if (book && removed.length) {
             const selected = book.scope.mode === 'selected_entries' ? preview.pair.entryIds : null;
-            for (const op of removed.sort((a, b) => a.beforeIndex - b.beforeIndex)) {
-                const index = selected ? selected.findIndex(id => key(id) === key(op.entryId)) : op.beforeIndex;
+            // Later batches see a shorter book. Sort and insert in the same
+            // coordinate system, using the original selection for a partial read.
+            const restore = removed.map(op => ({ op, index: selected ? selected.findIndex(id => key(id) === key(op.entryId)) : op.beforeIndex }));
+            for (const { op, index } of restore.sort((a, b) => a.index - b.index)) {
                 check(Number.isSafeInteger(index) && index >= 0 && index <= book.entries.length, 'pair.stale');
                 book.entries.splice(index, 0, pair().project(op.before, 'entry'));
                 book.scope.totalEntries++;
@@ -1759,15 +1761,22 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
   }
   function read(p,lib,preview){
     const {byId,idKey}=root.TAStore,book=byId(lib.worldBooks,p.bookId);
-    let entries=p.entries;
+    let entries=p.entries,scope=p.writeScope;
     if(entries && preview){
+      if(!book)throw Error('pair.stale');
       // Include only the author's own new entries, never a sibling outside
       // the original reading subset. All removals are checked on restore.
       const wanted=new Set(entries.map(idKey));
       for(const op of preview.operations)if(op.applied && op.kind==='add-entry')wanted.add(idKey(op.value.id));
       entries=book.entries.filter(row=>wanted.has(idKey(row.id))).map(row=>row.id);
     }
-    return root.TAPairReview.manuscripts(byId(lib.characters,p.cardId),book,entries,!!preview,p.writeScope);
+    if(scope && preview && book && Array.isArray(scope.entryIds)){
+      // A direct retry can precede the picker's next render. Only accepted
+      // deletions from this preview may narrow the requested scope.
+      const removed=new Set(preview.operations.flatMap(op=>op.applied && op.kind==='delete-entry'?[idKey(op.entryId)]:[]));
+      if(removed.size)scope={...scope,entryIds:scope.entryIds.filter(id=>!removed.has(idKey(id)))};
+    }
+    return root.TAPairReview.manuscripts(byId(lib.characters,p.cardId),book,entries,!!preview,scope);
   }
   function contextFor(p,card,host){
     const {s,sessionGuidance}=host;

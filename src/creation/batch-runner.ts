@@ -208,8 +208,10 @@
     }
     if(book && removed.length){
       const selected=book.scope.mode==='selected_entries'?preview.pair.entryIds:null;
-      for(const op of removed.sort((a,b)=>a.beforeIndex-b.beforeIndex)){
-        const index=selected?selected.findIndex(id=>key(id)===key(op.entryId)):op.beforeIndex;
+      // Later batches see a shorter book. Sort and insert in the same
+      // coordinate system, using the original selection for a partial read.
+      const restore=removed.map(op=>({op,index:selected?selected.findIndex(id=>key(id)===key(op.entryId)):op.beforeIndex}));
+      for(const {op,index} of restore.sort((a,b)=>a.index-b.index)){
         check(Number.isSafeInteger(index) && index>=0 && index<=book.entries.length,'pair.stale');
         book.entries.splice(index,0,pair().project(op.before,'entry'));
         book.scope.totalEntries++;

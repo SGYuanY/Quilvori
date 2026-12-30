@@ -407,13 +407,6 @@ suite(phase,async({win,open,run,wait,click,input,file,download})=>{
   async function worldRepairs(){
     await go('studio');await staged('world');await set(option('world','count'),9);await install();
     const id=await sessionId(),action=key=>batchAction('world',key);
-    const selected=await run(async()=>{
-      const config=NIJANModel.load(),prior=NIJANModel.profiles().find(row=>row.active).id;
-      NIJANModel.newProfile('Alternate');NIJANModel.save({...config,model:'alternate'});
-      const alternate=NIJANModel.profiles().find(row=>row.active).id;
-      NIJANModel.selectProfile(prior);await NIJANModel.flushCredentials();
-      return alternate;
-    });
     const rows=Array.from({length:9},(_,i)=>'Wharf '+i);
     const wrong={data:{world:{name:'Harbor',entries:[{comment:'Wrong',content:'Invalid',keys:['wrong']}]}}};
     await enqueue({data:{name:'Harbor',rows}},{batch:true},wrong);await press('#ai-create');await idle();
@@ -425,7 +418,28 @@ suite(phase,async({win,open,run,wait,click,input,file,download})=>{
       }
       await fits('[data-create-batch-world],[data-create-batch-status],[data-create-batch-model]');
     }
-    await set(picker,selected);await enqueue(wrong);await press(action('retry-model'));await idle();
+    // Change the registry after the failure without remounting the panel or
+    // focusing its picker (which would separately refresh the options).
+    const selected=await run(async q=>{
+      const select=document.querySelector(q),config=NIJANModel.load(),prior=NIJANModel.profiles().find(row=>row.active).id;
+      NIJANModel.newProfile('Alternate');NIJANModel.save({...config,model:'alternate-draft'});
+      const alternate=NIJANModel.profiles().find(row=>row.active).id;
+      NIJANModel.selectProfile(prior);await NIJANModel.flushCredentials();
+      NIJANStudio.paintConnection();
+      if(select!==document.querySelector(q) || ![...select.options].some(o=>o.value===alternate && !o.disabled))
+        throw Error('Missing new profile on the mounted retry picker');
+      return alternate;
+    },picker);
+    await set(picker,selected);
+    assert.deepEqual(await run(async(q,id)=>{
+      const select=document.querySelector(q);
+      NIJANModel.save({model:'alternate'},id);await NIJANModel.flushCredentials();
+      TACreationAdaptive.paintConnection(true);
+      const disabled=select.disabled;
+      NIJANStudio.paintConnection();
+      return [disabled,select.disabled,select.value,select.selectedOptions[0].textContent,NIJANModel.load().model];
+    },picker,selected),[true,false,selected,'Alternate · alternate','writer']);
+    await enqueue(wrong);await press(action('retry-model'));await idle();
     await set(picker,selected);await enqueue({batch:true},wrong);await press(action('halve'));await idle();
     assert.deepEqual(await run(()=>calls.slice(2).map(c=>c.worldBatch.count)),[4,4,2,3]);
     assert.deepEqual(await run(()=>[...writers.slice(3),NIJANModel.load().model]),['alternate','alternate','writer','writer']);
@@ -436,7 +450,7 @@ suite(phase,async({win,open,run,wait,click,input,file,download})=>{
     assert.equal(final.adaptive.done,true);assert.equal(final.operations[0].value.entries.length,9);
     assert.equal(new Set(final.operations[0].value.entries.map(e=>e.comment)).size,9);
     await checkBackup(id,'world');
-    console.log('16.5B · world retry model, halved size, skip, refill and six-language layouts passed.');
+    console.log('16.5B · live retry profile refresh, one-off model, halved size, skip, refill and six-language layouts passed.');
   }
   async function pausedRefill(count,retry){
     await staged('world');await set(option('world','count'),count);await install();

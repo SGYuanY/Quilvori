@@ -726,6 +726,45 @@ test('16.5B deleting the only selected entry keeps the next batch private and pr
   ai.undo(lib,receipt,restored.reviewed);assert.deepEqual(plain(book),original);
 });
 
+for(const mode of ['selected_entries','full'])test('16.5B R1 restores two accepted deletion batches before repairing the third in '+mode,async()=>{
+  const f=reviewFixture(),{card,book,lib,pair,batch,ai}=f;
+  book.entries=[0,1,2].map(id=>({id,comment:'Pier '+id,content:'Dock '+id,extra:{id}}));
+  const original=plain(book),calls=[];
+  const live=()=>({...pair.manuscripts(card,book,mode==='full'?null:book.entries.map(e=>String(e.id)),true),
+    intent:'revise',instruction:'Consolidate',language:'en'});
+  const {groups}=batch.planPairBatches(live(),plan(group('A',[],['0',1]),group('B',[],[2]),group('C',['scenario'])),8192);
+  function create(saved){
+    const runner=batch.createPairBatchRunner({manuscripts:live(),groups,runBatch:async input=>{
+      const {title}=input.batch;
+      calls.push(title);
+      if(title!=='A' && !input.batch.retryReason)throw Error('Retry later');
+      if(title==='C'){
+        assert.equal(input.book.scope.mode,mode);assert.equal(input.book.entries.length,0);
+        return draftBatch(f,input);
+      }
+      const deleteEntries=input.writeScope.entryIds.map(id=>({id:String(id),reason:'Duplicate'}));
+      return ai.proposal(lib,'pair-review',{summary:'Remove',suggestions:[{title,advice:'Merge',
+        sources:[{...address(),quote:'East gate.'}],deleteEntries}]},input);
+    }});
+    if(saved)runner.restore(saved);
+    return runner;
+  }
+  const first=create();await first.confirmAndStart();
+  assert.deepEqual(plain(first.groups.map(g=>g.status)),['completed','failed','failed']);
+  const one=first.serialize(),receiptA=ai.commit(lib,one.reviewed);
+  assert.deepEqual(book.entries.map(e=>e.id),[2]);
+  const second=create(one);await second.retryGroup(groups[1].id);
+  const two=second.serialize(),receiptB=ai.commit(lib,two.reviewed);
+  assert.equal(book.entries.length,0);assert.equal(receiptB.operations[0].beforeIndex,0);
+  card.scenario='Outside change';assert.throws(()=>create(two),/pair.stale/);card.scenario='Day';
+  const third=create(two);await third.retryGroup(groups[2].id);
+  assert.equal(third.status,'completed');assert.deepEqual(calls,['A','B','C','B','C']);
+  const preview=third.reviewed;
+  assert.equal(preview.operations.at(-1).field,'scenario');
+  ai.undo(lib,receiptB,preview);assert.deepEqual(plain(book.entries),original.entries.slice(2));
+  ai.undo(lib,receiptA,preview);assert.deepEqual(plain(book),original);
+});
+
 test('16.5B stopping an empty rerun before dispatch leaves a resumable checkpoint',async()=>{
   const f=reviewFixture(),{batch,ctx,ai,lib}=f;
   const {groups}=batch.planPairBatches(ctx,plan(group('A',['description'])),8192);
