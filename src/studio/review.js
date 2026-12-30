@@ -15,11 +15,12 @@ function keepPendingReview(s,messages){
   const pending=plan=>plan.operations.some(op=>!op.applied && !op.rejected);
   const plans=s.plans.filter(plan=>sessions().editFor(plan,p)?pending(plan) || plan.editBefore?.length:
     plan.task==='pair-review' && sameChoice(plan.pair.cardId,p.cardId) &&
-    sameChoice(plan.pair.bookId,p.bookId) && (pending(plan) || plan.result.omittedDetails?.some(item=>item.retry) ||
+    sameChoice(plan.pair.bookId,p.bookId) && (root.TAStore.sameId(plan.id,p.batch?.previewId) ||
+      pending(plan) || plan.result.omittedDetails?.some(item=>item.retry) ||
       !plan.operations.length && (plan.result.suggestions?.length || plan.result.lockedSkipped?.length || plan.pair.intent==='clarify')));
-  if(!plans.length && !p.note && !p.writeScope && p.entries===null && !s.selection && !s.instruction && s.editReferences?.mode!=='selected')return;
+  if(!p.batch && !plans.length && !p.note && !p.writeScope && p.entries===null && !s.selection && !s.instruction && s.editReferences?.mode!=='selected')return;
   messages.push({...sessions().editForm(s),kind:'pending',editKind:s.kind,editEntries:s.entries,
-    role:'user',text:p.note,entries:p.entries,writeScope:p.writeScope ?? null,
+    role:'user',text:p.note,entries:p.entries,writeScope:p.writeScope ?? null,...(p.batch && {batch:p.batch}),
     plans:plans.map(plan=>({...plan,result:{...plan.result,rawReply:undefined}}))});
 }
 function restorePendingReview(s,row,card,book){

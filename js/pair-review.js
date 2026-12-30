@@ -137,6 +137,7 @@ function createQuilvoriPairReview() {
     class ReviewError extends Error {
         code = 'pair-validation';
         detail;
+        quote;
     }
     function requireValue(condition, key) {
         if (!condition)
@@ -149,7 +150,16 @@ function createQuilvoriPairReview() {
         const s = value.trim();
         return s.length <= limit ? s : s.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/u, '') + '…';
     }
-    // Report the protocol path, never a rejected replacement or entry body.
+    // Diagnostics can reach a log or a later request. Keep free text (including
+    // a failed citation) solely in the local, editable omission report.
+    function protocolPart(value) {
+        const token = validId(value) ? String(value) : '';
+        return /^[\w.#:-]{1,64}$/.test(token) && !/^(?:sk-|AIza|eyJ|Bearer|api[_-]?key|token|secret)/i.test(token) ? token : '';
+    }
+    function requireSelected(ok) {
+        if (!ok)
+            throw Object.assign(new ReviewError('pair.outside'), { detail: 'selectedAdvice' });
+    }
     function atItem(path, raw, check) {
         try {
             return check();
@@ -157,9 +167,10 @@ function createQuilvoriPairReview() {
         catch (error) {
             if (error instanceof ReviewError) {
                 const item = record(raw) ? raw : {}, id = item.id ?? item.entryId;
-                const address = [item.target, validId(id) ? String(id) : '', item.field].map(v => excerpt(v, 64)).filter(Boolean);
-                const quote = error.message === 'pair.badQuote' ? excerpt(item.quote, 100) : '';
-                error.detail = [path + (error.detail ? '.' + error.detail : ''), address.join(' / '), quote].filter(Boolean).join(' · ');
+                const address = [item.target, id, item.field].map(protocolPart).filter(Boolean);
+                if (error.message === 'pair.badQuote')
+                    error.quote = excerpt(item.quote, 100);
+                error.detail = [path + (error.detail ? '.' + error.detail : ''), address.join(' / ')].filter(Boolean).join(' · ');
             }
             throw error;
         }
@@ -413,13 +424,16 @@ function createQuilvoriPairReview() {
                 edits.push({ change, i });
             }
         }
-        const addEntries = adds.map((v, i) => atItem('addEntries[' + i + ']', v, () => addition(v)));
-        requireValue(!selected || !addEntries.length || sources.some(s => selected.has(fieldKey(s))), 'pair.outside');
+        const addEntries = adds.map((v, i) => atItem('addEntries[' + i + ']', null, () => {
+            requireSelected(!selected || sources.some(s => selected.has(fieldKey(s))));
+            return addition(v);
+        }));
         const deleted = new Set();
-        const deleteEntries = dels.map((v, i) => atItem('deleteEntries[' + i + ']', v, () => {
+        const deleteEntries = dels.map((v, i) => atItem('deleteEntries[' + i + ']', { target: 'entry', id: v?.id ?? v?.entryId }, () => {
             requireValue(record(v) && validId(v.id ?? v.entryId), 'pair.outside');
             const row = lookup('entry', (v.id ?? v.entryId));
-            requireValue(row && (!selected || fields.entry.some(field => selected.has(fieldKey({ target: 'entry', id: row.id, field })))), 'pair.outside');
+            requireValue(row, 'pair.outside');
+            requireSelected(!selected || fields.entry.some(field => selected.has(fieldKey({ target: 'entry', id: row.id, field }))));
             requireValue(text(v.reason), 'pair.invalidValue');
             requireValue(!deleted.has(idKey(row.id)), 'pair.duplicate');
             deleted.add(idKey(row.id));
@@ -435,7 +449,7 @@ function createQuilvoriPairReview() {
             const value = patch ? applyPatches(row[address.field], input.patches, locked) : replacement(address.field, input.value, row);
             requireValue(!locked?.length || locked.every(quote => value.includes(quote)), 'pair.invalidValue');
             const key = fieldKey(address);
-            requireValue(!selected || selected.has(key), 'pair.outside');
+            requireSelected(!selected || selected.has(key));
             requireValue(!seen.has(key) && !(address.target === 'entry' && deleted.has(idKey(address.id))), 'pair.duplicate');
             seen.add(key);
             return { ...address, value: value };
@@ -778,7 +792,7 @@ function createQuilvoriPairReview() {
         const lookup = targets(request.card, request.book), lockedSkipped = [], scopeSkipped = [];
         const selected = request.selectedAdvice && new Set(request.selectedAdvice.flatMap(item => item.sources.map(fieldKey)));
         const candidates = new Map(), claimed = new Set(), collisions = new Set();
-        const failures = new Map();
+        const failures = new Map(), quotes = new Map();
         const suggestions = [], omitted = [], kept = keptBy(request), locked = lockedBy(request);
         const deleted = new Set(), edited = new Set(), entryConflicts = new Set();
         for (const [index, item] of raw.suggestions.entries()) {
@@ -832,6 +846,8 @@ function createQuilvoriPairReview() {
                     throw error;
                 if (error.detail)
                     failures.set(number, error.detail);
+                if (error.quote)
+                    quotes.set(number, error.quote);
                 omitted.push({ number, reason: error.message });
             }
         }
@@ -840,8 +856,8 @@ function createQuilvoriPairReview() {
             const conflict = suggestion.changes.find(c => collisions.has(fieldKey(c)) || c.target === 'entry' && entryConflicts.has(idKey(c.id)));
             const deletion = suggestion.deleteEntries?.find(e => entryConflicts.has(idKey(e.id)));
             if (conflict || deletion) {
-                failures.set(number, conflict ? ['changes', conflict.target, excerpt(String(conflict.id), 64), conflict.field].join(' / ') :
-                    'deleteEntries / ' + excerpt(String(deletion.id), 64));
+                failures.set(number, conflict ? ['changes', conflict.target, protocolPart(conflict.id), conflict.field].filter(Boolean).join(' / ') :
+                    ['deleteEntries', protocolPart(deletion.id)].filter(Boolean).join(' / '));
                 omitted.push({ number, reason: 'pair.duplicate' });
             }
             else
@@ -849,11 +865,15 @@ function createQuilvoriPairReview() {
         }
         if (omitted.length) {
             omitted.sort((a, b) => a.number - b.number);
-            requireValue(suggestions.length || lockedSkipped.length || scopeSkipped.length, omitted[0].reason);
+            if (!suggestions.length && !lockedSkipped.length && !scopeSkipped.length) {
+                const first = omitted[0];
+                throw Object.assign(new ReviewError(first.reason), { detail: failures.get(first.number) });
+            }
             const items = raw.suggestions;
             return { summary: raw.summary, suggestions, omitted, ...(lockedSkipped.length ? { lockedSkipped } : {}), ...(scopeSkipped.length ? { scopeSkipped } : {}),
                 omittedDetails: omitted.map(issue => {
-                    const detail = omissionDetail(issue, items[issue.number - 1], lookup, request, selected, failures.get(issue.number));
+                    const failure = [failures.get(issue.number), quotes.get(issue.number)].filter(Boolean).join(' · ');
+                    const detail = omissionDetail(issue, items[issue.number - 1], lookup, request, selected, failure);
                     const rejected = issue.reason === '只读锁已开启' ? lockedSkipped : issue.reason === 'pair.outsideWriteScope' ? scopeSkipped : null;
                     if (rejected)
                         detail.targetSummary = rejected.filter(hit => hit.number === issue.number).map(({ target, id, field }) => ({ target, id, field }));
@@ -875,7 +895,10 @@ function createQuilvoriPairReview() {
         if (request.rewrite?.retry)
             requireValue(entryIds?.every(id => app.TAStore.byId(book?.entries ?? [], id)) ?? true, 'pair.stale');
         const selected = request.writeScope && request.rewrite?.retry ? null : entryIds;
-        const live = manuscripts(card, book, selected, !!request.previousProposal || !!request.rewrite, selected ? null : request.writeScope);
+        // A prior accepted deletion may have emptied the reading subset. Keep
+        // that empty subset for later card batches rather than opening the book.
+        const allowEmpty = !!request.previousProposal || !!request.rewrite || !!request.writeScope && selected?.length === 0;
+        const live = manuscripts(card, book, selected, allowEmpty, selected ? null : request.writeScope);
         // A batch may narrow writes within an already projected reading subset.
         // Never broaden that subset to reconstruct the live proposal.
         if (selected && request.writeScope)
@@ -1133,6 +1156,8 @@ function createQuilvoriPairReview() {
         '- 用 language 或作者指定的语言撰写建议，修改后的字段沿用原文语言；book.scope 表示读到的实际范围。',
         '- 每条建议至少引用一处确切原文：quote 请逐字复制同一字段内连续的 15–60 字，保留原有标点，不改写、不删减；原文不足 15 字时引用完整原文，空字段可以用空引文；若判断两处设定有矛盾，分别引用两处原文。没有建议时返回空 suggestions。',
         '- target 用 character 对应 card.id，book 对应 book.id，entry 对应 book.entries 中对应条目的 id；请复制实际 id 和连续原文，不用标题、序号或省略号代替。',
+        '- intent=advice 时，建议拟改的每个角色栏位、书或条目栏位本身都必须列入 sources（空栏用 quote: ""），以便按勾选建议拟稿。不能只引用旁证。',
+        '- 既有条目的 enabled、constant、selective、position、depth、order 仅供只读展示，不得用作 sources 或 changes 的 field。新增条目必须放在 addEntries，禁止在 changes 虚构条目 ID。',
         '- intent=advice 时只给文字建议和引文，严禁输出 changes、addEntries、deleteEntries 或任何修改操作。intent=revise 时每条建议可包含 changes、addEntries、deleteEntries：addEntries 每项含非空 comment、content（可选 keys、secondaryKeys、constant、enabled、selective、position、depth、order）；deleteEntries 每项含审阅范围内的 id 和具体非空 reason。每项都须有建议的原文依据，避免重复删除、改删同一条目，不可改动署名、既有触发配置或清空必填字段。',
         '- 如有 clarifications，严格以核对后的理解、回答和作者纠正为准；如有 previousProposal 和 followUpInstruction，以当前原文为准保留 applied 和 kept 的成果，只针对尚未采用或作者不满意的部分重新拟稿；locked 为 true 的建议已由作者锁定，勿重复或改动 reserved 指定的栏位或条目。',
         '- 有 rewrite 时仅按 followUpInstruction 重拟这一条建议，suggestions 必须恰好一项；只引用 rewrite.sources 中列出的当前原文，只能替换 rewrite.changes 中的目标值、改写给出的新增条目或重拟指定删除理由，禁止扩大修改或增删范围。',
@@ -1142,7 +1167,7 @@ function createQuilvoriPairReview() {
         '只返回：{"summary":"整体判断","suggestions":[{"title":"要点","advice":"依据与具体改法","sources":[{"target":"character|book|entry","id":"对应对象的原始编号","field":"原字段名","quote":"逐字引文"}],"changes":[{"target":"character|book|entry","id":"对应对象的原始编号","field":"原字段名","value":"修改后的完整值"}]}]}',
     ].join('\n');
     return { manuscripts, validate, proposal, applyPatches, checkSources, confirm, summarize, followup, rewrite, retryLocked, retryOmitted, mergeOmitted, combine, prompt, clarifyPrompt,
-        fields, project, targets, locate, citation, replacement, addition, newEntry, understanding, lockContext, lockedTarget, writable, sameWriteScope };
+        fields, project, targets, locate, citation, replacement, addition, newEntry, understanding, lockContext, lockedTarget, writable, sameWriteScope, protocolPart };
 }
 Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
 "use strict";
@@ -1187,6 +1212,18 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
         // Each proposed operation also carries an address, citation and short advice.
         return 160 + (app.TAModelProviders?.estimatePayload(serialized) ?? Math.ceil(serialized.length * 1.4));
     }
+    function matches(input, advice, t) {
+        return advice.sources.some(({ target, id, field }) => {
+            if (key(id) === undefined || !Object.hasOwn(pair().fields, target) || !pair().fields[target].includes(field))
+                return false;
+            if (t.kind === 'field')
+                return target === 'character' && key(input.card?.id) === key(id) && t.field === field;
+            if (t.kind === 'entry')
+                return target === 'entry' && key(t.id) === key(id);
+            return !!input.book && (target === 'entry' ? !!app.TAStore.byId(input.book.entries, id) :
+                key(target === 'book' ? input.book.id : input.card?.id) === key(id));
+        });
+    }
     function exclusion(input, t) {
         const { writeScope: scope, lockedCardFields, lockedEntryIds } = input;
         if (t.kind === 'field') {
@@ -1201,26 +1238,38 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
             if (scope && !scope.entryIds.some(id => key(id) === key(t.id)))
                 return 'scope';
         }
-        else if (scope && !scope.allowAddEntries)
+        else if (!input.book || scope && !scope.allowAddEntries)
+            return 'scope';
+        if (input.selectedAdvice && !input.selectedAdvice.some(item => matches(input, item, t)))
             return 'scope';
     }
-    function shouldBatchPair(input, budget) {
-        const scope = input.writeScope ?? { cardFields: pair().fields.character.filter(f => input.card?.[f] != null),
+    function batchTargets(input) {
+        const scope = input.writeScope ?? { cardFields: pair().fields.character.filter(f => input.card && (input.selectedAdvice || input.card[f] != null)),
             entryIds: input.book?.entries.map(e => e.id) ?? [], allowAddEntries: false };
-        return targets(scope).reduce((n, t) => n + (exclusion(input, t) ? 0 : cost(input, t)), 0) > allowance(budget);
+        return targets(scope).filter(t => !exclusion(input, t));
     }
-    function validateGroup(input, raw) {
+    function shouldBatchPair(input, budget) {
+        return batchTargets(input).reduce((n, t) => n + cost(input, t), 0) > allowance(budget);
+    }
+    function validateGroup(input, raw, index) {
+        function outside(path, value) {
+            const detail = ['groups[' + index + '].' + path, pair().protocolPart(value)].filter(Boolean).join(' · ');
+            throw Object.assign(Error('pair.outside'), { code: 'pair-validation', detail });
+        }
         check(object(raw) && filled(raw.title) && filled(raw.rationale) && Array.isArray(raw.cardFields) &&
             Array.isArray(raw.entryIds) && typeof raw.allowAddEntries === 'boolean' &&
             (raw.cardFields.length || raw.entryIds.length || raw.allowAddEntries));
-        check(!raw.allowAddEntries || input.book, 'pair.outside');
-        const cardFields = raw.cardFields.map((field) => {
-            check(input.card && filled(field) && pair().fields.character.includes(field), 'pair.outside');
+        if (raw.allowAddEntries && !input.book)
+            outside('allowAddEntries');
+        const cardFields = raw.cardFields.map((field, i) => {
+            if (!input.card || !filled(field) || !pair().fields.character.includes(field))
+                outside('cardFields[' + i + ']', field);
             return field;
         });
-        const entryIds = raw.entryIds.map((id) => {
+        const entryIds = raw.entryIds.map((id, i) => {
             const entry = app.TAStore.byId(input.book?.entries ?? [], id);
-            check(entry, 'pair.outside');
+            if (!entry)
+                outside('entryIds[' + i + ']', id);
             return entry.id;
         });
         return { title: raw.title, rationale: raw.rationale, cardFields, entryIds, allowAddEntries: raw.allowAddEntries };
@@ -1228,9 +1277,9 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
     function validatePairPlan(input, raw) {
         check(object(raw) && filled(raw.summary) && Array.isArray(raw.groups) && raw.groups.length &&
             Object.keys(raw).every(k => ['summary', 'groups'].includes(k)));
-        const groups = raw.groups.map((g) => {
+        const groups = raw.groups.map((g, i) => {
             check(object(g) && Object.keys(g).every(k => ['title', 'rationale', 'cardFields', 'entryIds', 'allowAddEntries'].includes(k)));
-            return validateGroup(input, g);
+            return validateGroup(input, g, i);
         });
         return { summary: raw.summary, groups };
     }
@@ -1279,33 +1328,122 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
             return v;
         }));
     }
+    function fingerprint(value) {
+        const text = JSON.stringify(value);
+        // The isolated pair-review bundle can run without the first-card module.
+        return app.TAFirstCard?.revision(text) ??
+            Array.from(text).reduce((hash, ch) => Math.imul(hash, 31) + ch.codePointAt(0) | 0, 0).toString(36);
+    }
+    function revisionBasis(input) {
+        const basis = { ...input };
+        if (basis.sessionMemoryDigest) {
+            const { acceptedSummary, updatedAt, ...memory } = basis.sessionMemoryDigest;
+            if (memory.toneAndGenre || (Array.isArray(memory.lockedFacts) && memory.lockedFacts.length) ||
+                (Array.isArray(memory.rejectedDirections) && memory.rejectedDirections.length))
+                basis.sessionMemoryDigest = memory;
+            else
+                delete basis.sessionMemoryDigest;
+        }
+        return fingerprint(basis);
+    }
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    // Reconstruct only the checkpoint comparison copy. Every request still reads
+    // the live manuscript, and a second edit to an accepted destination is stale.
+    function rollbackApplied(live, preview) {
+        const basis = clone(live), { card, book, writeScope } = basis;
+        if (!preview)
+            return basis;
+        check(Array.isArray(preview.operations), 'pair.stale');
+        const removed = [];
+        for (const op of preview.operations) {
+            if (!op.applied)
+                continue;
+            const character = op.path[0] === 'characters';
+            check(op.path.length === 1 && (character ? card && op.kind === 'set' && op.entryId == null :
+                op.path[0] === 'worldBooks' && book) && key(op.id) === key(character ? card?.id : book?.id), 'pair.stale');
+            if (op.kind === 'set') {
+                const target = character ? 'character' : op.entryId == null ? 'book' : 'entry';
+                const row = character ? card : op.entryId == null ? book : app.TAStore.byId(book?.entries ?? [], op.entryId);
+                check(row && pair().fields[target].includes(op.field) && same(row[op.field], op.after), 'pair.stale');
+                if (op.before === undefined)
+                    delete row[op.field];
+                else
+                    row[op.field] = op.before;
+            }
+            else if (op.kind === 'add-entry') {
+                check(book, 'pair.stale');
+                const row = app.TAStore.byId(book.entries, op.value.id);
+                check(row && same(pair().project(row, 'entry'), pair().project({ ...op.value, id: row.id }, 'entry')), 'pair.stale');
+                book.entries.splice(book.entries.indexOf(row), 1);
+                book.scope.totalEntries--;
+            }
+            else {
+                check(book && op.kind === 'delete-entry' && key(op.entryId) === key(op.before.id) &&
+                    !app.TAStore.byId(book.entries, op.entryId), 'pair.stale');
+                removed.push(op);
+            }
+        }
+        if (book && removed.length) {
+            const selected = book.scope.mode === 'selected_entries' ? preview.pair.entryIds : null;
+            for (const op of removed.sort((a, b) => a.beforeIndex - b.beforeIndex)) {
+                const index = selected ? selected.findIndex(id => key(id) === key(op.entryId)) : op.beforeIndex;
+                check(Number.isSafeInteger(index) && index >= 0 && index <= book.entries.length, 'pair.stale');
+                book.entries.splice(index, 0, pair().project(op.before, 'entry'));
+                book.scope.totalEntries++;
+            }
+            // The picker drops deleted rows when it refreshes an explicit write scope.
+            if (writeScope) {
+                const wanted = new Set([...writeScope.entryIds.map(key), ...removed.map(op => key(op.entryId))]);
+                writeScope.entryIds = book.entries.filter(row => wanted.has(key(row.id))).map(row => row.id);
+            }
+        }
+        return basis;
+    }
+    const hardErrors = new Set(['auth-failed', 'missing-key', 'invalid-key', 'no-endpoint', 'invalid-url', 'no-model', 'profile-missing',
+        'connection-changed', 'rate-limited', 'pair.stale', 'session-save-failed']);
+    const localErrors = new Set(['safety-blocked', 'incomplete-output', 'invalid-output', 'empty-output', 'header-echo', 'pair-validation',
+        'writing.invalidSelection', 'request-failed', 'network', 'timeout', 'first-byte-timeout', 'idle-timeout', 'protocol-error', 'cors',
+        'model-not-found', 'invalid-work', 'input-too-large', 'interrupted', 'cancelled']);
+    function errorCode(error) {
+        if (!object(error))
+            return 'request-failed';
+        const http = Number(error.httpStatus ?? error.status ?? error.code);
+        if (http === 401 || http === 403)
+            return 'auth-failed';
+        if (http === 429)
+            return 'rate-limited';
+        const code = error.message === 'pair.stale' ? 'pair.stale' : error.code ?? error.message;
+        return typeof code === 'string' && code.length <= 64 && (hardErrors.has(code) || localErrors.has(code) ||
+            /^(?:pair\.[a-z]+|budget-[a-z-]+)$/i.test(code)) ? code : 'request-failed';
+    }
     function createPairBatchRunner(options) {
         const input = clone(options.manuscripts), profileId = options.profileId ?? '', combine = options.combine ?? pair().combine;
-        const original = JSON.stringify(input);
-        // The isolated pair-review bundle can be used without the first-card module.
-        const revision = app.TAFirstCard?.revision(original) ??
-            Array.from(original).reduce((hash, ch) => Math.imul(hash, 31) + ch.codePointAt(0) | 0, 0).toString(36);
+        let basis = input, revision = revisionBasis(input);
         const permitted = new Set(options.groups.flatMap(g => targets(g).map(targetKey)));
-        function checkedGroups(rows) {
+        function checkedGroups(rows, source) {
             const ids = new Set(), seen = new Set();
-            const list = rows.map(raw => {
-                const g = validateGroup(input, raw), items = targets(g);
+            const list = rows.map((raw, i) => {
+                const g = validateGroup(source, raw, i), items = targets(g);
                 check(filled(raw.id) && !ids.has(raw.id));
                 ids.add(raw.id);
                 for (const t of items) {
                     const key = targetKey(t);
-                    check(!exclusion(input, t) && permitted.has(key), 'pair.outsideWriteScope');
+                    check(!exclusion(source, t) && permitted.has(key), 'pair.outsideWriteScope');
                     check(!seen.has(key), 'pair.duplicate');
                     seen.add(key);
                 }
-                return { ...makeGroup(input, g, items, raw.id, allowance(raw.safeOutputTokens)), enabled: true, status: 'pending' };
+                return { ...makeGroup(source, g, items, raw.id, allowance(raw.safeOutputTokens)), enabled: true, status: 'pending' };
             });
             check(seen.size === permitted.size);
             return list;
         }
-        let groups = checkedGroups(options.groups), status = 'awaiting_confirm', reviewed = null;
+        // On restore, deleted targets can be checked only after the preview is
+        // available. New plans are checked before the first confirmation.
+        let groups = options.groups.map(g => ({ ...scopeOf(g), id: g.id, title: g.title, rationale: g.rationale,
+            estimatedTokens: g.estimatedTokens, safeOutputTokens: g.safeOutputTokens, enabled: true, status: 'pending' }));
+        let status = 'awaiting_confirm', confirmed = false, reviewed = null;
         let controller, job;
-        function serialize() { return portable({ version: 1, profileId, revision, status, groups, reviewed }); }
+        function serialize() { return portable({ version: 1, profileId, revision, status, confirmed, groups, reviewed }); }
         function emit() { options.onChange?.(serialize()); }
         function find(id) {
             const group = groups.find(g => g.id === id);
@@ -1322,102 +1460,160 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
             groups = ids.map(find);
             emit();
         }
-        function validateReview(plan, scope) {
+        function validateReview(plan, scope, fresh = false) {
             check(plan?.pair && Array.isArray(plan.operations) && filled(plan.result?.summary) && Array.isArray(plan.result?.suggestions) &&
                 pair().sameWriteScope(plan.pair.writeScope, scope) && key(plan.pair.cardId) === key(input.card?.id) &&
                 key(plan.pair.bookId) === key(input.book?.id), 'pair.outsideWriteScope');
-            check(plan.operations.every(op => Number.isInteger(op.adviceIndex) && !!plan.result.suggestions[op.adviceIndex] && !op.applied));
+            check(plan.operations.every(op => Number.isInteger(op.adviceIndex) && !!plan.result.suggestions[op.adviceIndex] &&
+                (!fresh || !op.applied && !op.rejected)));
             pair().checkSources({ characters: input.card ? [input.card] : [], worldBooks: input.book ? [input.book] : [] }, plan, plan.result.suggestions.map((_, i) => i));
         }
+        function settled(rows, waiting = 'paused') {
+            return rows.some(pending) ? waiting : rows.some(g => g.status === 'failed') ? 'failed' : 'completed';
+        }
         function restore(snapshot) {
-            check(!job && status === 'awaiting_confirm' && snapshot?.version === 1 && snapshot.revision === revision &&
+            check(!job && status === 'awaiting_confirm' && snapshot?.version === 1 &&
                 snapshot.profileId === profileId && Array.isArray(snapshot.groups), 'pair.stale');
-            const saved = portable(snapshot), next = checkedGroups(saved.groups);
+            const saved = portable(snapshot), original = rollbackApplied(input, saved.reviewed);
+            const hash = revisionBasis(original);
+            check(saved.revision === hash || saved.confirmed === undefined && saved.revision === fingerprint(original), 'pair.stale');
+            const next = checkedGroups(saved.groups, original);
             for (const [i, g] of next.entries()) {
                 const row = saved.groups[i];
-                check(typeof row.enabled === 'boolean' && ['pending', 'running', 'completed', 'failed'].includes(row.status));
+                check(typeof row.enabled === 'boolean' && ['pending', 'running', 'completed', 'failed', 'skipped'].includes(row.status));
                 check(row.enabled || row.status === 'pending');
                 g.enabled = row.enabled;
                 g.status = row.status === 'running' ? 'pending' : row.status;
                 if (row.summary)
                     g.summary = row.summary;
                 if (row.error)
-                    g.error = row.error;
+                    g.error = errorCode({ code: row.error });
+                if (row.empty === true) {
+                    check(g.status === 'completed');
+                    g.empty = true;
+                }
             }
-            const done = next.filter(g => g.status === 'completed'), failed = next.filter(g => g.status === 'failed');
-            check(failed.length <= 1 && !!done.length === !!saved.reviewed);
-            if (saved.reviewed)
+            const done = next.filter(g => g.status === 'completed');
+            check(!!done.length === !!saved.reviewed);
+            if (saved.reviewed) {
                 validateReview(saved.reviewed, scopeOfTargets(done.flatMap(targets)));
+                if (!saved.reviewed.result.suggestions.length)
+                    for (const g of done)
+                        g.empty = true;
+                // A checkpoint cannot turn a populated destination into a retryable one.
+                for (const g of done.filter(g => g.empty)) {
+                    check(!saved.reviewed.operations.some(op => op.kind === 'add-entry' ? g.allowAddEntries :
+                        op.entryId != null ? g.entryIds.some(id => key(id) === key(op.entryId)) : op.kind === 'set' && g.cardFields.includes(op.field)));
+                }
+            }
             check(['awaiting_confirm', 'running', 'paused', 'stopped', 'failed', 'completed'].includes(saved.status));
-            check(saved.status !== 'awaiting_confirm' || next.every(g => g.status === 'pending'));
-            check(saved.status !== 'completed' || next.every(g => !g.enabled || g.status === 'completed'));
+            const approved = saved.confirmed ?? (saved.status !== 'awaiting_confirm' &&
+                (saved.status !== 'stopped' || next.some(g => g.status !== 'pending')));
+            check(typeof approved === 'boolean' && (approved ? saved.status !== 'awaiting_confirm' :
+                ['awaiting_confirm', 'stopped'].includes(saved.status) && next.every(g => g.status === 'pending')));
+            check(saved.status !== 'completed' || settled(next) === 'completed');
             groups = next;
             reviewed = saved.reviewed;
-            status = saved.status === 'awaiting_confirm' || saved.status === 'stopped' ? saved.status : failed.length ? 'failed' :
-                next.some(pending) ? 'paused' : 'completed';
+            confirmed = approved;
+            basis = original;
+            revision = hash;
+            status = ['awaiting_confirm', 'stopped', 'paused'].includes(saved.status) ? saved.status : settled(next);
             emit();
         }
-        async function execute() {
-            while (status === 'running') {
-                const group = groups.find(pending);
-                if (!group) {
-                    status = 'completed';
-                    emit();
-                    return;
-                }
+        function batchInput(group, optionsForRetry) {
+            const previousBatches = groups.filter(g => g.status === 'completed').map(g => ({ title: g.title, summary: g.summary ?? '' }));
+            const batch = { title: group.title, rationale: group.rationale, safeOutputTokens: group.safeOutputTokens };
+            if (filled(optionsForRetry.note))
+                batch.note = optionsForRetry.note.trim();
+            if (group.error) {
+                batch.retryReason = group.error;
+                const detail = optionsForRetry.retryHint ?? options.retryHint?.(group.id);
+                if (detail && /^(?:pair\.|pair-validation)/.test(group.error) && detail.length <= 300 &&
+                    /^(?:changes|addEntries|deleteEntries|sources|groups)(?:\[\d+\])?(?:\.\w+(?:\[\d+\])?)*(?: (?:·|\/) [\w.#:-]+){0,3}$/.test(detail))
+                    batch.retryDetail = detail;
+            }
+            const context = { ...clone(input), intent: 'revise', writeScope: scopeOf(group), previousBatches, batch };
+            if (context.selectedAdvice) {
+                const destinations = targets(group);
+                context.selectedAdvice = context.selectedAdvice.filter(item => destinations.some(t => matches(input, item, t)));
+                check(context.selectedAdvice.length, 'pair.outside');
+            }
+            return context;
+        }
+        async function execute(queue, retry, waiting) {
+            for (const group of queue) {
+                if (status !== 'running')
+                    break;
                 controller = new AbortController();
                 const { signal } = controller;
                 group.status = 'running';
                 emit();
                 if (signal.aborted)
                     return;
-                const previousBatches = groups.filter(g => g.status === 'completed').map(g => ({ title: g.title, summary: g.summary ?? '' }));
-                const context = { ...clone(input), intent: 'revise', writeScope: scopeOf(group), previousBatches,
-                    batch: { title: group.title, rationale: group.rationale, safeOutputTokens: group.safeOutputTokens } };
                 try {
-                    const fresh = await options.runBatch(context, { group: clone(group), profileId, signal });
+                    const fresh = await options.runBatch(batchInput(group, retry), { group: clone(group), profileId, signal });
                     if (signal.aborted)
                         return;
-                    validateReview(fresh, group);
-                    // A failed merger cannot mutate a previously published preview.
+                    validateReview(fresh, group, true);
+                    // A later deletion addresses the original order even after earlier
+                    // deletions have shifted the current indices. Undo has its own receipt.
+                    if (basis.book?.scope.mode === 'full')
+                        for (const op of fresh.operations) {
+                            if (op.kind === 'delete-entry')
+                                op.beforeIndex = basis.book.entries.findIndex(row => key(row.id) === key(op.entryId));
+                        }
                     const next = reviewed ? { ...reviewed, ...combine(clone(reviewed), clone(fresh), 'batch') } : fresh;
                     const safe = portable(next);
+                    if (reviewed?.pair.entryIds)
+                        safe.pair.entryIds = reviewed.pair.entryIds;
                     validateReview(safe, scopeOfTargets(groups.filter(g => g === group || g.status === 'completed').flatMap(targets)));
-                    const summary = Array.from(fresh.result.summary.split(/[\r\n。！？.!?]/u, 1)[0] ?? '').slice(0, 160).join('');
                     reviewed = safe;
-                    group.summary = summary;
+                    group.summary = Array.from(fresh.result.summary.split(/[\r\n。！？.!?]/u, 1)[0] ?? '').slice(0, 160).join('');
                     group.status = 'completed';
-                    if (!groups.some(pending))
-                        status = 'completed';
+                    delete group.error;
+                    if (!fresh.result.suggestions.length && !fresh.operations.length)
+                        group.empty = true;
                 }
                 catch (error) {
                     if (signal.aborted)
                         return;
                     group.status = 'failed';
-                    status = 'failed';
-                    const code = object(error) ? error.code : null;
-                    group.error = typeof code === 'string' && /^[a-z.-]{1,64}$/i.test(code) ? code : 'request-failed';
+                    group.error = errorCode(error);
+                    if (hardErrors.has(group.error))
+                        status = 'paused';
+                    options.onGroupError?.(group.id, group.error, error, signal);
                 }
                 finally {
                     controller = undefined;
                 }
+                const pausedByError = group.error && hardErrors.has(group.error);
+                if (!pausedByError && (group === queue.at(-1) || status !== 'running'))
+                    status = settled(groups, waiting);
                 emit();
             }
         }
-        function start() {
+        function start(queue, retry = {}) {
+            check(!job && confirmed && queue.length);
+            const waiting = status === 'stopped' ? 'stopped' : 'paused';
             status = 'running';
-            job ??= Promise.resolve().then(execute).finally(() => { job = undefined; });
+            job = Promise.resolve().then(() => execute(queue, retry, waiting)).finally(() => { job = undefined; });
             return job;
         }
         function confirmAndStart() {
             check(status === 'awaiting_confirm' && groups.some(g => g.enabled), 'pair.choose');
-            return start();
+            const checked = checkedGroups(groups, input);
+            groups = checked.map((g, i) => ({ ...g, enabled: groups[i].enabled }));
+            confirmed = true;
+            return start(groups.filter(pending));
         }
         function pause() { if (status === 'running') {
             status = 'paused';
             emit();
         } }
-        function resume() { check(status === 'paused'); return start(); }
+        function resume() {
+            check(confirmed && !job && (status === 'paused' || status === 'stopped'));
+            return start(groups.filter(pending));
+        }
         function stop() {
             if (status === 'stopped' || status === 'completed')
                 return;
@@ -1428,26 +1624,47 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
                     g.status = 'pending';
             emit();
         }
-        function retry(id, split) {
+        function recoverable(id) {
             const group = find(id);
-            check(!job && status === 'failed' && group.status === 'failed');
-            if (split) {
-                const items = targets(group), mid = Math.ceil(items.length / 2);
-                check(items.length > 1, 'pair.outside');
-                const children = [items.slice(0, mid), items.slice(mid)].map((part, i) => ({
-                    ...makeGroup(input, group, part, group.id + '-' + (i + 1), group.safeOutputTokens), enabled: true, status: 'pending'
-                }));
-                groups.splice(groups.indexOf(group), 1, ...children);
-            }
-            else {
-                group.status = 'pending';
-                delete group.error;
-            }
-            return start();
+            check(!job && confirmed && group.enabled && (group.status !== 'completed' || group.empty));
+            return group;
         }
-        return { toggleGroup, reorderGroups, confirmAndStart, pause, resume, stop, retryGroup: (id) => retry(id, false),
-            splitAndRetryGroup: (id) => retry(id, true), serialize, restore, get state() { return serialize(); },
-            get status() { return status; }, get groups() { return clone(groups); }, get reviewed() { return clone(reviewed); } };
+        function skipGroup(id) {
+            const group = recoverable(id);
+            check(group.status === 'failed' || pending(group));
+            group.status = 'skipped';
+            status = settled(groups, status === 'stopped' ? 'stopped' : 'paused');
+            emit();
+        }
+        function retry(id, split, retryOptions = {}) {
+            const group = recoverable(id), items = targets(group);
+            check(!split || items.length > 1, 'pair.outside');
+            if (group.empty) {
+                const done = groups.filter(g => g !== group && g.status === 'completed');
+                if (done.length)
+                    reviewed.pair.writeScope = scopeOfTargets(done.flatMap(targets));
+                else
+                    reviewed = null;
+                group.status = 'pending';
+                delete group.empty;
+                delete group.summary;
+            }
+            if (!split)
+                return start([group], retryOptions);
+            const mid = Math.ceil(items.length / 2);
+            const children = [items.slice(0, mid), items.slice(mid)].map((part, i) => ({
+                ...makeGroup(input, group, part, group.id + '-' + (i + 1), group.safeOutputTokens), enabled: true, status: 'pending', error: group.error
+            }));
+            groups.splice(groups.indexOf(group), 1, ...children);
+            return start(children, { ...retryOptions, retryHint: retryOptions.retryHint ?? options.retryHint?.(id) });
+        }
+        function retryFailed(retryOptions = {}) {
+            return start(groups.filter(g => g.status === 'failed'), retryOptions);
+        }
+        return { toggleGroup, reorderGroups, confirmAndStart, pause, resume, stop, skipGroup, retryFailed,
+            retryGroup: (id, o) => retry(id, false, o), splitAndRetryGroup: (id, o) => retry(id, true, o),
+            serialize, restore, get state() { return serialize(); }, get status() { return status; },
+            get groups() { return clone(groups); }, get reviewed() { return clone(reviewed); } };
     }
     function worldBatchSize({ length, safeOutputTokens, previousSize, truncated = false }) {
         if (length === 'deep')
@@ -1494,7 +1711,7 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
         }
         return result;
     }
-    Object.assign(globalThis, { TABatchRunner: { pairOutputLimit: allowance, shouldBatchPair, validatePairPlan, planPairBatches, createPairBatchRunner,
+    Object.assign(globalThis, { TABatchRunner: { pairOutputLimit: allowance, shouldBatchPair, batchTargets, revisionBasis, validatePairPlan, planPairBatches, createPairBatchRunner,
             worldBatchSize, characterPasses, mergeCharacterPass } });
 })();
 // A saved card contains the approved groups. The actual manuscripts are
@@ -1503,11 +1720,23 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
   'use strict';
   const engine=()=>root.TABatchRunner,model=()=>root.NIJANModel,ui=()=>root.TAUI;
   const tr=(key,vars)=>ui().t(key,vars);
-  const active=new WeakMap();
+  const active=new WeakMap(),drafts=new WeakMap(),pickers=new WeakMap();
   const instructionChanged='修改要求已变化，请放弃本次规划后重新规划。';
   const matchesNote=p=>(p.note || '').trim()===(p.batch.instruction || '').trim();
   const states={awaiting_confirm:'等待确认分组',pending:'等待执行',running:'执行中',paused:'已暂停',
-    failed:'本批失败',completed:'已完成',stopped:'已停止'};
+    failed:'本批失败',completed:'已完成',stopped:'已停止',skipped:'本批已跳过'};
+  const errorLabels={
+    'session-save-failed':'保存当前会话失败，请重试。',
+    'auth-failed':'鉴权失败，请检查密钥和访问权限。',
+    'invalid-key':'请填写有效的接口密钥。',
+    'profile-missing':'本次选择的模型配置已不存在，请重新选择。',
+    'no-model':'先选择一个模型。',
+    'empty-output':'模型没有返回正文，原稿已保留。',
+    'header-echo':'回复包含自定义请求头的值，已隔离本次回复。请核对连接设置后重试。',
+    'safety-blocked':'模型服务商已因安全策略拦截本次请求，原稿已保留。请调整措辞或更换模型后重试。',
+    'incomplete-output':'回复达到模型单次输出上限（含思考 Token），已被截断。上下文窗口超限则指输入和预留输出合计超过窗口大小。',
+    'invalid-output':'pair.invalid','pair-validation':'pair.invalid',
+  };
   const profile=p=>p.profileId || model().profiles().find(row=>row.active)?.id || '';
   function budget(id,{automatic=false}={}){
     const limit=model().outputBudget('pair-review',id);
@@ -1524,23 +1753,33 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
     if(!input.writeScope && targets?.length)input={...input,writeScope:{
       cardFields:targets.flatMap(t=>t.field?[t.field]:[]),
       entryIds:targets.flatMap(t=>t.entry?[t.entry.id]:[]),allowAddEntries:false}};
+    if(input.selectedAdvice && !engine().batchTargets(input).length)return false;
     if(p.batchMode || !model().outputBudget)return !!p.batchMode;
     return engine().shouldBatchPair(input,budget(id,{automatic:true}));
   }
-  function read(p,lib){
-    const {byId}=root.TAStore;
-    return root.TAPairReview.manuscripts(byId(lib.characters,p.cardId),byId(lib.worldBooks,p.bookId),p.entries,false,p.writeScope);
+  function read(p,lib,preview){
+    const {byId,idKey}=root.TAStore,book=byId(lib.worldBooks,p.bookId);
+    let entries=p.entries;
+    if(entries && preview){
+      // Include only the author's own new entries, never a sibling outside
+      // the original reading subset. All removals are checked on restore.
+      const wanted=new Set(entries.map(idKey));
+      for(const op of preview.operations)if(op.applied && op.kind==='add-entry')wanted.add(idKey(op.value.id));
+      entries=book.entries.filter(row=>wanted.has(idKey(row.id))).map(row=>row.id);
+    }
+    return root.TAPairReview.manuscripts(byId(lib.characters,p.cardId),book,entries,!!preview,p.writeScope);
   }
   function contextFor(p,card,host){
     const {s,sessionGuidance}=host;
-    const input={...read(p,ui().state.lib),...sessionGuidance(s),intent:'revise',instruction:card.instruction,language:card.language};
+    const preview=root.TAStore.byId(s.plans,card.previewId);
+    const input={...read(p,ui().state.lib,preview),...sessionGuidance(s),intent:'revise',instruction:card.instruction,language:card.language};
     if(s.writingSelections.some(row=>row.parts.length))input.writingReferences=root.TAWritingSourceSession.request(s.writingSelections);
     if(card.clarifications)input.clarifications=card.clarifications;
     if(card.selectedAdvice)input.selectedAdvice=card.selectedAdvice;
     return input;
   }
   async function plan(p,context,profileId,writingSelections,execute,here,persist,s){
-    if(p.batch && !['completed','stopped'].includes(p.batch.snapshot?.status))return;
+    if(p.batch && p.batch.snapshot?.status!=='completed')return;
     const id=profileId || profile(p),limit=budget(id);
     await execute('规划联合精修分组',async(signal,current)=>{
       const result=await model().runTask('pair-review:plan',context,{signal,profileId:id,writingSelections});
@@ -1549,66 +1788,84 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
       if(!groups.length)throw Error('pair.outsideWriteScope');
       const runner=engine().createPairBatchRunner({manuscripts:context,groups,profileId:id});
       const {instruction,language,clarifications,selectedAdvice}=context;
-      p.batch={instruction,language,clarifications,selectedAdvice,summary,filtered:filtered.length,
+      p.batch={instruction,language,clarifications,selectedAdvice,summary,filtered:filtered.length,groupErrors:{},
         snapshot:runner.serialize()};
       if(s)s.status=states.awaiting_confirm;
       await persist();
     },undefined,id);
   }
-  function restored(p,host,profileId){
+  function restored(p,host,profileId,action,target){
     const {s,persist,refresh}=host,card=p.batch,saved=card.snapshot;
     if(!matchesNote(p))throw Error(instructionChanged);
-    const manuscripts=contextFor(p,card,host);
-    const revision=()=>root.TAFirstCard.revision(JSON.stringify(contextFor(p,card,host)));
+    const manuscripts=contextFor(p,card,host),liveRevision=engine().revisionBasis(manuscripts);
     const current=()=>p===s.pairSelection && p.batch===card && root.TALibraryDB.identity()===s.libraryIdentity;
-    let restoring=true,save;
-    // Validate the original plan and its sources. The model used to execute
-    // an approved group is selected independently at confirm/resume/retry.
+    const ensureCurrent=()=>{
+      if(!current() || !matchesNote(p) || engine().revisionBasis(contextFor(p,card,host))!==liveRevision)throw Error('pair.stale');
+    };
+    const errors=Object.assign(Object.create(null),card.groupErrors);
+    const legacy=saved.groups.find(g=>g.status==='failed');
+    if(legacy && card.error)errors[legacy.id]??={...card.error,code:legacy.error};
+    let restoring=true,save=Promise.resolve(true);
     const runner=engine().createPairBatchRunner({manuscripts,groups:saved.groups,profileId:saved.profileId,
+      retryHint:id=>errors[id]?.detail,
+      onGroupError(id,code,error,signal){
+        const record=model().recordFor?.(signal);
+        // Only model-filtered diagnostics and local validation keys belong in
+        // a portable session. Never save a raw exception or provider reply.
+        const key=/^(pair\.\w+|writing\.invalidSelection)$/.test(error?.message)?error.message:undefined;
+        const detail=typeof error?.detail==='string' && key?error.detail:undefined;
+        const message=key || errorLabels[code] || '模型请求失败';
+        errors[id]={id:record?.id,code,message,detail};
+      },
       async runBatch(input,{signal}){
-        if(await save===false)throw Error('保存当前会话失败，请重试。');
-        signal.throwIfAborted();
-        if(!current() || !matchesNote(p) || revision()!==saved.revision)throw Error('pair.stale');
+        if(!await save)throw Object.assign(Error('保存当前会话失败，请重试。'),{code:'session-save-failed'});
+        signal.throwIfAborted();ensureCurrent();
         const writingSelections=structuredClone(s.writingSelections);
-        try{
-          const result=await model().runTask('pair-review',input,{signal,profileId,writingSelections,label:'pair.title'});
-          signal.throwIfAborted();
-          if(!current() || !matchesNote(p) || revision()!==saved.revision)throw Error('pair.stale');
-          const fresh=root.TAPairReview.proposal(ui().state.lib,input,result,root.TAStore.uid);
-          if(writingSelections.length){
-            root.TAWritingSourceSession.restoreEdits(fresh.operations,{writingSelections});
-            if(fresh.operations.some(op=>op.kind==='add-entry' && /\[\[QV_PIN:\d+\]\]/.test(JSON.stringify(op.value))))
-              throw Error('writing.invalidSelection');
-          }
-          delete card.error;
-          return fresh;
-        }catch(e){
-          const record=model().recordFor(signal);
-          card.error={id:record?.id,message:tr(e.message)};
-          throw e;
+        const result=await model().runTask('pair-review',input,{signal,profileId,writingSelections,label:'pair.title'});
+        signal.throwIfAborted();ensureCurrent();
+        const fresh=root.TAPairReview.proposal(ui().state.lib,input,result,root.TAStore.uid);
+        if(writingSelections.length){
+          root.TAWritingSourceSession.restoreEdits(fresh.operations,{writingSelections});
+          if(fresh.operations.some(op=>op.kind==='add-entry' && /\[\[QV_PIN:\d+\]\]/.test(JSON.stringify(op.value))))
+            throw Error('writing.invalidSelection');
         }
+        return fresh;
       },
       onChange(state){
         if(restoring || !current())return;
         const {reviewed,...snapshot}=state;
-        // The normal Studio preview is already saved with this session.
-        // Keep a single editable copy so restored checks and selections agree.
-        const count=snapshot.groups.filter(g=>g.status==='completed').length;
-        if(reviewed && count!==card.snapshot.groups.filter(g=>g.status==='completed').length){
-          const prior=root.TAStore.byId(s.plans,reviewed.id);
-          if(prior)Object.assign(prior,reviewed);
-          else s.plans.push({...reviewed,scope:'pair-batch:'+reviewed.id,batchReview:true});
-          card.previewId=reviewed.id;
+        // Keep one editable preview in the session. Retrying an empty batch
+        // temporarily releases its destinations, including across a restart.
+        const completed=rows=>rows.filter(g=>g.status==='completed').length;
+        if(completed(snapshot.groups)!==completed(card.snapshot.groups)){
+          const prior=root.TAStore.byId(s.plans,card.previewId);
+          if(reviewed){
+            if(prior)Object.assign(prior,reviewed);
+            else s.plans.push({...reviewed,scope:'pair-batch:'+reviewed.id,batchReview:true});
+            card.previewId=reviewed.id;
+          }else{
+            if(prior)s.plans.splice(s.plans.indexOf(prior),1);
+            delete card.previewId;
+          }
         }
+        for(const id of Object.keys(errors)){
+          const g=snapshot.groups.find(row=>row.id===id);
+          if(!g || g.status==='completed')delete errors[id];
+        }
+        card.groupErrors=errors;delete card.error;
         card.snapshot=snapshot;s.status=states[snapshot.status];
-        save=persist();refresh();
+        // A later successful save cannot hide an earlier failed checkpoint.
+        save=Promise.all([save,persist()]).then(([prior,ok])=>prior && ok!==false,()=>false);
+        refresh();
       },
     });
     const preview=root.TAStore.byId(s.plans,card.previewId);
     const snapshot={...saved,reviewed:preview || null};
     if(profileId!==undefined){
       const safeOutputTokens=engine().pairOutputLimit(budget(profileId));
-      snapshot.groups=saved.groups.map(g=>g.status==='completed' || !g.enabled?g:{...g,safeOutputTokens});
+      const selected=g=>action==='retryFailed'?g.status==='failed':target!=null?g.id===target:
+        g.enabled && ['pending','running'].includes(g.status);
+      snapshot.groups=saved.groups.map(g=>selected(g)?{...g,safeOutputTokens}:g);
     }
     runner.restore(snapshot);
     restoring=false;
@@ -1625,19 +1882,23 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
       }
       if(host.s.busy)return;
       if(action==='discard'){delete p.batch;host.s.status='';host.persist();host.refresh();return;}
-      const profileId=['confirm','resume','retry','split'].includes(action)?profile(p):undefined;
-      const runner=restored(p,host,profileId);
+      const id=typeof value==='string'?value:value?.id;
+      const billable=['confirm','resume','retry','split','retryFailed'].includes(action);
+      const profileId=billable?profile({profileId:value?.profileId ?? p.profileId}):undefined;
+      const runner=restored(p,host,profileId,action,id);
       if(action==='toggle')return runner.toggleGroup(value.id,value.enabled);
       if(action==='order')return runner.reorderGroups(value);
       if(action==='stop')return runner.stop();
+      if(action==='skip')return runner.skipGroup(id);
       await host.execute('pair.running',async(signal)=>{
         const abort=()=>runner.stop();
         active.set(p,runner);signal.addEventListener('abort',abort,{once:true});
         try{
           if(action==='confirm')await runner.confirmAndStart();
           if(action==='resume')await runner.resume();
-          if(action==='retry')await runner.retryGroup(value);
-          if(action==='split')await runner.splitAndRetryGroup(value);
+          if(action==='retry')await runner.retryGroup(id,{note:value?.note});
+          if(action==='split')await runner.splitAndRetryGroup(id,{note:value?.note});
+          if(action==='retryFailed')await runner.retryFailed();
         }finally{
           active.delete(p);signal.removeEventListener('abort',abort);
         }
@@ -1677,6 +1938,38 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
     update();
     return update;
   }
+  function paintConnection(disabled){
+    for(const picker of document.querySelectorAll('[data-pair-batch-model]')){
+      const target=pickers.get(picker);
+      if(target)root.TAProfilePicker.refresh(picker,target(),disabled);
+    }
+  }
+  function adjustments(p,g,action,busy,split){
+    const card=p.batch,rows=drafts.get(card) ?? new Map();
+    drafts.set(card,rows);
+    const draft=rows.get(g.id) ?? {id:g.id};
+    rows.set(g.id,draft);
+    const details=node('details'),label=node('label'),note=node('textarea',null,true);
+    const target=()=>draft.profileId ?? p.profileId ?? '';
+    details.dataset.pairBatchSettings=g.id;details.open=!!draft.open;
+    details.append(node('summary',tr('调整模型或补充说明')));
+    const mount=()=>{
+      if(details.querySelector('[data-pair-batch-model]'))return;
+      const picker=root.TAProfilePicker.create({profileId:target(),disabled:busy,onChange:id=>{draft.profileId=id;}});
+      picker.dataset.pairBatchModel=g.id;pickers.set(picker,target);label.before(picker);
+    };
+    label.className='field';
+    note.rows=2;note.dataset.pairBatchNote=g.id;note.disabled=busy;note.value=draft.note ?? '';
+    note.oninput=()=>{draft.note=note.value;};
+    label.append(node('span',tr('本批补充说明（可留空）')),note);
+    const bar=node('div');bar.className='row';
+    bar.append(action('retryCustom','按以上设置重试',draft,busy));
+    if(split)bar.append(action('splitCustom','按以上设置折半重试',draft,busy));
+    details.append(label,bar);
+    details.ontoggle=()=>{if(details.isConnected){draft.open=details.open;if(details.open)mount();}};
+    if(details.open)mount();
+    return details;
+  }
   function renderCard(box,p,lib,host){
     const card=p.batch,{snapshot}=card;
     const live=active.get(p);
@@ -1685,10 +1978,11 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
     const action=(key,text,value,disabled=false)=>{
       const button=node('button',tr(text));button.type='button';button.className='btn btn-small';
       button.dataset.pairBatch=key;button.disabled=disabled;
-      button.onclick=()=>act(p,host,key,value);return button;
+      button.onclick=()=>act(p,host,key.replace(/Custom$/,''),value);return button;
     };
     const abandon=action('discard','放弃本次规划',null,host.s.busy);
-    if(!live && !matchesNote(p) && !['completed','stopped'].includes(snapshot?.status)){
+    const recover=snapshot?.status!=='completed' || snapshot.groups?.some(g=>g?.empty || g?.status==='skipped');
+    if(!live && !matchesNote(p) && recover){
       box.dataset.status='stale';
       box.append(node('p',tr(instructionChanged)),abandon);return;
     }
@@ -1696,13 +1990,19 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
     try{
       if(!Array.isArray(snapshot.groups) || !snapshot.groups.every(g=>g && Array.isArray(g.cardFields) && Array.isArray(g.entryIds)))
         throw Error('pair.stale');
-      if(!live && !['completed','stopped'].includes(snapshot.status))state=restored(p,host).state;
+      if(!live && recover)state=restored(p,host).state;
     }catch{
       box.append(node('p',tr('pair.stale')),abandon);return;
     }
     const {groups,status}=state,waiting=status==='awaiting_confirm';
     box.dataset.status=status;
-    box.append(node('strong',tr(states[status])),node('p',card.summary,true));
+    const count=key=>groups.filter(g=>g.status===key).length;
+    const failed=count('failed'),skipped=count('skipped');
+    const unfinished=groups.some(g=>g.enabled && g.status==='pending');
+    box.append(node('strong',tr(states[status])),node('p',tr('pair.batchCounts',{done:count('completed'),failed,skipped})),
+      node('p',card.summary,true));
+    if(failed || skipped || status==='stopped' || groups.some(g=>g.empty))
+      box.append(node('p',tr('可先采纳其他批次的修改。请保留下方预览，直到补救结束。放弃规划会移除分组，已生成的预览仍会保留。')));
     if(card.filtered)box.append(node('p',tr('pair.batchFilter',{count:card.filtered})));
     const book=root.TAStore.byId(lib.worldBooks,p.bookId);
     for(const [i,g] of groups.entries()){
@@ -1722,31 +2022,61 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
         if(ids[at])ids.splice(at,0,...ids.splice(i,1));
         actions.append(action('order',by===1?'下移':'上移',ids,!groups[at] || host.s.busy));
       }
-      if(g.status==='failed'){
-        row.append(node('p',card.error?.message || g.error,true));
-        const record=model().history().find(r=>r.id===card.error?.id);
-        const raw=action('messages','在系统消息中心查看');
-        raw.onclick=()=>root.TASystemMessagePanel.open(record?{taskId:record.id,output:record.output,status:record.status}:undefined);
-        actions.append(raw,action('retry','重试本批',g.id,host.s.busy));
+      const pending=g.status==='pending' && ['stopped','paused'].includes(status);
+      const retry=state.confirmed && g.enabled && (pending || g.empty || ['failed','skipped'].includes(g.status));
+      if(retry){
+        const error=card.groupErrors?.[g.id] ?? (g.status==='failed'?card.error:null);
+        if(error || g.error){
+          const message=tr(error?.message || errorLabels[g.error] || '模型请求失败');
+          row.append(node('p',[message,g.error].filter(Boolean).join(' · '),true));
+          if(error?.detail)row.append(node('small',error.detail,true));
+          const raw=action('messages','在系统消息中心查看');
+          raw.onclick=()=>{
+            const record=model().history().find(r=>r.id===error?.id);
+            root.TASystemMessagePanel.open(record?{taskId:record.id,output:record.output,status:record.status}:undefined);
+          };
+          actions.append(raw);
+        }
+        actions.append(action('retry',g.empty?'重新执行本批':'重试本批',g.id,host.s.busy));
         if(targets.length>1)actions.append(action('split','折半拆批重试',g.id,host.s.busy));
+        if(pending || g.status==='failed')actions.append(action('skip','跳过本批',g.id,host.s.busy));
       }
       if(actions.childElementCount)row.append(actions);
+      if(retry)row.append(adjustments(p,g,action,host.s.busy,targets.length>1));
       box.append(row);
     }
     const bar=node('div');bar.className='row';
     if(waiting)bar.append(action('confirm','确认并分批执行',null,host.s.busy || !groups.some(g=>g.enabled)));
     if(status==='running')bar.append(action('pause','暂停'));
-    if(status==='paused')bar.append(action('resume','继续',null,host.s.busy));
+    if(state.confirmed && unfinished && ['paused','stopped'].includes(status))
+      bar.append(action('resume','继续未完成批次',null,host.s.busy));
+    if(failed)bar.append(action('retryFailed','重试全部失败批',null,host.s.busy));
     if(['running','paused'].includes(status))bar.append(action('stop','停止'));
-    else bar.append(abandon);
+    if(status!=='running')bar.append(abandon);
     box.append(bar);
   }
-  root.TAPairBatchPanel={wants,plan,act,controls};
+  root.TAPairBatchPanel={wants,plan,act,controls,paintConnection};
 })(globalThis);
 (function(root){
   if(!root.TAI18n)return;
   const languages=['zh','en','ja','ru','ko','th'];
   const phrases={
+    '本批已跳过':['本批已跳过','Batch skipped','このグループはスキップ済み','Группа пропущена','건너뛴 배치','ข้ามชุดนี้แล้ว'],
+    '跳过本批':['跳过本批','Skip this batch','このグループをスキップ','Пропустить группу','이 배치 건너뛰기','ข้ามชุดนี้'],
+    '重新执行本批':['重新执行本批','Run this batch again','このグループを再実行','Запустить группу снова','이 배치 다시 실행','เรียกใช้ชุดนี้อีกครั้ง'],
+    '本批补充说明（可留空）':['本批补充说明（可留空）','Notes for this batch (optional)','このグループへの補足（任意）','Уточнения для этой группы (необязательно)','이 배치에 대한 추가 지침(선택 사항)','คำแนะนำเพิ่มเติมสำหรับชุดนี้ (ไม่บังคับ)'],
+    '按以上设置重试':['按以上设置重试','Retry with these settings','この設定で再試行','Повторить с этими настройками','이 설정으로 재시도','ลองอีกครั้งด้วยการตั้งค่านี้'],
+    '按以上设置折半重试':['按以上设置折半重试','Split and retry with these settings','この設定で半分に分けて再試行','Разделить пополам и повторить с этими настройками','이 설정으로 반씩 나누어 재시도','แบ่งครึ่งแล้วลองอีกครั้งด้วยการตั้งค่านี้'],
+    '继续未完成批次':['继续未完成批次','Continue pending batches','未処理のグループを続行','Продолжить оставшиеся группы','남은 배치 계속 실행','ดำเนินการชุดที่เหลือต่อ'],
+    '重试全部失败批':['重试全部失败批','Retry all failed batches','失敗したグループをすべて再試行','Повторить все группы с ошибками','실패한 배치 모두 재시도','ลองใหม่ทุกชุดที่ล้มเหลว'],
+    'pair.batchCounts':['已完成 {done} 批 · 失败 {failed} 批 · 已跳过 {skipped} 批','Completed {done} · Failed {failed} · Skipped {skipped}','完了 {done} 件 · 失敗 {failed} 件 · スキップ {skipped} 件','Готово {done} · С ошибкой {failed} · Пропущено {skipped}','완료 {done}개 · 실패 {failed}개 · 건너뜀 {skipped}개','เสร็จแล้ว {done} ชุด · ล้มเหลว {failed} ชุด · ข้าม {skipped} ชุด'],
+    '可先采纳其他批次的修改。请保留下方预览，直到补救结束。放弃规划会移除分组，已生成的预览仍会保留。':[
+      '可先采纳其他批次的修改。请保留下方预览，直到补救结束。放弃规划会移除分组，已生成的预览仍会保留。',
+      'You can accept edits from other batches now. Keep the preview below until you finish retrying. Discarding the plan removes the groups and keeps the preview.',
+      '他のグループの修正を先に採用できます。再試行が終わるまで下のプレビューを残してください。計画を破棄するとグループは消えますが、プレビューは残ります。',
+      'Можно сначала принять правки других групп. Сохраните предпросмотр ниже до конца повторных попыток. При отмене плана группы исчезнут, а предпросмотр останется.',
+      '다른 배치의 수정 사항을 먼저 반영해도 됩니다. 재시도가 끝날 때까지 아래 미리보기를 유지하세요. 계획을 버리면 그룹만 삭제되고 미리보기는 남습니다.',
+      'รับการแก้ไขจากชุดอื่นก่อนได้ โปรดเก็บตัวอย่างด้านล่างไว้จนกว่าจะลองใหม่เสร็จ เมื่อยกเลิกแผน กลุ่มจะถูกลบแต่ตัวอย่างจะยังอยู่'],
     '本次规划的修改要求':["本次规划的修改要求","Instructions for this plan","今回の修正指示","Указания для этого плана","이번 계획의 수정 요청","คำขอแก้ไขสำหรับแผนนี้"],
     '修改要求已变化，请放弃本次规划后重新规划。':["修改要求已变化，请放弃本次规划后重新规划。","The instructions changed. Discard this plan and create a new one.","修正指示が変わりました。この計画を破棄して作り直してください。","Указания изменились. Отмените этот план и составьте новый.","수정 요청이 변경되었습니다. 이 계획을 버리고 다시 계획하세요.","คำขอแก้ไขเปลี่ยนไปแล้ว โปรดยกเลิกแผนนี้และสร้างแผนใหม่"],
     '分批规划精修':["分批规划精修","Plan revisions in batches","分割して推敲を計画","Планировать правки по группам","나누어 수정 계획 세우기","วางแผนแก้ไขเป็นชุด"],
@@ -2310,7 +2640,7 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
       clarify.disabled=advice.disabled=busy || (!card && !book) || (p.entries!==null && !n);
       const scope=p.writeScope;
       revise.disabled=advice.disabled || !!(scope && !scope.cardFields.length && !scope.entryIds.length && !scope.allowAddEntries) ||
-        !!p.batch && !['completed','stopped'].includes(p.batch.snapshot?.status);
+        !!p.batch && p.batch.snapshot?.status!=='completed';
       budgetHint?.();
     }
     const updateRange=()=>{update();refreshRetries();};

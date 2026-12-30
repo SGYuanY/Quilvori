@@ -21,6 +21,7 @@ function createStudioControls(ctx) {
     for(const picker of document.querySelectorAll('[data-studio-request],[data-polish-picker]'))
       root.TAProfilePicker.refresh(picker,picker.hasAttribute('data-polish-picker')?s.polishProfileId:profileId,!available || s.busy);
     root.TAPairReviewPanel?.paintConnection?.(!available || s.busy);
+    root.TAPairBatchPanel?.paintConnection?.(!available || s.busy);
     const model = available && api.load().model;
     document.getElementById("ai-connection").textContent =
       model || UI().t(status.opening ? "正在解锁保存的密钥…" : "连接模型");

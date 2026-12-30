@@ -211,7 +211,7 @@
       clarify.disabled=advice.disabled=busy || (!card && !book) || (p.entries!==null && !n);
       const scope=p.writeScope;
       revise.disabled=advice.disabled || !!(scope && !scope.cardFields.length && !scope.entryIds.length && !scope.allowAddEntries) ||
-        !!p.batch && !['completed','stopped'].includes(p.batch.snapshot?.status);
+        !!p.batch && p.batch.snapshot?.status!=='completed';
       budgetHint?.();
     }
     const updateRange=()=>{update();refreshRetries();};

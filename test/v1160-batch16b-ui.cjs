@@ -16,13 +16,13 @@ suite(phase,async({win,open,run,wait,click,input,file,download})=>{
   },q,v);
   const install=()=>run(async()=>{
     await NIJANModel.ready;
-    window.calls=[];window.answers=[];window.unexpected=[];
+    window.calls=[];window.answers=[];window.unexpected=[];window.writers=[];
     window.fetch=async(url,{body,signal})=>{
       if(url!=='https://offline.invalid/v1/chat/completions' || !answers.length){
         unexpected.push(String(url));throw Error('Unexpected request');
       }
       const wire=JSON.parse(body),data=JSON.parse(wire.messages[1].content);
-      calls.push(data);
+      calls.push(data);writers.push(wire.model);
       const item=answers.shift();
       if(item.stream)return new Response(new ReadableStream({start(controller){
         const send=value=>controller.enqueue(new TextEncoder().encode('data: '+JSON.stringify(value)+'\n\n'));
@@ -403,6 +403,40 @@ suite(phase,async({win,open,run,wait,click,input,file,download})=>{
     assert.deepEqual((await draft('world')).operations,original.operations);
     assert.equal(await run(()=>calls.length),0);await checkBackup(id,'world',true);
     console.log('Release R3 · clear survived a failed session save and reload, then restored both backups without rewriting the draft or calling the model.');
+  }
+  async function worldRepairs(){
+    await go('studio');await staged('world');await set(option('world','count'),9);await install();
+    const id=await sessionId(),action=key=>batchAction('world',key);
+    const selected=await run(async()=>{
+      const config=NIJANModel.load(),prior=NIJANModel.profiles().find(row=>row.active).id;
+      NIJANModel.newProfile('Alternate');NIJANModel.save({...config,model:'alternate'});
+      const alternate=NIJANModel.profiles().find(row=>row.active).id;
+      NIJANModel.selectProfile(prior);await NIJANModel.flushCredentials();
+      return alternate;
+    });
+    const rows=Array.from({length:9},(_,i)=>'Wharf '+i);
+    const wrong={data:{world:{name:'Harbor',entries:[{comment:'Wrong',content:'Invalid',keys:['wrong']}]}}};
+    await enqueue({data:{name:'Harbor',rows}},{batch:true},wrong);await press('#ai-create');await idle();
+    const picker='[data-create-batch-model=world] [data-profile-id]';
+    for(const lang of ['zh','en','ja','ru','ko','th']){
+      await language(lang);await ready(picker);
+      for(const [key,label] of [['retry-model','调整模型重试'],['halve','减半批量重试'],['skip','跳过本批并继续']]){
+        assert.ok(await run((q,label)=>document.querySelector(q).textContent===TAUI.t(label),action(key),label),lang+' '+key);
+      }
+      await fits('[data-create-batch-world],[data-create-batch-status],[data-create-batch-model]');
+    }
+    await set(picker,selected);await enqueue(wrong);await press(action('retry-model'));await idle();
+    await set(picker,selected);await enqueue({batch:true},wrong);await press(action('halve'));await idle();
+    assert.deepEqual(await run(()=>calls.slice(2).map(c=>c.worldBatch.count)),[4,4,2,3]);
+    assert.deepEqual(await run(()=>[...writers.slice(3),NIJANModel.load().model]),['alternate','alternate','writer','writer']);
+    await enqueue({batch:true});await press(action('skip'));await idle();
+    assert.deepEqual(await run(()=>calls.at(-1).worldBatch.titles),rows.slice(7));
+    await enqueue({data:{name:'Harbor',rows:[rows[6]]}},{batch:true});await press(action('refill'));await idle();
+    const final=await draft('world');
+    assert.equal(final.adaptive.done,true);assert.equal(final.operations[0].value.entries.length,9);
+    assert.equal(new Set(final.operations[0].value.entries.map(e=>e.comment)).size,9);
+    await checkBackup(id,'world');
+    console.log('16.5B · world retry model, halved size, skip, refill and six-language layouts passed.');
   }
   async function pausedRefill(count,retry){
     await staged('world');await set(option('world','count'),count);await install();
@@ -1059,6 +1093,7 @@ suite(phase,async({win,open,run,wait,click,input,file,download})=>{
     await unrelatedDraft();
     await install();await pinTransport();
     await pinBoundaries();
+    await worldRepairs();
   }catch(e){
     console.error(await run(()=>({stage:document.querySelector('#stage')?.innerText.slice(0,1100),
       error:NIJANModel.history().at(-1)?.error,calls:window.calls?.length,unexpected:window.unexpected,

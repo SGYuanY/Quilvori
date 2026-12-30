@@ -14,6 +14,9 @@
   const saveError='保存当前会话失败，请重试。';
   const stale='样稿已变化，请重新提出修改要求。';
   const updating=new WeakSet();
+  // Retry choices live for one action only. Neither the session nor its
+  // portable draft checkpoint stores a provider override.
+  const worldRetries=new WeakMap();
   const lookup=(s,batch,kind)=>s.plans.find(row=>row.task==='create:'+kind && store().sameId(row.batchId,batch));
   const work=plan=>plan?.operations.find(op=>op.kind==='add')?.value;
   function check(ok,message='pair.invalidValue'){
@@ -126,9 +129,11 @@
       creation().isLocked(plan,key) || (Array.isArray(v)?v.length:validText(v))));
   }
   async function generate(kind,options,h){
-    const {s,signal,inputs,batchId,profileId,created,virtual,lib,draftGuard,persist,refresh}=h;
+    const {s,signal,inputs,batchId,created,virtual,lib,draftGuard,persist,refresh}=h;
     const task='create:'+kind,opt=settings(s,kind),config=controls(kind,opt);
     const progress=opt.progress??={batchId,settings:config,step:0,cursor:0,rows:[]};
+    const retry=kind==='world' && progress.status==='failed' && worldRetries.get(progress);
+    let profileId=retry?.profileId ?? h.profileId;
     const stopAt=progress.stopAt;
     const ctx=compact(options.contextFor(kind),kind);
     let plan=lookup(s,batchId,kind),record;
@@ -141,8 +146,9 @@
     }
     guard();
     if(progress.planId!=null)check(store().sameId(progress.planId,plan?.id),'样稿已变化，请重新提出修改要求。');
-    if(h.skip)check(kind==='character' && h.resumeKind===kind && plan && progress.status==='failed' &&
-      progress.cursor>=2 && progress.cursor<progress.target);
+    if(h.skip)check(h.resumeKind===kind && plan && progress.status==='failed' && progress.cursor<progress.target &&
+      (kind==='character'?progress.cursor>=2:progress.planId!=null && progress.cursor<progress.rows.length &&
+        progress.cursor<(stopAt ?? progress.target)));
     progress.status='running';
     delete progress.error;
     async function checkpoint(){
@@ -158,6 +164,7 @@
           label:tr(kind==='character'?'分阶段创作角色卡':'分批创作世界书'),
           creationInput:inputs,writingSelections:inputs.writingSelections});
       }finally{
+        profileId=h.profileId;
         const last=model().recordFor(signal);record=last!==prior?last:null;
       }
     };
@@ -220,6 +227,14 @@
       check(Number.isInteger(progress.target) && progress.target>=0 && progress.target<=60 &&
         Array.isArray(progress.rows) && progress.rows.length<=progress.target && progress.rows.every(validText));
       const goal=stopAt==null?progress.target:Math.min(progress.target,stopAt);
+      if(h.skip){
+        // Retire just the blocked title. Persist the cursor with the unchanged
+        // draft before asking for anything else. shortfall() counts the gap.
+        const cursor=progress.cursor+1;
+        await saveDraft(structuredClone(plan),{cursor,done:cursor===progress.target});
+        if(cursor===goal)return;
+      }
+      if(retry?.cut)progress.cut=true;
       // A restored checkpoint may already be at its boundary. Settle it
       // without charging for a row from the still-paused original queue.
       if(!progress.target || progress.cursor===stopAt){
@@ -260,6 +275,9 @@
         const titles=progress.rows.slice(progress.cursor,progress.cursor+count);
         const input={...ctx,worldBatch:{...limit,count,titles,length,name:work(plan)?.name || progress.name,offset:progress.cursor}};
         if(plan)input.append={name:work(plan).name,count,existing:indexOfBook(work(plan))};
+        // Record the actual failed size, which can differ from the last
+        // published size at the end of a queue or after an AIMD reduction.
+        progress.size=count;progress.cut=false;
         let result,cut=false;
         try{result=await send(input);}
         catch(error){
@@ -567,8 +585,26 @@
           bar.append(button('retry-save','重试保存会话',()=>update('retry-save'),s.busy));
         }else if(!run.done){
           bar.append(button('resume',run.status==='failed'?'重试本阶段':'继续剩余批次',()=>resume(false),s.busy));
-          if(!world && run.status==='failed' && run.cursor>=2)
+          const failedWorld=world && run.status==='failed' && run.error!==saveError;
+          const goal=run.stopAt ?? run.target;
+          if(!world && run.status==='failed' && run.cursor>=2 ||
+              failedWorld && run.planId!=null && run.cursor<goal && run.cursor<run.rows.length)
             bar.append(button('skip','跳过本批并继续',()=>resume(true),s.busy));
+          if(failedWorld){
+            let profileId=s.profileId;
+            const retry=async cut=>{
+              if(!current(plan,run) || worldRetries.has(run))return;
+              worldRetries.set(run,{profileId,cut});
+              try{return await resume(false);}finally{worldRetries.delete(run);}
+            };
+            if(root.TAProfilePicker){
+              const picker=root.TAProfilePicker.create({profileId,disabled:s.busy,onChange:id=>{profileId=id;}});
+              picker.dataset.createBatchModel=kind;
+              bar.append(picker,button('retry-model','调整模型重试',()=>retry(false),s.busy));
+            }
+            if(run.size>1 && run.rows.length>=goal && goal-run.cursor>1)
+              bar.append(button('halve','减半批量重试',()=>retry(true),s.busy));
+          }
         }
         if(actual!=null && !s.busy && run.status!=='running' && !retrySave && !creation().fixed(plan)){
           const gap=shortfall(run,actual);

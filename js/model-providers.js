@@ -665,12 +665,11 @@ var TAModelProviders;
         return cap > 1024 && room >= 1024 ? Math.min(budget, room) : 0;
     }
     TAModelProviders.claudeThinking = claudeThinking;
-    const geminiLiterarySafety = [
-        { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_ONLY_HIGH' },
-        { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_ONLY_HIGH' },
-        { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_ONLY_HIGH' },
-        { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_ONLY_HIGH' },
-    ];
+    function geminiLiterarySafety(config) {
+        const threshold = app.TAI18n?.prefs?.adult === true && config.profile !== 'strict' ? 'BLOCK_NONE' : 'BLOCK_ONLY_HIGH';
+        return ['HARM_CATEGORY_HARASSMENT', 'HARM_CATEGORY_HATE_SPEECH', 'HARM_CATEGORY_SEXUALLY_EXPLICIT',
+            'HARM_CATEGORY_DANGEROUS_CONTENT'].map(category => ({ category, threshold }));
+    }
     const implicitLimit = (floor, windowSize) => windowSize ? Math.min(floor, Math.max(1024, Math.floor(windowSize / 2))) : floor;
     function structuredFloor(task, effort, outputLimit, windowSize, protocol) {
         if (!task || task === 'test' || task === 'playtest')
@@ -718,7 +717,7 @@ var TAModelProviders;
             if (effort !== 'auto' && effort !== 'none')
                 thinkingConfig.thinkingLevel = effort.toUpperCase();
             return { ...geminiInput(messages, playtest, prefix),
-                ...(record.task && record.task !== 'test' ? { safetySettings: geminiLiterarySafety.map(item => ({ ...item })) } : {}),
+                ...(record.task && record.task !== 'test' ? { safetySettings: geminiLiterarySafety(config) } : {}),
                 generationConfig: { thinkingConfig, ...(creative ? { temperature: config.temperature } : {}),
                     ...(limit ? { [maxField]: limit } : {}), ...(json ? { responseMimeType: 'application/json' } : {}) } };
         }
@@ -778,8 +777,22 @@ var TAModelProviders;
     // Retry once per explicitly rejected optional field. Never repeat a generic bad request.
     function retryWithoutOption(body, protocol, config, record, status, detail) {
         const native = protocol === 'gemini', parameters = native ? obj(body.generationConfig) : body;
-        if (protocol !== 'anthropic' && [400, 422].includes(status) &&
-            /unsupported|not[_ -](?:support|allow|permi|available|enabled|accept|recogniz)|only support|supports? only|unknown|unexpected|unrecognized|cannot find field|extra[_ ](?:inputs|forbidden)|不支持|不允许|未知参数/i.test(detail)) {
+        const badOption = [400, 422].includes(status);
+        const rejected = /unsupported|not[_ -](?:support|allow|permi|available|enabled|accept|recogniz)|only support|supports? only|unknown|unexpected|unrecognized|cannot find field|extra[_ ](?:inputs|forbidden)|不支持|不允许|未知参数/i.test(detail);
+        if (native && badOption && Array.isArray(body.safetySettings) &&
+            /safety[\s_-]*(?:settings?|threshold)|harm[\s_-]*(?:category|block[\s_-]*threshold)|\bthreshold\b|block[_ -]none/i.test(detail) &&
+            (rejected || /invalid|denied|restricted|reject|not configurable|无效|拒绝/i.test(detail))) {
+            if (body.safetySettings.some(row => obj(row).threshold === 'BLOCK_NONE')) {
+                body.safetySettings = body.safetySettings.map(row => ({ ...obj(row), threshold: 'BLOCK_ONLY_HIGH' }));
+                record.transportNote = '接口拒绝了所选安全阈值，已改用仅拦截高风险内容的设置重试。';
+            }
+            else {
+                delete body.safetySettings;
+                record.transportNote = '接口不支持安全阈值参数，已移除此参数重试。';
+            }
+            return true;
+        }
+        if (protocol !== 'anthropic' && badOption && rejected) {
             if (body.stream_options && /stream_options|include_usage/i.test(detail)) {
                 delete body.stream_options;
                 record.transportNote ||= '接口不支持用量统计参数，已移除此参数重试。';
@@ -797,11 +810,6 @@ var TAModelProviders;
             if (Object.hasOwn(parameters, maxField) && (detail.includes(maxField) || /max[_-]?(?:output|completion)?[_-]?tokens?/i.test(detail))) {
                 delete parameters[maxField];
                 record.transportNote ||= '接口不支持输出上限参数，已使用模型默认值。';
-                return true;
-            }
-            if (native && Array.isArray(body.safetySettings) && /safety[\s_-]*settings?|harm[\s_-]*category|threshold/i.test(detail)) {
-                delete body.safetySettings;
-                record.transportNote ||= '接口不支持安全阈值参数，已移除此参数重试。';
                 return true;
             }
         }
@@ -1716,6 +1724,7 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
     ['确认','Confirm','確認','Подтвердить','확인','ยืนยัน'],
     ['搜索模型 ID（最多显示 300 个匹配项）','Search model IDs (up to 300 matches shown)','モデル ID を検索（最大 300 件表示）','Поиск по ID модели (до 300 совпадений)','모델 ID 검색(최대 300개 표시)','ค้นหารหัสโมเดล (แสดงผลสูงสุด 300 รายการ)'],
     ['模型服务商已因安全策略拦截本次请求，原稿已保留。请调整措辞或更换模型后重试。','The model provider blocked this request under its safety policy. Your draft is preserved. Adjust the wording or try another model.','モデル提供元の安全ポリシーによりこのリクエストはブロックされました。原稿は保持されています。表現を調整するか別モデルで再試行してください。','Поставщик модели заблокировал запрос по политике безопасности. Черновик сохранён. Скорректируйте формулировку или смените модель.','모델 제공업체의 안전 정책으로 인해 요청이 차단되었습니다. 원고는 보존되었습니다. 표현을 조정하거나 다른 모델로 다시 시도하세요.','ผู้ให้บริการโมเดลบล็อกคำขอนี้ตามนโยบายความปลอดภัย ต้นฉบับยังคงอยู่ โปรดปรับถ้อยคำหรือลองเปลี่ยนโมเดล'],
+    ['接口拒绝了所选安全阈值，已改用仅拦截高风险内容的设置重试。','The provider rejected the selected safety threshold. Retried with only high-risk content blocked.','選択した安全しきい値が拒否されたため、高リスクの内容のみをブロックする設定で再試行しました。','Сервис отклонил выбранный порог безопасности. Запрос повторён с блокировкой только материалов высокого риска.','서비스가 선택한 안전 기준을 거부하여 고위험 콘텐츠만 차단하는 설정으로 다시 요청했습니다.','บริการปฏิเสธเกณฑ์ความปลอดภัยที่เลือก จึงลองใหม่โดยบล็อกเฉพาะเนื้อหาที่มีความเสี่ยงสูง'],
     ['接口不支持安全阈值参数，已移除此参数重试。','The provider does not support safety threshold settings. Retried without them.','API が安全しきい値パラメータに対応していないため、外して再試行しました。','Сервис не поддерживает параметры порогов безопасности. Запрос повторён без них.','서비스가 안전 임계값 옵션을 지원하지 않아 제외하고 다시 요청했습니다.','บริการไม่รองรับพารามิเตอร์ระดับความปลอดภัย จึงลองอีกครั้งโดยไม่ใช้พารามิเตอร์นี้'],
     ['建议在模型设置中降低推理强度（如改为“低”或“关闭”）后重试。','Try lowering Reasoning Effort (e.g. to Low or Off) in Model Settings and retry.','モデル設定で推論強度を下げる（「低」または「オフ」など）してから再試行してください。','Попробуйте снизить уровень рассуждений (например, до «Низкий» или «Выкл») в настройках модели и повторите запрос.','모델 설정에서 추론 강도를 낮춘 뒤(예: 낮음 또는 끄기) 다시 시도해 보세요.','ลองลดระดับการให้เหตุผลในตั้งค่าโมเดล (เช่น เป็น ต่ำ หรือ ปิด) แล้วลองใหม่อีกครั้ง'],
   ];

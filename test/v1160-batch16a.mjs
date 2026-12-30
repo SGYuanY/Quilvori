@@ -381,6 +381,97 @@ test('C planning uses the actual plan task and enforces locks, write scope, type
   assert.equal(batch.shouldBatchPair({...ctx,writeScope:{cardFields:[],entryIds:[2],allowAddEntries:false}},1024),false);
 });
 
+test('16.5B plan and review normalization accepts only known aliases and unique existing #IDs',()=>{
+  const {ctx,output,ai,batch}=reviewFixture();
+  const normalize=(obj,context=ctx,task='pair-review')=>output.normalizeTask(task,obj,context).result;
+  for(const [target,names] of [['character',['card','CHAR']],['entry',['lore','worldEntry','world_entry']],
+    ['book',['world','worldBook','worldbook','LoreBook']]]){
+    const row={target,id:0,field:target==='entry'?'content':'name'};
+    for(const name of names){
+      const alias={...row,id:'#0',target:name};
+      const raw={summary:'Fix',suggestions:[{title:'Test',advice:'Fix',sources:[{...alias,quote:target==='entry'?'High tide.':target==='book'?'Port':'Pilot'}],
+        changes:[{...alias,value:'Edited'}],deleteEntries:[{id:'#1',reason:'duplicate'}]}]};
+      const item=normalize(raw).suggestions[0];
+      for(const hit of [...item.sources,...item.changes]){
+        assert.equal(hit.target,target);assert.equal(hit.id,target==='book'?'0':0);
+      }
+      assert.equal(item.deleteEntries[0].id,1);
+      assert.equal(raw.suggestions[0].changes[0].id,'#0');
+      const validated=ai.validate('pair-review',normalize(raw),ctx);
+      assert.equal(validated.suggestions.length,1);assert.equal(validated.suggestions[0].deleteEntries[0].id,1);
+      assert.equal(validated.suggestions[0].changes.length,target==='character'?0:1);
+    }
+  }
+  const rawPlan=plan({title:'Zero',rationale:'Intent',entryIds:['#0']});
+  const bookOnly={...ctx,card:null};
+  const normalized=normalize(rawPlan,bookOnly,'pair-review:plan');
+  assert.deepEqual(plain(batch.validatePairPlan(bookOnly,normalized).groups),[group('Zero',[],[0])]);
+  const invalid=(bad,detail,input=ctx)=>assert.throws(
+    ()=>batch.validatePairPlan(input,normalize(plan(bad),input,'pair-review:plan')),
+    e=>e.message==='pair.outside' && e.detail===detail);
+  invalid(group('Bad',['description']),'groups[0].cardFields[0] · description',bookOnly);
+  invalid(group('Bad',['creator']),'groups[0].cardFields[0] · creator');
+  invalid(group('Bad',[],['#fake']),'groups[0].entryIds[0] · #fake');
+  invalid(group('Bad',[],[],true),'groups[0].allowAddEntries',{...ctx,book:null});
+  for(const id of ['#0','0']){
+    const ambiguous=structuredClone(ctx);ambiguous.book.entries.push({id});
+    assert.equal(normalize(rawPlan,ambiguous,'pair-review:plan').groups[0].entryIds[0],'#0');
+  }
+  for(const item of [{target:'novel'},{id:'#forged'},{id:'Dock'},{field:'enabled'},{field:'__proto__'}]){
+    const raw=report({target:'world_entry',id:'#0',field:'content',value:'Changed',...item});
+    assert.throws(()=>ai.validate('pair-review',normalize(raw),ctx),/pair.outside/);
+  }
+});
+
+test('16.5B selected sources narrow cost, planning, and the dynamic suffix down to writable destinations',async()=>{
+  const f=reviewFixture(),{app,ctx,batch,ai,requests,answers,model}=f;
+  const cite=(target,id,field,quote)=>({title:field,advice:'Polish',sources:[{target,id,field,quote}]});
+  const entry=cite('entry','0','content','High tide.'),card=cite('character',0,'post_history_instructions','');
+  ctx.book.entries[1].content='港'.repeat(15000);
+  ctx.selectedAdvice=[entry];
+  assert.equal(batch.shouldBatchPair(ctx,4096),false);
+  const raw=plan(group('Character',['post_history_instructions']),group('Entry',[],[0,1]));
+  const selected=batch.planPairBatches(ctx,raw,4096);
+  assert.deepEqual(plain(selected.groups.map(g=>g.entryIds)),[[0]]);
+  assert.deepEqual(plain(selected.filtered.map(g=>g.reason)),['scope','scope']);
+  const bookOnly={...ctx,selectedAdvice:[cite('book',0,'name','Port'),cite('book',0,'description','')]};
+  assert.equal(app.TAPairBatchPanel.wants({batchMode:true},bookOnly),false);
+  assert.equal(batch.planPairBatches({...ctx,selectedAdvice:[cite('entry',8,'content','')]},
+    plan(group('Add',[],[],true)),4096).groups.length,0);
+  ctx.selectedAdvice=[entry,card];
+  const {groups}=batch.planPairBatches(ctx,plan(...raw.groups,group('Add',[],[],true)),4096);
+  const runner=batch.createPairBatchRunner({manuscripts:ctx,groups,runBatch:async input=>{
+    answers.push(chat({summary:'No changes',suggestions:[]}));
+    const reply=await model.runTask('pair-review',input);
+    return f.pair.proposal(f.lib,input,reply,app.TAStore.uid);
+  }});
+  f.book.entries[1].content=ctx.book.entries[1].content;
+  await runner.confirmAndStart();
+  assert.equal(runner.status,'completed');
+  const wires=requests.map(r=>r.messages.at(-1).content);
+  assert.deepEqual(wires.map(w=>JSON.parse(w).selectedAdvice),[[card],[entry],[entry,card]]);
+  assert.equal(new Set(wires.map(w=>w.split('\n\n')[0])).size,1);
+  assert.match(requests[0].messages[0].content,/writeScope.*selectedAdvice.*交集.*field/);
+  const prompt=ai.prompt('pair-review:plan',ctx);
+  assert.match(prompt,/card 为 null.*cardFields.*\[\]/);
+  assert.match(prompt,/entryIds.*book\.entries.*selectedAdvice/);
+  for(const field of f.pair.fields.character)assert.ok(prompt.includes(field));
+});
+
+test('16.5B rejected model responses retain the protocol path in records without response content or credentials',async()=>{
+  const {ctx,answers,model,last}=reviewFixture();
+  const advice={title:'Tide',advice:'Align',sources:[{target:'entry',id:0,field:'content',quote:'High tide.'}]};
+  ctx.selectedAdvice=[advice];
+  answers.push(chat(report({...address('post_history_instructions'),value:'secret replacement'})));
+  await assert.rejects(model.runTask('pair-review',ctx),{code:'pair-validation',message:'pair.outside'});
+  assert.match(last().error,/changes\[0\]\.selectedAdvice · character \/ 0 \/ post_history_instructions/);
+  assert.doesNotMatch(last().error,/secret replacement|High tide|East gate/);
+  answers.push(chat(plan(group('Private title',[config.key]))));
+  await assert.rejects(model.runTask('pair-review:plan',ctx),/pair.outside/);
+  assert.match(last().error,/groups\[0\].cardFields\[0\]/);
+  assert.doesNotMatch(last().error,/sample-credential-only|Private title/);
+});
+
 test('C confirm, reorder, disable, pause and restore keep both verified previews and their atomic undo',async()=>{
   const f=reviewFixture(),{batch,ctx,ai,lib,model,requests,answers}=f;
   const raw=plan(group('Card',['description']),group('Skip',['scenario']),group('Book',[],['0']));
@@ -465,6 +556,188 @@ test('C a failed batch preserves prior evidence, permits a single retry or halve
   assert.equal(r.reviewed.operations[0].key,saved.reviewed.operations[0].key);
   assert.throws(()=>r.retryGroup(groups[1].id));
 });
+test('16.5B local failures continue while credential, quota, revision and session errors pause the queue',async()=>{
+  const f=reviewFixture(),{batch,ctx}=f;
+  const {groups}=batch.planPairBatches(ctx,plan(group('A',['description']),group('B',['scenario']),group('C',[],[0])),4096);
+  const local=['safety-blocked','pair-validation','incomplete-output','invalid-output','empty-output','header-echo',
+    'pair.outside','budget-exceeded','request-failed','writing.invalidSelection'];
+  const global=['auth-failed','rate-limited','pair.stale','session-save-failed','missing-key','invalid-key','no-model',
+    'profile-missing','connection-changed','no-endpoint',401,403,429];
+  for(const code of [...local,...global]){
+    const calls=[],hard=global.includes(code);
+    const runner=batch.createPairBatchRunner({manuscripts:ctx,groups,runBatch:async input=>{
+      calls.push(input.batch.title);
+      if(input.batch.title==='B')throw Object.assign(Error('sensitive failure text'),
+        typeof code==='number'?{httpStatus:code,code:'request-failed'}:{code});
+      return draftBatch(f,input);
+    }});
+    await runner.confirmAndStart();
+    assert.equal(runner.status,hard?'paused':'failed',String(code));
+    assert.deepEqual(calls,hard?['A','B']:['A','B','C']);
+    assert.deepEqual(plain(runner.groups.map(row=>row.status)),['completed','failed',hard?'pending':'completed']);
+    assert.equal(runner.reviewed.operations.length,hard?1:2);
+    assert.doesNotMatch(JSON.stringify(runner.serialize()),/sensitive failure text/);
+  }
+});
+
+test('16.5B independent retries keep failed siblings, successful halves, skip state and per-run notes',async()=>{
+  const f=reviewFixture(),{batch,ctx}=f,calls=[];
+  const {groups}=batch.planPairBatches(ctx,plan(group('A',['description','scenario']),group('B',[],[0]),
+    group('C',[],[1]),group('D',[],[3])),8192);
+  let fail=true;
+  const make=()=>batch.createPairBatchRunner({manuscripts:ctx,groups,runBatch:async input=>{
+    calls.push(plain(input));
+    if(fail && input.batch.title!=='D' && !(input.writeScope.cardFields.length===1 && input.writeScope.cardFields[0]==='description'))
+      throw Object.assign(Error('filtered'),{code:'safety-blocked'});
+    return draftBatch(f,input);
+  }});
+  let runner=make();await runner.confirmAndStart();
+  const saved=runner.serialize(),original=plain(saved.reviewed.operations[0]);
+  runner=make();runner.restore(saved);
+  runner.skipGroup(groups[1].id);
+  assert.equal(runner.groups[1].status,'skipped');assert.equal(runner.groups[1].error,'safety-blocked');
+  await runner.splitAndRetryGroup(groups[0].id,{note:'Only this group'});
+  assert.equal(calls.length,6);assert.equal(runner.status,'failed');
+  assert.deepEqual(plain(runner.groups.map(g=>g.status)),['completed','failed','skipped','failed','completed']);
+  assert.deepEqual(plain(runner.reviewed.operations[0]),original);
+  assert.equal(runner.reviewed.operations[1].field,'description');
+  for(const request of calls.slice(4)){
+    assert.equal(request.batch.note,'Only this group');assert.equal(request.batch.retryReason,'safety-blocked');
+    assert.equal(request.instruction,ctx.instruction);
+  }
+  await runner.retryFailed();assert.deepEqual(calls.slice(6).map(r=>r.batch.title),['A','C']);
+  fail=false;
+  await runner.retryGroup(groups[1].id,{note:'Only B'});
+  assert.equal(calls.length,9);assert.equal(calls[8].batch.note,'Only B');
+  assert.equal(runner.status,'failed');
+  await runner.retryFailed();
+  assert.deepEqual(calls.slice(9).map(r=>r.batch.title),['A','C']);
+  assert.equal(runner.status,'completed');
+  assert.equal(runner.reviewed.operations.length,5);
+  assert.equal(JSON.stringify(runner.serialize()).includes('Only B'),false);
+});
+
+test('16.5B a confirmed stopped plan permits one pending repair and a separate resume',async()=>{
+  const f=reviewFixture(),{ctx,batch}=f,calls=[];
+  const {groups}=batch.planPairBatches(ctx,plan(group('A',['description']),group('B',['scenario']),group('C',[],[0])),8192);
+  const options={manuscripts:ctx,groups,runBatch:async input=>{
+    calls.push(input.batch.title);
+    if(calls.length===2)runner.stop();
+    return draftBatch(f,input);
+  }};
+  let runner=batch.createPairBatchRunner(options);
+  await runner.confirmAndStart();
+  assert.equal(runner.status,'stopped');
+  const saved=runner.serialize();assert.equal(saved.confirmed,true);
+  runner=batch.createPairBatchRunner(options);runner.restore(saved);
+  await runner.retryGroup(groups[2].id);
+  assert.deepEqual(calls,['A','B','C']);assert.equal(runner.status,'stopped');
+  assert.equal(runner.reviewed.operations.length,2);
+  await runner.resume();assert.deepEqual(calls,['A','B','C','B']);assert.equal(runner.status,'completed');
+  const unapproved=batch.createPairBatchRunner(options);unapproved.stop();
+  assert.throws(()=>unapproved.retryGroup(groups[0].id));
+  assert.throws(()=>unapproved.skipGroup(groups[0].id));assert.throws(()=>unapproved.resume());
+});
+
+test('16.5B empty and scope-only results can release their scope, retry or split after restore',async()=>{
+  const f=reviewFixture(),{batch,ctx,ai,lib}=f;
+  const {groups}=batch.planPairBatches(ctx,plan(group('A',['description']),group('B',[],[0,1])),8192);
+  let redo=false;
+  const options={manuscripts:ctx,groups,runBatch:async input=>redo?draftBatch(f,input):
+    ai.proposal(lib,'pair-review',input.batch.title==='A'?{summary:'None',suggestions:[]}:
+      report({...address(),value:'Outside'}),input)};
+  const first=batch.createPairBatchRunner(options);await first.confirmAndStart();
+  assert.ok(first.groups.every(g=>g.empty));assert.equal(first.reviewed.result.scopeSkipped.length,1);
+  const next=batch.createPairBatchRunner(options);next.restore(first.serialize());redo=true;
+  await next.retryGroup(groups[0].id);
+  assert.equal(next.reviewed.operations.length,1);assert.throws(()=>next.retryGroup(groups[0].id));
+  await next.splitAndRetryGroup(groups[1].id);
+  assert.equal(next.status,'completed');assert.equal(next.reviewed.operations.length,3);
+  assert.deepEqual(plain(next.reviewed.pair.writeScope.entryIds),[0,1]);
+  const only=batch.createPairBatchRunner({...options,groups:groups.slice(0,1)});
+  redo=false;await only.confirmAndStart();redo=true;
+  await only.retryGroup(groups[0].id);assert.equal(only.reviewed.operations.length,1);
+});
+
+test('16.5B restore checks accepted fields, additions and deletions against the original, then sends live text',async()=>{
+  const f=reviewFixture(),{batch,ctx,lib,ai,pair,book,card}=f,before=plain(lib);
+  const {groups}=batch.planPairBatches(ctx,plan(group('A',['description'],[0,1],true),group('B',['scenario'])),8192);
+  const first=batch.createPairBatchRunner({manuscripts:ctx,groups,runBatch:async input=>{
+    if(input.batch.title==='B')throw Error('failed');
+    const raw=report({...address(),value:'First edit'});
+    Object.assign(raw.suggestions[0],{addEntries:[{comment:'New',content:'New text',keys:['Pier']}],
+      deleteEntries:[{id:1,reason:'Consolidate'},{id:'0',reason:'Consolidate'}]});
+    return ai.proposal(lib,'pair-review',raw,input);
+  }});
+  await first.confirmAndStart();
+  const saved=first.serialize(),preview=saved.reviewed;
+  ai.editOperation(preview,preview.operations[0],'Author edit');
+  preview.lockedAdvice=[0];
+  const receipt=ai.commit(lib,preview);
+  const live={...ctx,...pair.manuscripts(card,book),sessionMemoryDigest:{toneAndGenre:'',lockedFacts:[],rejectedDirections:[],
+    acceptedSummary:[preview.result.summary],updatedAt:'now'}};
+  const restore=manuscripts=>{
+    const r=batch.createPairBatchRunner({manuscripts,groups,runBatch:async input=>{
+      assert.equal(input.card.description,'Author edit');assert.equal(input.book.entries.at(-1).comment,'New');
+      assert.equal(input.book.entries.length,3);assert.deepEqual(plain(input.sessionMemoryDigest.acceptedSummary),[preview.result.summary]);
+      const raw=report({...address('scenario'),value:'New setting'});raw.suggestions[0].sources[0].quote='Author edit';
+      return ai.proposal(lib,'pair-review',raw,input);
+    }});
+    r.restore(saved);return r;
+  };
+  for(const change of [m=>m.card.description='External',m=>m.card.scenario='Tampered',m=>m.book.entries.at(-1).content='Edited',
+    m=>m.book.entries.push({id:'0'}),m=>m.sessionMemoryDigest.lockedFacts.push('Change')]){
+    const copy=structuredClone(live);change(copy);assert.throws(()=>restore(copy),/pair.stale/);
+  }
+  const runner=restore(live);
+  await runner.retryGroup(groups[1].id);
+  assert.equal(runner.status,'completed');
+  const result=runner.reviewed;
+  assert.deepEqual(plain(result.operations.slice(0,4)),plain(preview.operations));
+  assert.deepEqual(plain(result.lockedAdvice),[0]);
+  const second=ai.commit(lib,result);assert.equal(card.scenario,'New setting');
+  ai.undo(lib,second,result);assert.equal(card.description,'Author edit');
+  ai.undo(lib,receipt,result);assert.deepEqual(plain(lib),before);
+});
+
+test('16.5B deleting the only selected entry keeps the next batch private and preserves its original address for undo',async()=>{
+  const f=reviewFixture(),{ctx,card,book,pair,lib,batch,ai}=f,original=plain(book);
+  const input={...ctx,...pair.manuscripts(card,book,['1'])};
+  const {groups}=batch.planPairBatches(input,plan(group('Remove',[],[1]),group('Revise',['scenario'])),8192);
+  const initial=batch.createPairBatchRunner({manuscripts:input,groups,runBatch:async request=>{
+    if(request.batch.title==='Revise')throw Error('failed');
+    const raw={summary:'Remove',suggestions:[{title:'Inn',advice:'Duplicate',sources:[
+      {target:'entry',id:1,field:'content',quote:'Lamplight.'}],deleteEntries:[{id:'1',reason:'Duplicate'}]}]};
+    return ai.proposal(lib,'pair-review',raw,request);
+  }});
+  await initial.confirmAndStart();
+  const saved=initial.serialize(),receipt=ai.commit(lib,saved.reviewed);
+  const live={...ctx,...pair.manuscripts(card,book,[],true)};
+  let request;
+  const next=batch.createPairBatchRunner({manuscripts:live,groups,runBatch:async input=>{
+    request=input;return draftBatch(f,input);
+  }});
+  next.restore(saved);await next.retryFailed();
+  assert.equal(next.status,'completed');assert.equal(request.book.entries.length,0);
+  assert.equal(request.book.scope.mode,'selected_entries');
+  assert.doesNotMatch(JSON.stringify(request),/High tide|Cove/);
+  const restored=batch.createPairBatchRunner({manuscripts:live,groups});
+  restored.restore(next.serialize());
+  ai.undo(lib,receipt,restored.reviewed);assert.deepEqual(plain(book),original);
+});
+
+test('16.5B stopping an empty rerun before dispatch leaves a resumable checkpoint',async()=>{
+  const f=reviewFixture(),{batch,ctx,ai,lib}=f;
+  const {groups}=batch.planPairBatches(ctx,plan(group('A',['description'])),8192);
+  const runner=batch.createPairBatchRunner({manuscripts:ctx,groups,runBatch:async input=>
+    ai.proposal(lib,'pair-review',{summary:'Nothing',suggestions:[]},input)});
+  await runner.confirmAndStart();
+  const job=runner.retryGroup(groups[0].id);runner.stop();await job;
+  const next=batch.createPairBatchRunner({manuscripts:ctx,groups,runBatch:async input=>draftBatch(f,input)});
+  next.restore(runner.serialize());await next.resume();
+  assert.equal(next.reviewed.operations.length,1);
+});
+
 test('C an interrupted snapshot restores paused and a late result after stop cannot publish',async()=>{
   const f=reviewFixture(),{ctx,batch}=f;
   const {groups}=batch.planPairBatches(ctx,plan(group('Book',[],[0])),4096);

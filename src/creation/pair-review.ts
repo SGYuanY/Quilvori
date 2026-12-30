@@ -28,10 +28,11 @@ function createQuilvoriPairReview() {
   type WriteScope = {cardFields:string[]; entryIds:Id[]; allowAddEntries:boolean};
   type Outside = Address & {action:'set'|'delete-entry'|'add-entry'; reason:'pair.outsideWriteScope'; number:number};
   type Report = {summary:string; suggestions:Advice[]; omitted?:Omission[]; omittedDetails?:OmissionDetail[]; lockedSkipped?:Skipped[]; scopeSkipped?:Outside[]};
-  type Manuscripts = Locks & {card: Row|null; book: (Book & {scope: {mode:'full'|'selected_entries'; totalEntries:number}})|null; writeScope?:WriteScope};
+  type Manuscripts = Locks & {card: Row|null; book: (Book & {scope: {mode:'full'|'selected_entries'; totalEntries:number}})|null; writeScope?:WriteScope;
+    selectedAdvice?: Pick<Advice,'title'|'advice'|'sources'>[]};
   type Rewrite = {index:number; title:string; advice:string; sources:Address[]; changes:(ResolvedEdit|Address)[];
     addEntries:(Addition|{slot:number})[]; deleteEntries:Removal[]; retry?:Omission};
-  type Request = Manuscripts & {rewrite?:Rewrite; intent:'clarify'|'advice'|'revise'; clarifications?:Confirmed; previousProposal?:ReturnType<typeof summarize>; followUpInstruction?:string; instruction: string; language: string; selectedAdvice?: Pick<Advice,'title'|'advice'|'sources'>[]};
+  type Request = Manuscripts & {rewrite?:Rewrite; intent:'clarify'|'advice'|'revise'; clarifications?:Confirmed; previousProposal?:ReturnType<typeof summarize>; followUpInstruction?:string; instruction: string; language: string};
   type Check = Address & {before?: unknown};
   type Pair = {cardId: Id; bookId: Id; cardName: string; bookName: string; intent: Request['intent']; entryIds: Id[] | null; writeScope?:WriteScope;
     count:number; total:number; sources:Check[]; checks:number[][]; clarifications?:Confirmed; kept?:OpSummary[]; revision?:string};
@@ -65,6 +66,7 @@ function createQuilvoriPairReview() {
   class ReviewError extends Error {
     readonly code='pair-validation';
     detail?:string;
+    quote?:string;
   }
   function requireValue(condition: unknown, key: string): asserts condition {
     if (!condition) throw new ReviewError(key);
@@ -75,15 +77,23 @@ function createQuilvoriPairReview() {
     const s=value.trim();
     return s.length<=limit?s:s.slice(0,limit-1).replace(/[\uD800-\uDBFF]$/u,'')+'…';
   }
-  // Report the protocol path, never a rejected replacement or entry body.
+  // Diagnostics can reach a log or a later request. Keep free text (including
+  // a failed citation) solely in the local, editable omission report.
+  function protocolPart(value:unknown){
+    const token=validId(value)?String(value):'';
+    return /^[\w.#:-]{1,64}$/.test(token) && !/^(?:sk-|AIza|eyJ|Bearer|api[_-]?key|token|secret)/i.test(token)?token:'';
+  }
+  function requireSelected(ok:boolean){
+    if(!ok)throw Object.assign(new ReviewError('pair.outside'),{detail:'selectedAdvice'});
+  }
   function atItem<T>(path:string,raw:unknown,check:()=>T):T {
     try{return check();}
     catch(error){
       if(error instanceof ReviewError){
         const item=record(raw)?raw:{},id=item.id ?? item.entryId;
-        const address=[item.target,validId(id)?String(id):'',item.field].map(v=>excerpt(v,64)).filter(Boolean);
-        const quote=error.message==='pair.badQuote'?excerpt(item.quote,100):'';
-        error.detail=[path+(error.detail?'.'+error.detail:''),address.join(' / '),quote].filter(Boolean).join(' · ');
+        const address=[item.target,id,item.field].map(protocolPart).filter(Boolean);
+        if(error.message==='pair.badQuote')error.quote=excerpt(item.quote,100);
+        error.detail=[path+(error.detail?'.'+error.detail:''),address.join(' / ')].filter(Boolean).join(' · ');
       }
       throw error;
     }
@@ -301,12 +311,15 @@ function createQuilvoriPairReview() {
       }else if(change?.action==='delete_entry')dels.push(change);
       else {checkPart(!change?.action || change.action==='set','changes['+i+'].action');edits.push({change,i});}
     }
-    const addEntries=adds.map((v,i)=>atItem('addEntries['+i+']',v,()=>addition(v)));
-    requireValue(!selected || !addEntries.length || sources.some(s=>selected.has(fieldKey(s))),'pair.outside');
+    const addEntries=adds.map((v,i)=>atItem('addEntries['+i+']',null,()=>{
+      requireSelected(!selected || sources.some(s=>selected.has(fieldKey(s))));
+      return addition(v);
+    }));
     const deleted=new Set<string>();
-    const deleteEntries=dels.map((v,i)=>atItem('deleteEntries['+i+']',v,()=>{
+    const deleteEntries=dels.map((v,i)=>atItem('deleteEntries['+i+']',{target:'entry',id:v?.id ?? v?.entryId},()=>{
       requireValue(record(v) && validId(v.id ?? v.entryId),'pair.outside');
-      const row=lookup('entry',(v.id ?? v.entryId) as Id);requireValue(row && (!selected || fields.entry.some(field=>selected.has(fieldKey({target:'entry',id:row.id,field})))),'pair.outside');
+      const row=lookup('entry',(v.id ?? v.entryId) as Id);requireValue(row,'pair.outside');
+      requireSelected(!selected || fields.entry.some(field=>selected.has(fieldKey({target:'entry',id:row.id,field}))));
       requireValue(text(v.reason),'pair.invalidValue');
       requireValue(!deleted.has(idKey(row.id)!),'pair.duplicate');deleted.add(idKey(row.id)!);
       return {id:row.id,reason:v.reason};
@@ -320,7 +333,7 @@ function createQuilvoriPairReview() {
         address.target==='entry' && q.slot==='entries['+request.book?.entries.indexOf(row)+'].'+address.field).map(q=>q.text);
       const value=patch ? applyPatches(row[address.field],input.patches,locked) : replacement(address.field,input.value,row);
       requireValue(!locked?.length || locked.every(quote=>value.includes(quote)),'pair.invalidValue');
-      const key=fieldKey(address);requireValue(!selected || selected.has(key),'pair.outside');
+      const key=fieldKey(address);requireSelected(!selected || selected.has(key));
       requireValue(!seen.has(key) && !(address.target==='entry' && deleted.has(idKey(address.id)!)),'pair.duplicate');seen.add(key);
       return {...address,value:value as TextValue};
     }));
@@ -628,7 +641,7 @@ function createQuilvoriPairReview() {
     const lookup=targets(request.card,request.book),lockedSkipped:Skipped[]=[],scopeSkipped:Outside[]=[];
     const selected=request.selectedAdvice && new Set(request.selectedAdvice.flatMap(item=>item.sources.map(fieldKey)));
     const candidates=new Map<number,Advice>(),claimed=new Set<string>(),collisions=new Set<string>();
-    const failures=new Map<number,string>();
+    const failures=new Map<number,string>(),quotes=new Map<number,string>();
     const suggestions:Advice[]=[],omitted:Omission[]=[],kept=keptBy(request),locked=lockedBy(request);
     const deleted=new Set<string>(),edited=new Set<string>(),entryConflicts=new Set<string>();
     for(const [index,item] of raw.suggestions.entries()){
@@ -673,6 +686,7 @@ function createQuilvoriPairReview() {
       } catch(error) {
         if(!(error instanceof ReviewError) || error.message==='pair.adviceOnly')throw error;
         if(error.detail)failures.set(number,error.detail);
+        if(error.quote)quotes.set(number,error.quote);
         omitted.push({number,reason:error.message});
       }
     }
@@ -681,18 +695,22 @@ function createQuilvoriPairReview() {
       const conflict=suggestion.changes.find(c=>collisions.has(fieldKey(c)) || c.target==='entry' && entryConflicts.has(idKey(c.id)!));
       const deletion=suggestion.deleteEntries?.find(e=>entryConflicts.has(idKey(e.id)!));
       if(conflict || deletion){
-        failures.set(number,conflict ? ['changes',conflict.target,excerpt(String(conflict.id),64),conflict.field].join(' / ') :
-          'deleteEntries / '+excerpt(String(deletion!.id),64));
+        failures.set(number,conflict ? ['changes',conflict.target,protocolPart(conflict.id),conflict.field].filter(Boolean).join(' / ') :
+          ['deleteEntries',protocolPart(deletion!.id)].filter(Boolean).join(' / '));
         omitted.push({number,reason:'pair.duplicate'});
       }else suggestions.push(suggestion);
     }
     if(omitted.length){
       omitted.sort((a,b)=>a.number-b.number);
-      requireValue(suggestions.length || lockedSkipped.length || scopeSkipped.length,omitted[0]!.reason);
+      if(!suggestions.length && !lockedSkipped.length && !scopeSkipped.length){
+        const first=omitted[0]!;
+        throw Object.assign(new ReviewError(first.reason),{detail:failures.get(first.number)});
+      }
       const items=raw.suggestions;
       return {summary:raw.summary,suggestions,omitted,...(lockedSkipped.length?{lockedSkipped}:{}),...(scopeSkipped.length?{scopeSkipped}:{}),
         omittedDetails:omitted.map(issue=>{
-          const detail=omissionDetail(issue,items[issue.number-1],lookup,request,selected,failures.get(issue.number));
+          const failure=[failures.get(issue.number),quotes.get(issue.number)].filter(Boolean).join(' · ');
+          const detail=omissionDetail(issue,items[issue.number-1],lookup,request,selected,failure);
           const rejected=issue.reason==='只读锁已开启'?lockedSkipped:issue.reason==='pair.outsideWriteScope'?scopeSkipped:null;
           if(rejected)detail.targetSummary=rejected.filter(hit=>hit.number===issue.number).map(({target,id,field})=>({target,id,field}));
           return detail;
@@ -710,7 +728,10 @@ function createQuilvoriPairReview() {
     const entryIds=request.book?.scope.mode==='selected_entries'?request.book.entries.map(e=>e.id):null;
     if(request.rewrite?.retry)requireValue(entryIds?.every(id=>app.TAStore.byId(book?.entries ?? [],id)) ?? true,'pair.stale');
     const selected=request.writeScope && request.rewrite?.retry?null:entryIds;
-    const live=manuscripts(card,book,selected,!!request.previousProposal || !!request.rewrite,selected?null:request.writeScope);
+    // A prior accepted deletion may have emptied the reading subset. Keep
+    // that empty subset for later card batches rather than opening the book.
+    const allowEmpty=!!request.previousProposal || !!request.rewrite || !!request.writeScope && selected?.length===0;
+    const live=manuscripts(card,book,selected,allowEmpty,selected?null:request.writeScope);
     // A batch may narrow writes within an already projected reading subset.
     // Never broaden that subset to reconstruct the live proposal.
     if(selected && request.writeScope)live.writeScope=normalizeScope(live.card,live.book,request.writeScope);
@@ -941,6 +962,8 @@ function createQuilvoriPairReview() {
     '- 用 language 或作者指定的语言撰写建议，修改后的字段沿用原文语言；book.scope 表示读到的实际范围。',
     '- 每条建议至少引用一处确切原文：quote 请逐字复制同一字段内连续的 15–60 字，保留原有标点，不改写、不删减；原文不足 15 字时引用完整原文，空字段可以用空引文；若判断两处设定有矛盾，分别引用两处原文。没有建议时返回空 suggestions。',
     '- target 用 character 对应 card.id，book 对应 book.id，entry 对应 book.entries 中对应条目的 id；请复制实际 id 和连续原文，不用标题、序号或省略号代替。',
+    '- intent=advice 时，建议拟改的每个角色栏位、书或条目栏位本身都必须列入 sources（空栏用 quote: ""），以便按勾选建议拟稿。不能只引用旁证。',
+    '- 既有条目的 enabled、constant、selective、position、depth、order 仅供只读展示，不得用作 sources 或 changes 的 field。新增条目必须放在 addEntries，禁止在 changes 虚构条目 ID。',
     '- intent=advice 时只给文字建议和引文，严禁输出 changes、addEntries、deleteEntries 或任何修改操作。intent=revise 时每条建议可包含 changes、addEntries、deleteEntries：addEntries 每项含非空 comment、content（可选 keys、secondaryKeys、constant、enabled、selective、position、depth、order）；deleteEntries 每项含审阅范围内的 id 和具体非空 reason。每项都须有建议的原文依据，避免重复删除、改删同一条目，不可改动署名、既有触发配置或清空必填字段。',
     '- 如有 clarifications，严格以核对后的理解、回答和作者纠正为准；如有 previousProposal 和 followUpInstruction，以当前原文为准保留 applied 和 kept 的成果，只针对尚未采用或作者不满意的部分重新拟稿；locked 为 true 的建议已由作者锁定，勿重复或改动 reserved 指定的栏位或条目。',
     '- 有 rewrite 时仅按 followUpInstruction 重拟这一条建议，suggestions 必须恰好一项；只引用 rewrite.sources 中列出的当前原文，只能替换 rewrite.changes 中的目标值、改写给出的新增条目或重拟指定删除理由，禁止扩大修改或增删范围。',
@@ -950,6 +973,6 @@ function createQuilvoriPairReview() {
     '只返回：{"summary":"整体判断","suggestions":[{"title":"要点","advice":"依据与具体改法","sources":[{"target":"character|book|entry","id":"对应对象的原始编号","field":"原字段名","quote":"逐字引文"}],"changes":[{"target":"character|book|entry","id":"对应对象的原始编号","field":"原字段名","value":"修改后的完整值"}]}]}',
   ].join('\n');
   return {manuscripts,validate,proposal,applyPatches,checkSources,confirm,summarize,followup,rewrite,retryLocked,retryOmitted,mergeOmitted,combine,prompt,clarifyPrompt,
-    fields,project,targets,locate,citation,replacement,addition,newEntry,understanding,lockContext,lockedTarget,writable,sameWriteScope};
+    fields,project,targets,locate,citation,replacement,addition,newEntry,understanding,lockContext,lockedTarget,writable,sameWriteScope,protocolPart};
 }
 Object.assign(globalThis,{TAPairReview:createQuilvoriPairReview()});

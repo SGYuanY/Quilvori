@@ -316,6 +316,8 @@
       '按 instruction 把拟修改的角色栏位和世界书条目分成有序小组，供作者勾选。每组简述目的与依据，不输出正文、引文或实际改动。',
       '【写作与边界要求】',
       '- 只引用本次提供的 card 栏位和 book.entries 原始 ID。严格遵守 writeScope，排除 lockedCardFields 和 lockedEntryIds。',
+      '- cardFields 只允许 '+root.TAPairReview.fields.character.join(', ')+'。card 为 null 时 cardFields 必须为 []。书名和书简介不可放入 cardFields。',
+      '- entryIds 必须原样复制 book.entries[*].id，不得使用标题或序号。若有 selectedAdvice，每组只能包含其 sources 涉及的角色栏位或条目。',
       '- 每个栏位或条目只分配一次。仅可在有世界书且获准新增时给一组 allowAddEntries 权限。不要返回空组。总量尽量低于 3000 tokens。',
       '【输出 JSON 契约】',
       '只返回：{"summary":"总体目标","groups":[{"title":"分组","rationale":"一句依据","cardFields":["description"],"entryIds":[],"allowAddEntries":false}]}',
@@ -485,7 +487,12 @@
       const extra = ['若提供 selectedAdvice，本次只拟所选建议，修改目标必须是 selectedAdvice.sources 中列出的栏位。'];
       if(context?.intent==='revise')extra.push('每项 changes 在 value 和 patches 中二选一。短字段、数组及整段重写用完整 value。超过 1200 字的文本优先局部替换，省略 value，改用 "patches":[{"find":"原文连续片段","replace":"替换文本","before":"紧邻上文（可省略）","after":"紧邻下文（可省略）"}]。各片段须能在同一份原文中唯一定位，不重叠，不含锁定原句。');
       if(context?.writeScope)extra.push('先核对每项改动在 writeScope 内，范围外的卡栏位和世界书条目只用于引用。');
-      if(context?.batch)extra.push('本批仅按 batch.title 和 batch.rationale 拟稿，正文控制在 batch.safeOutputTokens 以内。previousBatches 是已完成批次的摘要，只供对照。');
+      if(context?.writeScope && context.selectedAdvice)extra.push('只修改 writeScope 与 selectedAdvice.sources 交集中的具体目标和具体 field（包括条目字段）。只在一方出现的字段均为只读。新增还须 allowAddEntries 为 true 且引用所选来源。');
+      if(context?.batch)extra.push(
+        '本批仅按 batch.title 和 batch.rationale 拟稿，正文控制在 batch.safeOutputTokens 以内。previousBatches 是已完成批次的摘要，只供对照。',
+        'batch.note 是作者仅对本批的补充说明，不扩大可写范围。若 batch.retryReason 为 safety-blocked，请以虚构文学局部校订为限，只处理本批手稿。',
+        '若 batch.retryReason 为 pair-validation 或以 pair. 开头，请按 batch.retryDetail 的上次出错位置逐项复核。本批可写目标清单见 writeScope.cardFields、writeScope.entryIds 和 writeScope.allowAddEntries。'
+      );
       if(context?.intent!=='clarify')extra.push('instruction 可以留空，此时依据现有作品检查人物塑造、世界设定和前后一致性。');
       body.push(base, extra.join('\n'));
     } else if (task === "edit") {

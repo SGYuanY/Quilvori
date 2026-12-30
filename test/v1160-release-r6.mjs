@@ -483,10 +483,12 @@ test('R6 Fix 4: replacement allows empty arrays for optional array fields and re
     }],
   }));
   await assert.rejects(model.runTask('pair-review', ctx), /pair\.invalidValue/);
-  assert.equal(last().error, '模型建议清空栏位或写入了错误的格式，请重新拟稿。');
+  assert.equal(last().error, '模型建议清空栏位或写入了错误的格式，请重新拟稿。 · changes[0] · character / 0 / description');
+  assert.doesNotMatch(last().error, /Harbor pilot|Oops|Clear description/);
   assert.doesNotMatch(last().error, /pair\.invalidValue/);
   const msg = history.list('ai').find(row => row.taskId === last().id);
   assert.ok(msg && !msg.error.includes('pair.invalidValue') && msg.error.includes('模型建议清空栏位'));
+  assert.equal(msg.error,last().error);
 });
 
 test('R6 Fix 5: all new user-facing phrases have six matching translations with consistent placeholders', () => {

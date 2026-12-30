@@ -1796,7 +1796,9 @@
       if(error.code==='header-echo')response.record.output='';
       response.record.status =
         error.code === "needs-input" ? "needs_input" : "error";
-      response.record.error = filter.strict(tr(error.message));
+      const detail=typeof error.detail==='string' && error.detail.trim() ? filter.strict(error.detail.trim()) : '';
+      if(detail)error.detail=detail;
+      response.record.error = filter.strict([tr(error.message),detail].filter(Boolean).join(' · '));
       error.message = filter.strict(error.message);
       response.record.errorCode = error.code || 'invalid-output';
       retainRequest(response.record,messages,options || {},filter);

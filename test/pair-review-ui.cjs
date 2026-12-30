@@ -149,5 +149,102 @@ suite('pair-review',async({open,run,wait,click,input,download,win})=>{
         widths:[panel,document.querySelector('[data-pair-report]'),document.querySelector('[data-plan]')].map(el=>[el.clientWidth,el.scrollWidth])};},lang);
     assert.ok(info.translated && info.widths.every(([width,scroll])=>width>0 && scroll<=width+2),lang+' '+JSON.stringify(info));
   }
+  const {base,alternate}=await run(async()=>{
+    const config=NIJANModel.load(),base=NIJANModel.profiles().find(p=>p.active).id;
+    NIJANModel.newProfile('Backup writer');NIJANModel.save({...config,model:'alternate-writer'});
+    const alternate=NIJANModel.profiles().find(p=>p.active).id;
+    NIJANModel.selectProfile(base);await NIJANModel.flushCredentials();
+    NIJANStudio.openPair('character',0);
+    return {base,alternate};
+  });
+  const install=()=>run(()=>{
+    window.repairs=[];
+    window.fetch=async(url,options)=>{
+      if(url!=='https://pair.example.invalid/v1/chat/completions')throw Error('Wrong endpoint');
+      const wire=JSON.parse(options.body),ctx=JSON.parse(wire.messages.at(-1).content);
+      repairs.push({model:wire.model,ctx});
+      const group=field=>({title:field,rationale:'Harbor',cardFields:[field],entryIds:[],allowAddEntries:false});
+      const field=ctx.writeScope?.cardFields[0],isRetry=!!ctx.batch?.retryReason;
+      const result=!ctx.batch?{summary:'Plan',groups:['description','scenario','first_mes','post_history_instructions'].map(group)}:
+        {summary:'Review',suggestions:field==='post_history_instructions'?[]:[{
+          title:'Alignment',advice:'Clarify',sources:[{target:'character',id:0,field:'description',quote:ctx.card.description}],
+          changes:[{target:'character',id:0,field:field==='scenario' && !isRetry?'invalid_field':field,value:'Revised '+field}]}]};
+      return Response.json({choices:[{message:{content:JSON.stringify(result)},finish_reason:field==='first_mes' && !isRetry?'length':'stop'}]});
+    };
+  });
+  await install();
+  const batch=key=>'[data-pair-batch="'+key+'"]';
+  const group=n=>'[data-pair-group="g'+n+'.1"] ';
+  const primary='[data-pair-panel] [data-studio-request] [data-profile-id]';
+  await select(primary,base);
+  await input('[data-pair-note]','Repair batches');
+  if(!await run(()=>document.querySelector('[data-pair-batch-mode]').checked))await click('[data-pair-batch-mode]');
+  await click('[data-pair-action=revise]');
+  await wait(()=>!!document.querySelector('[data-pair-batch=confirm]') && !NIJANStudio.running(),'plan for four destinations');
+  await click(batch('confirm'));
+  await wait(()=>!NIJANStudio.running() && document.querySelectorAll('[data-pair-group][data-status=failed]').length===2,'local failures continue');
+  assert.deepEqual(await run(()=>repairs.slice(1).map(r=>r.ctx.writeScope.cardFields[0])),['description','scenario','first_mes','post_history_instructions']);
+  const debug=win.webContents.debugger;
+  debug.attach('1.3');
+  try{
+    for(const lang of ['zh','en','ja','ru','ko','th']){
+      await run(lang=>{TAI18n.save({lang});TAI18n.apply();TAUI.renderStage();},lang);
+      await run(()=>{document.querySelector('[data-pair-batch-settings]').open=true;});
+      await wait(()=>!!document.querySelector('[data-pair-batch-model]'),'single-group model picker');
+      assert.deepEqual(await run(()=>{
+        const box=document.querySelector('[data-pair-batch-card]');
+        const labels={retry:'重试本批',skip:'跳过本批',retryCustom:'按以上设置重试',retryFailed:'重试全部失败批'};
+        const missing=Object.entries(labels).filter(([k,key])=>box.querySelector('[data-pair-batch="'+k+'"]').textContent!==TAUI.t(key));
+        return [missing,box.textContent.includes(TAUI.t('pair.batchCounts',{done:2,failed:2,skipped:0})),
+          box.textContent.includes(TAUI.t('重新执行本批')),box.textContent.includes('changes[0] · character / 0 / invalid_field')];
+      }),[[],true,true,true],lang);
+      for(const width of [390,1440]){
+        await debug.sendCommand('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});
+        await wait(w=>innerWidth===w,'batch viewport',width);
+        const overflow=await run(async()=>{
+          await document.fonts.ready;
+          await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+          return [...document.querySelectorAll('html,#stage,[data-pair-batch-card],[data-pair-group],[data-pair-batch-settings],[data-pair-batch-model]')]
+            .filter(el=>el.clientWidth && el.scrollWidth>el.clientWidth+2)
+            .map(el=>[el.className || el.tagName,el.clientWidth,el.scrollWidth]);
+        });
+        assert.deepEqual(overflow,[],lang+' '+width);
+      }
+    }
+  }finally{
+    await debug.sendCommand('Emulation.clearDeviceMetricsOverride');debug.detach();
+  }
+  await click(group(3)+batch('skip'));
+  await wait(()=>!!document.querySelector('[data-pair-group][data-status=skipped]'),'skipped group');
+  await click('[data-plan] [data-apply]:not([hidden])');
+  await wait(()=>TAUI.state.lib.characters[0].description==='Revised description','accept good group first');
+  const sessionId=await run(async()=>{
+    await NIJANStudio.flushPersist();return document.querySelector('.creation-sessions').dataset.sessionId;
+  });
+  await win.webContents.reload();
+  await wait(()=>!!document.querySelector('.creation-sessions'),'refinement history after reload');
+  await run(id=>TACreationSessionsPanel.open(id),sessionId);
+  await wait(()=>!!document.querySelector('[data-pair-group][data-status=skipped]') && !NIJANStudio.running(),'adopted batch survives reopening');
+  await install();
+  await run(()=>{document.querySelector('[data-pair-batch-settings]').open=true;});
+  const picker=group(2)+'[data-pair-batch-model] [data-profile-id]';
+  await wait(q=>!!document.querySelector(q), 'restored group picker',picker);
+  await select(picker,alternate);await input(group(2)+'[data-pair-batch-note]','One group only');
+  await run(()=>NIJANStudio.paintConnection());
+  assert.deepEqual(await run((q,p)=>[document.querySelector(q).value,document.querySelector(p).value],picker,primary),[alternate,base]);
+  await click(group(2)+batch('retryCustom'));
+  await wait(()=>!NIJANStudio.running() && !!document.querySelector('[data-pair-batch-card][data-status=completed]'),'selected writer repairs only one batch');
+  assert.deepEqual(await run(q=>[repairs.length,repairs[0].model,repairs[0].ctx.batch.note,repairs[0].ctx.batch.retryDetail,
+    repairs[0].ctx.instruction,repairs[0].ctx.card.description,document.querySelector(q).value,NIJANModel.load().model],primary),
+    [1,'alternate-writer','One group only','changes[0] · character / 0 / invalid_field','Repair batches','Revised description',base,'pair-test']);
+  await click(group(3)+batch('retry'));
+  await wait(()=>!NIJANStudio.running() && repairs.length===2,'retry skipped group');
+  assert.deepEqual(await run(()=>[repairs[1].model,repairs[1].ctx.writeScope.cardFields,'note' in repairs[1].ctx.batch]),['pair-test',['first_mes'],false]);
+  await click(group(4)+batch('retry'));
+  await wait(()=>!NIJANStudio.running() && repairs.length===3,'retry empty group');
+  await click(batch('discard'));
+  assert.ok(await run(()=>!document.querySelector('[data-pair-batch-card]') && document.querySelectorAll('[data-operation]').length>=2));
+  console.log('16.5B · independent batch repair, notes, writer isolation, adoption, restart and six languages at 390/1440 passed.');
+
   console.log('Paired advice and revision use both chosen manuscripts through the model transport. Partial scope, selected advice, navigation, snapshots, ST export and undo verified.');
 });
