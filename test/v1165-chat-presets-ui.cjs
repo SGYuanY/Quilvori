@@ -66,6 +66,7 @@ app.whenReady().then(async()=>{
     lib.promptPresets=[{id:0,name:'Legacy',blocks:[
       {id:0,name:'Legacy zero',role:'system',kind:'system',enabled:true,content:'Legacy body'}]}];
     lib.characters=[{...TACharacterEditor.create(),id:0,name:'Mara',description:'A guide.'}];
+    lib.worldBooks=[{id:'0',name:'Harbor',entries:[]}];
     await TAUI.commitLibrary(TAStore.verify(lib),[],true);
   });
   await open('legacy');await present('#blocks');
@@ -196,6 +197,10 @@ app.whenReady().then(async()=>{
     await wait(w=>innerWidth===w,'viewport '+width,width);
     for(const lang of ['en','ja','ru','ko','th','zh']){
       await run(lang=>{TAI18n.save({lang});TAI18n.apply();TAUI.renderStage();},lang);
+      const position=await run(()=>document.querySelector('[data-cp-field=position]').closest('label')
+        .querySelector('.field-label').textContent);
+      assert.equal(position,{zh:'注入位置',en:'Insertion position',ja:'挿入位置',ru:'Позиция вставки',
+        ko:'삽입 위치',th:'ตำแหน่งแทรก'}[lang]);
       await act('structure');await present('.cp-channels');
       const view=await run(async()=>{
         await document.fonts.ready;
@@ -244,6 +249,45 @@ app.whenReady().then(async()=>{
   assert.equal(await run(()=>document.querySelector('[data-preset-adapted]').value),'Mara looks at the rain.');
   assert.equal(await run(()=>requestBodies.length),3);
   await click('[data-preset-back]');
+  // Wait through commitLibrary's deferred stage refresh, then check the
+  // mounted status and the actual work, not just the successful transaction.
+  async function inlineAction(action,message){
+    await run(()=>{window.snippetPane=document.querySelector('section.authoring-presets');});
+    await click('[data-preset-'+action+']');
+    await wait(()=>TAUI.state.save==='saved' && !!document.querySelector('[data-preset-new]:enabled') &&
+      !document.querySelector('[data-preset-commit]'),'snippet '+action);
+    const result=await run(async message=>{
+      await new Promise(resolve=>setTimeout(resolve,0));
+      const status=document.querySelector('section.authoring-presets [data-preset-status]');
+      const same=window.snippetPane===status?.closest('section.authoring-presets');
+      delete window.snippetPane;
+      return {same,visible:!!status?.getClientRects().length,text:status?.textContent,expected:TAUI.t(message)};
+    },message);
+    assert.equal(result.text,result.expected,action+' status');
+    assert.ok(result.same && result.visible,action+' on original inline panel');
+  }
+  for(const kind of ['character_field','world_entry']){
+    const works=()=>run(()=>({card:TAUI.state.lib.characters[0],book:TAUI.state.lib.worldBooks[0]}));
+    const before=await works();
+    await click('[data-preset-apply="'+sourceId+'"]');
+    await edit('[data-preset-card]','0');
+    await edit('[data-preset-kind]',kind);
+    if(kind==='world_entry')await edit('[data-preset-book]','0');
+    else await edit('[data-preset-field]','description');
+    await click('[data-preset-preview]');await present('[data-preset-adapted]');
+    await inlineAction('commit','预设已写入。');
+    const after=await works();
+    if(kind==='world_entry'){
+      assert.deepEqual(after.card,before.card);
+      assert.equal(after.book.entries.length,1);
+      assert.equal(after.book.entries[0].content,'Mara at noon.');
+    }else{
+      assert.deepEqual(after.book,before.book);
+      assert.equal(after.card.description,'A guide.\n\nMara at noon.');
+    }
+    await inlineAction('undo','已撤销上次操作。');
+    assert.deepEqual(await works(),before);
+  }
   await click('[data-preset-stitch="'+sourceId+'"]');
   await present('[data-cp-dialog=stitch]');
   assert.equal(await run(()=>document.querySelector('[data-cp-source]:checked')?.dataset.cpSource),String(sourceId));

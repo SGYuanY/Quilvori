@@ -42,7 +42,9 @@ namespace TAChatPresetStitch {
       check(isId(raw.id) && typeof raw.content==='string');
       const meta=raw.targetKind==='world_entry'?raw.entryMeta:null;
       check(meta==null || object(meta));
-      const prompt={identifier:raw.id,name:sourceName,role:'system',content:raw.content,marker:false,
+      // Fragment IDs belong to the author's library, not to ST's marker namespace.
+      const identifier=isMarker({identifier:raw.id})?'fragment_'+raw.id:raw.id;
+      const prompt={identifier,name:sourceName,role:'system',content:raw.content,marker:false,
         ...(meta?{injection_position:meta.position==='at_depth'?1:0,injection_depth:meta.depth ?? 4,
           injection_order:meta.order ?? 100,enabled:meta.enabled!==false,quilvori_world_entry:meta}:{})};
       doc=TAChatPresets.importNativePreset({prompts:[prompt]}).preset;
@@ -185,12 +187,13 @@ namespace TAChatPresetStitch {
     });
     const input={prompts,order,selectedIdentifiers,instruction:options.instruction ?? ''};
     check(typeof input.instruction==='string' && !hasSensitiveData(input),'chatPreset.private');
-    // Reject a copy pasted into an instruction or a visible block. Compare
-    // authored values only, never JSON syntax or structural field names.
-    const text=[input.instruction,...prompts.flatMap(p=>[p.name,p.content,...p.injection_trigger])];
-    for(const {content} of hidden)if(content?.trim())
-      check(!text.some(value=>value.includes(content)) &&
-        !prompts.some(p=>String(p.identifier)===content || p.role===content),'chatPreset.private');
+    // Privacy is per block. Only guard an accidental paste into the instruction
+    // when the text is distinctive and not already shared by a visible body.
+    for(const {content} of hidden){
+      const text=content?.trim();
+      if(!text || text.length<8 || /^\{\{[^{}]+\}\}$/.test(text) || !input.instruction.includes(text))continue;
+      check(prompts.some(p=>p.content.includes(text)),'chatPreset.private');
+    }
     projections.set(input,JSON.stringify(input));
     return input;
   }

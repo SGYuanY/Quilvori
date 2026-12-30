@@ -3,6 +3,7 @@ import {webcrypto} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
+import ts from 'typescript';
 import native from '../js/chat-presets.js';
 
 const {TAChatPresets:core,TAChatPresetStitch:ops}=native;
@@ -45,6 +46,33 @@ test('all four stitch sources preserve author text and world triggers, never imp
   assert.doesNotMatch(JSON.stringify(temp),/NO_/);
   for(const prompt of temp.markers)assert.throws(()=>ops.planStitch(original,[{...temp.blocks[0],prompt}],
     {scopeId:0,anchor:'at_depth'}),{code:'chatPreset.marker'});
+});
+
+test('authoring fragment IDs never turn a character field or world entry into a system marker',()=>{
+  const doc=core.createDefaultChatPreset('Target');
+  const meta={constant:false,keys:['fog'],secondaryKeys:['rain'],position:'at_depth',depth:2,order:17};
+  for(const [id,targetKind] of [['scenario','character_field'],['chatHistory','world_entry']]){
+    const source={id,targetKind,name:'Snippet',content:'Author text',
+      ...(targetKind==='world_entry'?{entryMeta:meta}:{targetField:'scenario'})};
+    const {blocks,markers}=ops.extractSourceBlocks(source);
+    assert.deepEqual(markers,[]);assert.equal(blocks.length,1);
+    const {prompt}=blocks[0];
+    assert.equal(prompt.identifier,'fragment_'+id);
+    assert.equal(prompt.marker,false);assert.equal(prompt.content,source.content);
+    if(targetKind==='world_entry'){
+      assert.deepEqual(prompt.quilvori_world_entry,meta);
+      assert.deepEqual([prompt.injection_position,prompt.injection_depth,prompt.injection_order],[1,2,17]);
+    }
+    const options={scopeId:doc.meta.activeScopeId,anchor:'before',anchorId:id};
+    const next=ops.applyStitch(doc,ops.planStitch(doc,blocks,options));
+    assert.ok(core.valid(next));
+    const order=ops.scopeOf(next).order.map(idOf);
+    assert.equal(order[order.indexOf(id)-1],prompt.identifier);
+    assert.equal(next.prompts.find(p=>p.identifier===id).marker,true);
+    assert.equal(next.prompts.at(-1).content,source.content);
+    const twice=ops.applyStitch(next,ops.planStitch(next,blocks,options));
+    assert.equal(twice.prompts.at(-1).identifier,prompt.identifier+'_2');
+  }
 });
 
 test('before, after and depth select exactly one scope. Collisions, lock guards and stale previews include numeric zero',()=>{
@@ -171,6 +199,35 @@ test('two controlled tasks admit only intact projections and only selected, unlo
   }
   assert.equal(requests.length,0);assert.equal(model.history().length,0);
 });
+test('privacy follows block IDs even when public text, instructions and system fields share words or macros',async()=>{
+  const {app,requests,answers}=fixture(),ops=app.TAChatPresetStitch;
+  const doc=core.createDefaultChatPreset('Overlap'),shared='Keep the narrative in the present tense.';
+  doc.prompts.push(block('public',shared,{name:'Shared heading',injection_trigger:['continue']}));
+  const hidden=['{{char}}','{{character_name}}','system','main','.','a','的','Write {{char}}',shared,
+    'Shared heading','continue','  '+secret+'  '];
+  for(const [i,content] of hidden.entries()){
+    const id='private_'+i;
+    doc.prompts.push(block(id,content,{name:'not for transmission'}));
+    ops.scopeOf(doc).order.push({identifier:id,enabled:true});
+    doc.meta.noSendIdentifiers.push(id);
+  }
+  for(const task of [explain,revise]){
+    const options=task===revise?{selectedIdentifiers:['main'],
+      instruction:'Write {{char}} 的 {{character_name}}. '+shared}:{};
+    const input=ops.sanitizeForModel(doc,options);
+    assert.deepEqual(plain(input.selectedIdentifiers),options.selectedIdentifiers ?? []);
+    assert.ok(input.prompts.some(p=>p.identifier==='public' && p.content===shared));
+    assert.doesNotMatch(JSON.stringify(input),/private_|not for transmission|HIDDEN_9457/);
+    const result=task===revise?{changes:[block('main','New opening')]}:{explanation:'Main order'};
+    answers.push(result);
+    assert.deepEqual(plain(await app.NIJANModel.runTask(task,input)),result);
+    assert.doesNotMatch(JSON.stringify(requests.at(-1)),/private_|not for transmission|HIDDEN_9457/);
+  }
+  assert.equal(requests.length,2);
+  assert.throws(()=>ops.sanitizeForModel(doc,{instruction:'copy '+secret}),{code:'chatPreset.private'});
+  assert.throws(()=>ops.sanitizeForModel(doc,{selectedIdentifiers:['private_0']}),{code:'chatPreset.private'});
+});
+
 for(const protocol of ['chat','anthropic'])test(protocol+' requests, cached prefix, scope and failed retry keep no private text',async()=>{
   const {app,requests,answers,storage}=fixture(protocol),model=app.NIJANModel;
   const doc=privateDoc();
@@ -236,11 +293,43 @@ test('new UI phrases and templates have six nonempty versions and identical plac
     TAI18n:{add:(labels,templates)=>Object.assign(languages,labels,templates)},
   });
   assert.ok(languages['chatPreset.converted'] && languages['积木缝合器']);
+  assert.deepEqual(plain(languages['注入位置'] ?? {}),{zh:'注入位置',en:'Insertion position',ja:'挿入位置',
+    ru:'Позиция вставки',ko:'삽입 위치',th:'ตำแหน่งแทรก'});
   for(const [key,values] of Object.entries(languages)){
     const params=text=>text.match(/\{\w+\}/g)?.sort() ?? [];
     for(const lang of ['zh','en','ja','ru','ko','th']){
       assert.ok(values[lang]?.trim(),key+' '+lang);
       assert.deepEqual(params(values[lang]),params(values.zh),key);
+    }
+  }
+});
+
+test('every native panel phrase and chatPreset template resolves in the shared six-language catalog',()=>{
+  const app=vm.createContext({document:{documentElement:{style:{setProperty(){}},dataset:{}},querySelectorAll:()=>[]},
+    localStorage:{getItem(){}},TACollectionControls:{},TACharacterEditor:{},TAConsistencyPanel:{},
+    TALibraryDB:{start(){}},addEventListener(){}});
+  for(const [,file] of read('index.html').matchAll(/<script src="(js\/[^"]+)"/g)){
+    const source=read(file);
+    if(['js/i18n.js','js/chat-presets.js','js/store.js'].includes(file) || /TAI18n\??\.add\b/.test(source))
+      vm.runInContext(source,app,{filename:file});
+  }
+  const {phrases,templates}=app.TAI18n.catalog(),keys=new Set();
+  function visit(node){
+    if(ts.isStringLiteralLike(node) && /[\p{Script=Han}]|^chatPreset\./u.test(node.text))keys.add(node.text);
+    ts.forEachChild(node,visit);
+  }
+  for(const file of ['src/authoring/chat-preset-panel.js','src/authoring/chat-preset-tools-panel.js'])
+    visit(ts.createSourceFile(file,read(file),ts.ScriptTarget.Latest));
+  assert.ok(keys.has('注入位置') && keys.has('chatPreset.chosen'));
+  for(const key of keys){
+    const template=key.startsWith('chatPreset.'),row=template?templates[key]:phrases[key];
+    const zh=template?row?.zh:key;
+    assert.ok(zh && row,key);
+    for(const lang of ['en','ja','ru','ko','th']){
+      const text=row[lang];
+      assert.ok(text?.trim(),key+' '+lang);
+      if(!(key==='温度' && lang==='ja'))assert.notEqual(text,zh,key+' '+lang);
+      assert.deepEqual(text.match(/\{\w+\}/g)?.sort() ?? [],zh.match(/\{\w+\}/g)?.sort() ?? [],key+' '+lang);
     }
   }
 });

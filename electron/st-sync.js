@@ -434,10 +434,10 @@ function restoreDeviceFields(original,clean,next,location='root'){
   }
   return next;
 }
-async function nativeFile(ctx,profile,previous,name){
+async function nativeFile(ctx,profile,previous,name,discover=false){
   const file=nativePath(name),config=await readSettings(ctx,profile);
   documentOf(config,'invalid-settings');
-  const before=await ctx.read(file,presetLimit);
+  const before=await ctx.read(file,presetLimit,discover);
   const revision=digest(JSON.stringify([ctx.identity,ctx.identities(),previous?.info.hash,
     fingerprint(config),fingerprint(before)]));
   return {before,revision,watched:[config,before]};
@@ -453,7 +453,9 @@ function readPreset(input,presetFile,io=fs,store){
 async function nativeWrite(ctx,profile,previous,payload,options){
   const {mode,presetFile,preset,expectedHash,readRevision}=payload ?? {};
   if(!['create','overwrite'].includes(mode))fail('invalid-layout');
-  const {before,revision:source,watched}=await nativeFile(ctx,profile,previous,presetFile);
+  // Resolve case aliases only for a new-file preview. Applying the plan
+  // and reading or overwriting an existing file still require the exact path.
+  const {before,revision:source,watched}=await nativeFile(ctx,profile,previous,presetFile,mode==='create' && !options);
   if(mode==='create' && before.stat)fail(options?'profile-changed':'duplicate');
   if(mode==='overwrite' && (!before.stat || expectedHash!==undefined && before.hash!==expectedHash ||
       readRevision!==undefined && source!==readRevision))fail('profile-changed');

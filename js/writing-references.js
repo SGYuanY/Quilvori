@@ -2984,10 +2984,16 @@
         const change=receipt ?? prior;
         lastReceipt=receipt;
         if(change?.kind!=='authoringPresets'){
-          ui().renderStage();
+          if(!pane)ui().renderStage();
           options.onApplied?.(change);
         }
+        if(pane){
+          // This list reads the newly committed library. Rebind the live stage
+          // so commitLibrary's deferred refresh won't discard its status.
+          live();ui().bindWork();
+        }
         category='';query='';browse();notice(t(message));
+        if(pane)status.scrollIntoView({block:'nearest'});
       }catch(error){failure(error);}
       finally{busy=false;close.disabled=body.disabled=false;}
     }
@@ -3148,7 +3154,8 @@
       const tools=actions(button('新建预设',()=>saveForm({...core().fresh(),name:'',category:category || 'other',
         targetKind:options.targetKind ?? 'character_field',sourceNames:[],content:''}),'new','',true),
         button('导入文件',upload,'import'),all);
-      if(lastReceipt)tools.append(button('撤销上次预设操作',()=>transaction(()=>core().undo(lastReceipt),'预设操作已撤销。'),'undo'));
+      if(lastReceipt)tools.append(button('撤销上次预设操作',()=>transaction(()=>core().undo(lastReceipt),
+        pane && lastReceipt.kind!=='authoringPresets'?'已撤销上次操作。':'预设操作已撤销。'),'undo'));
       body.append(tools,grid(field('搜索预设名称、正文或备注',search),field('预设分类',filter)),list);
       function render(){
         category=filter.value;query=search.value;list.replaceChildren();

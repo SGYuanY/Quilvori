@@ -93,6 +93,28 @@ test('a confirmed create is exclusive and rollback removes only its own new file
   await assert.rejects(fs.access(name),{code:'ENOENT'});
 });
 
+test('create distinguishes a case-only duplicate from a file that appeared after planning',async t=>{
+  const {sync,target,dir,name}=await profile(t);
+  const payload={mode:'create',presetFile:'rain.json',preset:original()};
+  const plan=clean(await sync.planNativePreset(target,payload));
+  const bytes=Buffer.from(JSON.stringify({...raw(),api_key:'DEVICE_ORIGINAL'}));
+  await fs.writeFile(name,bytes);
+  const alias=path.join(dir,payload.presetFile);
+  const sameFile=await fs.stat(alias).then(()=>true,error=>{
+    if(error.code!=='ENOENT')throw error;
+    return false;
+  });
+  const preview=await sync.planNativePreset(target,payload);
+  if(sameFile){
+    assert.equal(preview.code,'duplicate');
+    assert.equal((await sync.applyNativePreset(target,payload,plan)).code,'profile-changed');
+  }else{
+    clean(preview); // Case-sensitive volumes allow the two distinct names.
+  }
+  assert.deepEqual(await fs.readFile(name),bytes);
+  assert.deepEqual(await fs.readdir(dir),[file]);
+});
+
 const device={reverse_proxy:'DEVICE_PROXY',proxy_password:'DEVICE_PASSWORD',api_key:'DEVICE_KEY',
   custom_include_headers:'DEVICE_HEADERS',custom_include_body:'DEVICE_BODY',chat_completion_source:'DEVICE_SOURCE',
   openai_model:'DEVICE_MODEL',vendor:{url_hint:'visible',custom_url:'DEVICE_URL',headers:{Authorization:'DEVICE_AUTH'}}};
