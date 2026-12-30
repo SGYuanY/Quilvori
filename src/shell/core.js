@@ -460,10 +460,14 @@
           throw Object.assign(Error('新增内容已有后续引用，请先解除关联再撤销。'),{code:'work-in-use'});
       }
       const imports=options.importSnapshots?.length ? root.TAHistory.importedRows(candidate,options.importSnapshots) : undefined;
-      const warning = clearVersions ? await TAStore.erase(candidate,guard) : root.TALibraryDB?.database() ?
+      const presetSnapshots=options.chatPresetSnapshots,db=root.TALibraryDB?.database();
+      if(presetSnapshots?.length && !db)
+        root.TAChatPresetHistory.apply(await root.TAChatPresetHistory.read(),{snapshots:presetSnapshots});
+      const warning = clearVersions ? await TAStore.erase(candidate,guard) : db ?
         await TAStore.save(candidate,guard,snapshots,draft,scopes,options.restore,transfer,imports,fileBinding,options.syncHints,
-          replacement,options.trash,options.session,...(unbound.length?[unbound]:[])) :
+          replacement,options.trash,options.session,...(presetSnapshots?.length?[unbound,presetSnapshots]:unbound.length?[unbound]:[])) :
         await TAStore.save(candidate,{replacement,trash:options.trash,guard});
+      if(!db)for(const snapshot of presetSnapshots ?? [])await root.TAChatPresetHistory.append(snapshot);
       if (version !== editVersion) throw new Error('资料库已变化，请重新打开。');
       const beforeBooks=state.lib?.worldBooks;
       root.TAContextPanel?.reconcileBooks(beforeBooks,candidate.worldBooks,replacement);

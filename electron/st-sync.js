@@ -1,4 +1,4 @@
-/* Native SillyTavern sync. Only summaries and revision tokens cross IPC. */
+/* Native SillyTavern sync. Only summaries, revision tokens and scrubbed presets cross IPC. */
 'use strict';
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -376,13 +376,121 @@ function rollback(input,options,io=fs,store) {
     return transact(ctx,previous,changes,changes.map(row=>row.before),true);
   },store,options?.recover);
 }
+// OpenAI Settings files can carry local authentication and proxy settings.
+// Pair the original with the decoder's projection only inside the main process.
+const {TAChatPresets:native}=require('../js/chat-presets');
+const presetLimit=16*1024*1024;
+function nativePath(name){
+  if(typeof name!=='string' || !/^.+\.json$/i.test(name))fail('invalid-preset');
+  return folder+'/'+validSegment(name);
+}
+function nativeData(item){
+  const original=documentOf(item,'invalid-preset');
+  try{
+    // st-profile preserves exact numeric literals on disk. Never pass raw
+    // JSON wrappers over the bridge or round an unchanged vendor parameter.
+    const source=JSON.parse(JSON.stringify(original));
+    const {sanitized,stripped}=native.stripSensitiveFields(source);
+    native.importNativePreset(sanitized);
+    return {original,sanitized,stripped};
+  }catch{fail('invalid-preset',item.file);}
+}
+function restoreDeviceFields(original,clean,next,location='root'){
+  if(JSON.isRawJSON(original))return Object.is(clean,next)?original:next;
+  // A private key embedded in a string (including an array element) is
+  // replaced by an empty string in the renderer projection.
+  if(typeof original==='string' && original!==clean)return original;
+  if(!original || typeof original!=='object')return next;
+  if(Array.isArray(original)){
+    const id=location==='prompts' || location==='order'?'identifier':location==='prompt_order'?'character_id':null;
+    const byId=id && Array.isArray(next)?new Map(next.map((row,i)=>[String(row?.[id]),i])):null;
+    const repeated=byId && (byId.size!==next.length ||
+      new Set(original.map(row=>String(row[id]))).size!==original.length);
+    for(const [i,row] of original.entries()){
+      // Repeated references have no unique identity beyond their position.
+      // Refuse ambiguous reorders when local settings are attached.
+      const j=byId && !repeated?byId.get(String(row[id])):i;
+      const present=Array.isArray(next) && j!==undefined && j<next.length;
+      const matched=present && (!repeated || native.sameId(row[id],next[j][id]));
+      const restored=restoreDeviceFields(row,clean[i],matched?next[j]:undefined,location==='prompt_order'?'scope':'');
+      // Never silently drop secrets attached to a deleted nested row, or
+      // transplant them to a different prompt after a reorder.
+      if(!matched && restored!==undefined)fail('invalid-preset');
+      if(matched)next[j]=restored;
+    }
+    return next;
+  }
+  for(const [name,prior] of Object.entries(original)){
+    if(['__proto__','constructor','prototype'].includes(name))continue;
+    const hidden=!Object.hasOwn(clean,name);
+    const present=next && typeof next==='object' && !Array.isArray(next) && Object.hasOwn(next,name);
+    const child=location==='root' && ['prompts','prompt_order'].includes(name) ||
+      location==='scope' && name==='order'?name:'';
+    const value=hidden?prior:restoreDeviceFields(prior,clean[name],present?next[name]:undefined,child);
+    if(value===undefined)continue;
+    if(next===undefined)next={};
+    if(!next || typeof next!=='object' || Array.isArray(next))fail('invalid-preset');
+    next[name]=value;
+  }
+  return next;
+}
+async function nativeFile(ctx,profile,previous,name){
+  const file=nativePath(name),config=await readSettings(ctx,profile);
+  documentOf(config,'invalid-settings');
+  const before=await ctx.read(file,presetLimit);
+  const revision=digest(JSON.stringify([ctx.identity,ctx.identities(),previous?.info.hash,
+    fingerprint(config),fingerprint(before)]));
+  return {before,revision,watched:[config,before]};
+}
+function readPreset(input,presetFile,io=fs,store){
+  return access(input,io,'read',async(ctx,profile,users,previous)=>{
+    const {before,revision}=await nativeFile(ctx,profile,previous,presetFile);
+    if(!before.stat)fail('invalid-preset');
+    const {sanitized,stripped}=nativeData(before);
+    return {ok:true,preset:sanitized,stripped,hash:before.hash,revision};
+  },store);
+}
+async function nativeWrite(ctx,profile,previous,payload,options){
+  const {mode,presetFile,preset,expectedHash,readRevision}=payload ?? {};
+  if(!['create','overwrite'].includes(mode))fail('invalid-layout');
+  const {before,revision:source,watched}=await nativeFile(ctx,profile,previous,presetFile);
+  if(mode==='create' && before.stat)fail(options?'profile-changed':'duplicate');
+  if(mode==='overwrite' && (!before.stat || expectedHash!==undefined && before.hash!==expectedHash ||
+      readRevision!==undefined && source!==readRevision))fail('profile-changed');
+  let output;
+  try{
+    const doc=native.valid(preset)?preset:native.importNativePreset(preset).preset;
+    if(native.hasSensitiveData(preset))fail('invalid-preset');
+    output=native.exportNativePreset(doc);
+  }catch{fail('invalid-preset');}
+  if(before.stat){
+    const {original,sanitized}=nativeData(before);
+    output=restoreDeviceFields(original,sanitized,output);
+  }
+  const bytes=encodeJson(output,before.bytes);
+  if(bytes.length>presetLimit)fail('size');
+  const hash=digest(bytes),revision=digest(JSON.stringify([source,mode,hash]));
+  if(!options)return {ok:true,presetFile,mode,revision,hash:before.hash,last:summary(previous)};
+  if(options.revision!==revision)fail('profile-changed');
+  const changes=before.hash===hash?[]:[{before,bytes}];
+  return {...await transact(ctx,previous,changes,watched),hash};
+}
+function planNativePreset(input,payload,io=fs,store){
+  return access(input,io,'plan',(ctx,profile,users,previous)=>nativeWrite(ctx,profile,previous,payload),store);
+}
+function applyNativePreset(input,payload,options,io=fs,store){
+  return access(input,io,'apply',(ctx,profile,users,previous)=>nativeWrite(ctx,profile,previous,payload,options || {}),store);
+}
 function createSync(userData) {
   const store=trustStore(userData);
   return {
     inspect:(target,io)=>inspect(target,io,store),
+    readPreset:(target,file,io)=>readPreset(target,file,io,store),
+    planNativePreset:(target,payload,io)=>planNativePreset(target,payload,io,store),
+    applyNativePreset:(target,payload,options,io)=>applyNativePreset(target,payload,options,io,store),
     plan:(target,payload,io)=>plan(target,payload,io,store),
     apply:(target,payload,options,io)=>apply(target,payload,options,io,store),
     rollback:(target,options,io)=>rollback(target,options,io,store),
   };
 }
-module.exports={inspect,plan,apply,rollback,createSync};
+module.exports={inspect,plan,apply,rollback,readPreset,planNativePreset,applyNativePreset,createSync};

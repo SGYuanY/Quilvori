@@ -93,19 +93,26 @@
 
   function open(options={}){
     if(active?.open)return active;
-    const identity=owner(),dialog=node('dialog',null,'authoring-presets');
-    active=dialog;
+    return mount(options);
+  }
+  function renderInline(pane,options={}){
+    return mount(options,pane);
+  }
+  function mount(options,pane){
+    const identity=owner(),dialog=node(pane?'section':'dialog',null,'authoring-presets');
+    if(!pane)active=dialog;
     if(lastReceipt?.owner!==identity || lastReceipt?.kind==='authoringPresets' &&
       !store().sameValue(lastReceipt.after,lib().authoringPresets))lastReceipt=null;
     let category='',query='',controller=null,busy=false;
     const title=node('h2'),status=mark(authored('p','','help'),'status'),body=node('fieldset',null,'preset-body stack');
-    dialog.setAttribute('aria-labelledby','preset-title');title.id='preset-title';
+    title.id=pane?'fragment-title':'preset-title';dialog.setAttribute('aria-labelledby',title.id);
     status.setAttribute('role','status');status.hidden=true;
     const close=button('关闭',()=>dialog.close(),'close'),stop=button('停止',()=>controller?.abort(),'stop');
     stop.hidden=true;
+    close.hidden=!!pane;
     dialog.append(group('preset-head',title,actions(stop,close)),status,body);
     const live=()=>{
-      if(active!==dialog || !dialog.open || identity!==owner())throw Error('资料库已变化，请重新打开。');
+      if(identity!==owner() || (pane?!dialog.isConnected:active!==dialog || !dialog.open))throw Error('资料库已变化，请重新打开。');
     };
     dialog.oncancel=event=>{if(busy && !controller)event.preventDefault();};
     dialog.onclose=()=>{controller?.abort();dialog.remove();if(active===dialog)active=null;};
@@ -274,11 +281,14 @@
       else tools.append(button('编辑',()=>saveForm(preset,preset),'edit',preset.id),
         button('删除',()=>discard(preset),'delete',preset.id));
       tools.append(button('导出 JSON',()=>download(preset),'export',preset.id));
+      if(pane && options.onSendToStitch)tools.append(button('送入积木缝合器',()=>{
+        try{live();options.onSendToStitch(preset);}catch(error){failure(error);}
+      },'stitch',preset.id));
       article.append(header,node('small',labels.join(' · '),'preset-meta'),tools);
       return article;
     }
     function browse(){
-      page('规则与人设预设库');
+      page(pane?'常用创作片段':'规则与人设预设库');
       const search=edit('search',query),filter=select('filter',{'':'全部',...categories},category);
       search.type='search';
       const list=node('div',null,'preset-list'),all=button('导出全部预设',()=>download(lib().authoringPresets),'export-all');
@@ -504,7 +514,8 @@
         results.scrollIntoView({block:'start'});
       }
     }
-    document.body.append(dialog);dialog.showModal();
+    if(pane)pane.replaceChildren(dialog);
+    else{document.body.append(dialog);dialog.showModal();}
     if(options.capture)saveForm(options.capture);
     else browse();
     return dialog;
@@ -516,5 +527,5 @@
     const source=readers(book.id).map(card=>card.name).filter(Boolean);
     return open({capture:core().fromEntry(entry,source),bookId:book.id,targetKind:'world_entry'});
   }
-  root.TAAuthoringPresetsPanel={open,saveCard,saveEntry,rememberReceipt};
+  root.TAAuthoringPresetsPanel={open,saveCard,saveEntry,rememberReceipt,renderInline};
 })(globalThis);

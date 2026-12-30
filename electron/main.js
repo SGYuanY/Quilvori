@@ -297,6 +297,9 @@ handleTrusted('folders:writeExpressions', async (event,payload) => {
 // Fixed arity: renderer arguments can never supply the filesystem adapter.
 for (const [action, invoke] of Object.entries({
   inspect:target=>stSync.inspect(target),
+  readPreset:(target,file)=>stSync.readPreset(target,file),
+  planNativePreset:(target,payload)=>stSync.planNativePreset(target,payload),
+  applyNativePreset:(target,payload,options)=>stSync.applyNativePreset(target,payload,options),
   plan:(target,payload)=>stSync.plan(target,payload),
   apply:(target,payload,options)=>stSync.apply(target,payload,options),
   rollback:(target,options)=>stSync.rollback(target,options),

@@ -192,6 +192,7 @@ suite('all-pages', async ({open, run, win, click, input, wait}) => {
           layoutChecks.memoryDarkFrame = !!(frame && getComputedStyle(frame).backgroundColor !== 'rgb(255, 255, 255)');
         }
         if (id === 'prompts') {
+          stage.querySelector('[data-prompts-tab="legacy"]').click();
           const handle = stage.querySelector('#blocks .block .handle');
           layoutChecks.promptHead = !!stage.querySelector('#blocks .block .qv-block-head');
           layoutChecks.promptGrip = !!(handle && handle.querySelector('svg') && getComputedStyle(handle).writingMode === 'horizontal-tb');

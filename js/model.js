@@ -597,7 +597,8 @@
   const blueprintTask=task=>['world-blueprint:outline','world-blueprint:entry','world-blueprint:entry-continue'].includes(task);
   const firstCardTask=task=>['first-card:brief','first-card:draft','first-card:revise'].includes(task);
   const creativeTask=task=>task.startsWith('create:') || ['first-card:draft','first-card:revise','world-blueprint:entry','world-blueprint:entry-continue'].includes(task);
-  const authoringTask=task=>task==='preset:adapt' || blueprintTask(task);
+  const chatPresetTask=task=>task==='chat-preset:revise' || task==='chat-preset:explain';
+  const authoringTask=task=>chatPresetTask(task) || task==='preset:adapt' || blueprintTask(task);
   function usesStudioBudget(task) {
     return firstCardTask(task) || authoringTask(task) || task?.startsWith('create:') || ['edit','pair-review','pair-review:plan','discuss','questions','ideas'].includes(task);
   }
@@ -764,7 +765,8 @@
     const stable=Object.create(null), dynamic=Object.create(null);
     for (const [key,value] of Object.entries(input)) {
       if (volatileKeys.has(key)) continue;
-      const presetSource=task==='preset:adapt' && (key==='preset' || key==='references');
+      const presetSource=task==='preset:adapt' && (key==='preset' || key==='references') ||
+        chatPresetTask(task) && (key==='prompts' || key==='order');
       const manuscript=task==='pair-review:plan' && key==='manuscripts';
       const world=task==='world-blueprint:entry-continue' && key==='world';
       const priorPass=task==='create:character' && input.characterPass && key==='currentDraft';
@@ -806,6 +808,7 @@
       answers:list(input.answers).map(q=>({question:literal(q?.question),answer:literal(q?.answer)})),lockedQuotes};
   }
   function outgoingInput(task,input,options) {
+    if(chatPresetTask(task))return root.TAChatPresetStitch.checkInput(task,input);
     if(firstCardTask(task))return firstCardInput(task,input);
     if((task==='world-blueprint:entry' || task==='world-blueprint:entry-continue') && object(input.current)){
       const budget=outputBudget(task,options?.profileId);
@@ -839,7 +842,8 @@
       const tier=input.current?.length==='deep'?16384:input.current?.length==='short'?4096:8192;
       return Math.min(tier,tokenLimit(options?.blueprintOutputLimit) || tier);
     }
-    if(task==='preset:adapt')return 16384;
+    if(task==='chat-preset:explain')return 4096;
+    if(task==='preset:adapt' || task==='chat-preset:revise')return 16384;
   }
   function requestBody(protocol,turns,config,record,creative,limit,json,prefix,continuation,budget,windowSize) {
     if(!budget)
@@ -1481,7 +1485,7 @@
   }
   function parseStrictJson(raw) { return parseJson(raw,true); }
   function taskOutput(task, raw) {
-    if (firstCardTask(task) || visionTask(task) || task==='extract:lore') return parseStrictJson(raw);
+    if (chatPresetTask(task) || firstCardTask(task) || visionTask(task) || task==='extract:lore') return parseStrictJson(raw);
     if (["questions", "ideas", "discuss"].includes(task))
       return root.NIJANCreativeDialogue.decode(task, raw);
     return parseJson(raw);
@@ -1502,6 +1506,7 @@
       'pair-review':['pair.title'], 'pair-review:plan':['规划联合精修分组'], 'persona-revise':['persona.aiTitle'],
       'world-blueprint:entry-continue':['续写蓝图条目'],
       'preset:adapt':['预设改配'], 'world-blueprint:outline':['生成目录蓝图'], 'world-blueprint:entry':['按蓝图精写单条'],
+      'chat-preset:revise':['AI 局部改稿'], 'chat-preset:explain':['AI 分组解说'],
       'copilot:clarify':['先核对理解'], 'copilot:revise':['请 AI 改稿'],
       'linked-review':['linked.title'],'source-review':['writing.review'],
       edit:['定向改稿','样稿定向调整'], review:['逻辑与人设检查','人设与设定检查'],
@@ -1514,6 +1519,7 @@
   function isStatusTask(task){return task==='status:design' || task==='create:status';}
   function describeScope(task,label,input,images=[]){
     const ai=root.NIJANAI, lines=[taskLabel(task,label)];
+    if(chatPresetTask(task))return lines[0]+' · '+tr('chatPreset.sent',{count:input.prompts.length});
     const add=(name,value)=>lines.push(tr(name)+' · '+value);
     if(firstCardTask(task)){
       lines.push(tr(task==='first-card:revise'?'只发送角色名、基调、选中段落、相关原句和修改要求。':
@@ -1604,6 +1610,14 @@
     return lines.join('\n');
   }
   async function runTask(task, context, options) {
+    if(chatPresetTask(task)){
+      // Only a fresh projection is eligible. In particular, a continuation
+      // or an image must never become an unreviewed second input channel.
+      root.TAChatPresetStitch.checkInput(task,context);
+      if(options?.images?.length || options?.continuation || options?.semantic || options?.writingSelections?.length)
+        throw Error(tr('chatPreset.private'));
+      options={signal:options?.signal,profileId:options?.profileId};
+    }
     const images = options?.images ?? [];
     if (!Array.isArray(images)) throw new Error(tr(invalidImage));
     const blocks = images.map(imageBlock);
