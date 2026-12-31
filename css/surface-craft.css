@@ -346,7 +346,20 @@ body.room-theme[data-theme-preset="room-auto"][data-room="manuscript"]:not(.st-i
     radial-gradient(48% 44% at 62% 88%, rgba(242, 162, 192, 0.13), transparent 66%);
 }
 body.room-theme[data-theme-preset="room-auto"][data-room="structure"]:not(.st-imported-theme) { --qv-edge-cool: #7da8f8; --qv-edge-mid: #72d2ec; --qv-edge-warm: #7be3d2; }
-body.room-theme[data-theme-preset="room-auto"][data-room="reading"]:not(.st-imported-theme) { --qv-edge-cool: #f092b4; --qv-edge-mid: #f0ad98; --qv-edge-warm: #f5cc9a; }
+body.room-theme[data-theme-preset="room-auto"][data-room="reading"]:not(.st-imported-theme) {
+  --qv-edge-cool: #d8a4f2;
+  --qv-edge-mid: #f4b5a2;
+  --qv-edge-warm: #f6cfa0;
+  --qv-glass-a: rgba(68, 52, 78, 0.62);
+  --qv-glass-b: rgba(45, 34, 54, 0.52);
+  --qv-glass-c: rgba(30, 22, 38, 0.62);
+  --sc-well: rgba(15, 10, 20, 0.80);
+  --sc-well-deep: rgba(10, 7, 15, 0.88);
+  --qv-backplate-sheen:
+    radial-gradient(58% 50% at 16% 18%, rgba(244, 181, 162, 0.20), transparent 64%),
+    radial-gradient(50% 46% at 86% 24%, rgba(216, 164, 242, 0.16), transparent 64%),
+    radial-gradient(48% 44% at 62% 88%, rgba(246, 207, 160, 0.13), transparent 66%);
+}
 body.room-theme[data-theme-preset="room-auto"][data-room="narrative"]:not(.st-imported-theme) { --qv-edge-cool: #959cff; --qv-edge-mid: #db9ef0; --qv-edge-warm: #f79ac9; }
 body.room-theme[data-theme-preset="room-auto"][data-room="art"]:not(.st-imported-theme) { --qv-edge-cool: #b698f8; --qv-edge-mid: #eb9fd8; --qv-edge-warm: #f9a8c4; }
 body.room-theme[data-theme-preset="room-auto"][data-room="utility"]:not(.st-imported-theme) { --qv-edge-cool: #96a2ff; --qv-edge-mid: #95c4f5; --qv-edge-warm: #82daf2; }
