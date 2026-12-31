@@ -21,6 +21,88 @@ const doc=(id=0,name='Harbor')=>({...presets.createDefaultChatPreset(name),id});
 const snapshot=(value,time=1)=>history.createSnapshot(value,'edit',value.name,time);
 const withHistory=(...snapshots)=>state({chatPresetHistory:{...history.empty(),snapshots}});
 
+function assetFixture(){
+  const app=runtime(),assets=app.TAChatPresetAssets;
+  const rule={id:0,scriptName:'Rain',findRegex:'/rain/g',replaceString:'snow',placement:[2,5],disabled:true,
+    vendor:{array:[null,0,'00'],future:true}};
+  const extra={id:'00',scriptName:'Wind',findRegex:'/wind/g',replaceString:'breeze'};
+  const consoleData={scripts:[{content:'NEVER_RUN_THIS()'}]};
+  const source={prompts:[],extensions:{regex_scripts:[rule,null,{},extra,{findRegex:'a',placement:['bad']}],
+    tavern_helper:consoleData,unknown:[3,1]},regex_scripts:[{...rule,id:'0',findRegex:'/(?=abc)/'}]};
+  const original=app.TAChatPresets.importNativePreset(source,{id:0}).preset;
+  return {app,assets,rule,extra,source,original};
+}
+
+test('regex inventory isolates malformed rows and lists helper metadata without decoding scripts',()=>{
+  const {app,assets,rule,source,original}=assetFixture(),snapshot=plain(original);
+  const {items,scripts}=assets.inventory(original.rawParams);
+  assert.deepEqual(plain(items.map(i=>i.key)),[0,1,2,3,4].map(i=>'extensions.regex_scripts:'+i).concat('regex_scripts:0'));
+  assert.deepEqual(plain(items.map(i=>i.error ?? null)),[null,'chatPreset.badRegex','chatPreset.noPattern',null,'chatPreset.badRegex',null]);
+  assert.equal(app.TAChatPresets.classifyImport(source).regex,6);
+  assert.doesNotMatch(JSON.stringify(scripts),/NEVER_RUN_THIS/);
+  assert.deepEqual(plain(scripts),[{key:'tavern_helper',path:'extensions.tavern_helper',count:1,
+    bytes:Buffer.byteLength(JSON.stringify(source.extensions.tavern_helper))}]);
+  const script=items[0].script;
+  assert.deepEqual(plain(script.stExtras),{vendor:rule.vendor});
+  assert.equal(script.stId,0);assert.equal(items[5].script.stId,'0');
+  assert.equal(script.disabled,true);
+  assert.equal(items[0].bytes,Buffer.byteLength(JSON.stringify(rule)));
+  const [file]=app.TAFormats.regexToFile([script]);
+  for(const [key,value] of Object.entries(rule))assert.deepEqual(plain(file[key]),value,key);
+  script.stExtras.vendor.array.reverse();
+  assert.deepEqual(plain(original),snapshot);
+  assert.equal(assets.inventory({regex_scripts:'opaque'}).items[0].error,'chatPreset.badRegexList');
+  for(const item of items.filter(i=>i.error))
+    assert.throws(()=>assets.planExtraction(original,[],[{key:item.key,action:'new'}]),/chatPreset.badRegex/);
+});
+
+test('duplicate choices, selective source removal and one undo preserve unrelated edits and reject drift',()=>{
+  const {assets,original,rule,extra}=assetFixture();
+  const {items}=assets.inventory(original.rawParams),before=plain(original);
+  const existing=[{id:0,stId:'0',scriptName:'Old',findRegex:'rain',replaceString:'old',localFlag:true,stExtras:{old:true}},
+    {id:'00',scriptName:'Same body',findRegex:rule.findRegex,replaceString:rule.replaceString},
+    {id:'other',scriptName:'Other',stId:'00',findRegex:'a',replaceString:'b'}];
+  assert.deepEqual(plain(assets.duplicates(items[0].script,existing).map(s=>s.id)),[0,'00']);
+  assert.deepEqual(plain(assets.duplicates(items[3].script,existing).map(s=>s.id)),['other']);
+  const choices=[{key:items[0].key,action:'overwrite',target:'0'},
+    {key:items[3].key,action:'new'},{key:items[5].key,action:'skip'}];
+  assert.throws(()=>assets.planExtraction(original,existing,[choices[0],{key:items[5].key,action:'overwrite',target:0}]),
+    /chatPreset.repeatTarget/);
+  assert.throws(()=>assets.planExtraction(original,existing,[{...choices[0],target:'other'}]),/chatPreset.stale/);
+  assert.throws(()=>assets.planExtraction(original,existing,[choices[2]]),/chatPreset.noExtraction/);
+  const kept=assets.planExtraction(original,existing,choices);
+  assert.deepEqual(plain(kept.preset),before);
+  const restored=assets.undoExtraction(kept.preset,kept.regexScripts,kept.receipt);
+  assert.deepEqual(plain(restored.regexScripts),existing);
+  const plan=assets.planExtraction(original,existing,[...choices.slice(0,2),{key:items[5].key,action:'new'}],true);
+  const {preset,regexScripts,receipt}=plan;
+  assert.equal(regexScripts.length,5);
+  assert.equal(regexScripts[0].id,0);assert.equal(regexScripts[0].stId,0);assert.equal(regexScripts[0].localFlag,true);
+  assert.deepEqual(plain(regexScripts[0].stExtras),{old:true,vendor:rule.vendor});
+  assert.equal(regexScripts[3].stId,extra.id);
+  assert.equal(regexScripts[4].stId,'0');
+  assert.deepEqual(plain(preset.rawParams.extensions.regex_scripts),[null,{},{findRegex:'a',placement:['bad']}]);
+  assert.deepEqual(plain(preset.rawParams.regex_scripts),[]);
+  assert.deepEqual(plain(preset.rawParams.extensions.unknown),[3,1]);
+  assert.deepEqual(plain(original),before);
+  assert.deepEqual(plain(assets.planExtraction(original,existing,choices,true).preset.rawParams.regex_scripts),
+    before.rawParams.regex_scripts);
+  for(const i of [0,3,4]){
+    const name=regexScripts[i].scriptName;
+    regexScripts[i].scriptName='Changed';
+    assert.throws(()=>assets.undoExtraction(preset,regexScripts,receipt),/chatPreset.stale/);
+    regexScripts[i].scriptName=name;
+  }
+  assert.throws(()=>assets.undoExtraction(preset,regexScripts.slice(1),receipt),/chatPreset.stale/);
+  preset.rawParams.extensions.unknown.push(2);
+  assert.throws(()=>assets.undoExtraction(preset,regexScripts,receipt),/chatPreset.stale/);
+  preset.rawParams.extensions.unknown.pop();
+  const edited=regexScripts.map(r=>r.id==='other'?{...r,scriptName:'Later'}:r);
+  const undo=assets.undoExtraction(preset,edited,receipt);
+  assert.deepEqual(plain(undo.preset),before);
+  assert.deepEqual(plain(undo.regexScripts),[existing[0],existing[1],{...existing[2],scriptName:'Later'}]);
+});
+
 test('the conflict label and both readback counts are available in six languages',()=>{
   const catalog={};
   runtime({TAI18n:{add:(phrases,templates)=>Object.assign(catalog,phrases,templates),t:key=>key}});

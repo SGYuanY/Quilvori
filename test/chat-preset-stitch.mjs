@@ -48,6 +48,30 @@ test('all four stitch sources preserve author text and world triggers, never imp
     {scopeId:0,anchor:'at_depth'}),{code:'chatPreset.marker'});
 });
 
+test('explicit and visual groups use source order and never select markers or dividers implicitly',()=>{
+  const doc=atZero();
+  doc.prompts.push({identifier:'title',name:'━━ Voice',content:''},{identifier:'empty',name:'=== End'});
+  doc.prompt_order[0].order=['title','00','0','chatHistory','empty'].map(identifier=>({identifier}));
+  const ids=group=>group.blocks.map(b=>b.prompt.identifier);
+  const visual=ops.extractSourceBlocks(doc);
+  assert.deepEqual(visual.groups.map(g=>[g.id,g.name,ids(g)]),[['title','━━ Voice',['00',0]]]);
+  assert.ok(visual.groups[0].blocks.every(b=>visual.blocks.includes(b)));
+  assert.equal(visual.groups[0].exclusive,undefined);
+  doc.rawParams.extensions={quilvori_preset_ui:{version:1,scopes:[{scopeId:'0',
+    groups:[{id:0,name:'Author group',members:[0,'missing','00','chatHistory','title'],exclusive:true}],
+    presets:[],toggleableIdentifiers:[0,'00']}]}};
+  const grouped=ops.extractSourceBlocks(doc);
+  assert.deepEqual(grouped.groups.map(g=>[g.id,g.name,ids(g)]),[[0,'Author group',['00',0]]]);
+  assert.equal(grouped.groups[0].exclusive,undefined);
+  const target=atZero(),opts={scopeId:'0',anchor:'at_depth',conflictPolicy:'overwrite'};
+  target.prompts[0].name='Original';
+  const plan=ops.planStitch(target,grouped.groups[0].blocks,opts);
+  assert.deepEqual(plan.changes.map(c=>c.id),['00',0]);
+  assert.deepEqual(plan.crossScopeImpacts,[{id:'00',name:'00',scopeIds:['00']},{id:0,name:'Original',scopeIds:['00']}]);
+  assert.deepEqual(ops.applyStitch(target,plan).prompt_order[1],target.prompt_order[1]);
+  assert.deepEqual(ops.planStitch(target,grouped.groups[0].blocks,{...opts,conflictPolicy:'rename'}).crossScopeImpacts,[]);
+});
+
 test('authoring fragment IDs never turn a character field or world entry into a system marker',()=>{
   const doc=core.createDefaultChatPreset('Target');
   const meta={constant:false,keys:['fog'],secondaryKeys:['rain'],position:'at_depth',depth:2,order:17};

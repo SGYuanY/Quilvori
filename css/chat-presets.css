@@ -875,6 +875,30 @@ body.room-theme .cp-line .cp-move-btn:hover:not(:disabled) {
   border-radius: 8px;
 }
 .cp-source .check:hover, .cp-sources > .check:hover { background: color-mix(in srgb, var(--brass) 9%, transparent); }
+.cp-source-group, .cp-asset-list [data-cp-asset]:has([data-asset]:checked) {
+  background: color-mix(in srgb, var(--brass) 9%, var(--paper));
+}
+.cp-dialog [data-cp-impact] { font-size: .84rem; margin-block-start: -.4rem; }
+.cp-dialog [data-cp-change] { flex: 1 1 10rem; max-width: 100%; }
+.cp-dialog code { overflow-wrap: anywhere; white-space: normal; }
+.cp-asset-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .6rem;
+  max-height: 42vh;
+  overflow: auto;
+  padding: .2rem;
+  scrollbar-gutter: stable;
+}
+.cp-asset-list .cp-diff pre { font-family: var(--mono); font-size: .81rem; max-height: 6rem; }
+.cp-asset-list .cp-diff:has(pre:empty) pre::after { content: '∅'; }
+.cp-double-warning {
+  margin: 0;
+  padding: .72rem .9rem;
+  border-inline-start: 3px solid var(--brass);
+  background: color-mix(in srgb, var(--brass) 10%, var(--paper));
+  font-size: .9rem;
+}
 :is(.cp-native, .cp-dialog) pre {
   white-space: pre-wrap;
   word-break: break-word;

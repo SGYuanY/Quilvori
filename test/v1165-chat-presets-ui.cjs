@@ -547,7 +547,7 @@ app.whenReady().then(async()=>{
   console.log('Verified keep=1 and keep=2 undo despite a future clock and rollback after interrupted index writes.');
   const big='LARGE_ASSET_'.repeat(12000);
   const bulky={prompts:[{identifier:'A',name:'One',content:'Keep'}],prompt_order:[{character_id:0,order:[{identifier:'A'}]}],
-    extensions:{payload:big,removed:null,unchanged:[0,'00'],changed:{release:1}}};
+    extensions:{payload:big,removed:null,unchanged:[0,'00'],changed:{release:1,data:'春🌺'.repeat(8000)}}};
   await setFile(bulky,'Large.json');await act('import');await present(button('import-confirm'));await finish('import-confirm');
   const largeId=(await current()).id;
   await run(async id=>{
@@ -602,25 +602,28 @@ app.whenReady().then(async()=>{
       assert.ok(await run(()=>document.querySelector('[data-cp=more-history]').textContent===TAUI.t('加载更多')));
       await finish('close');
       await act('sync');await present(button('compare'));await setFile(externalDoc);await act('compare');await dialogIdle();
-      await present('[data-cp-change="rawParams/extensions"]');
-      assert.equal(await run(()=>document.querySelector('[data-cp-change="rawParams/extensions"]').value),'');
-      await click('.cp-version summary');
+      await present('[data-cp-change="rawParams/extensions/changed"]');
+      assert.deepEqual(await decisions(),['removed','changed','added'].map(k=>['rawParams/extensions/'+k,'',true]));
+      await click('.cp-actions:has([data-cp-change="rawParams/extensions/changed"]) .cp-version summary');
       const summary=await run(()=>Object.fromEntries([...document.querySelectorAll('[data-cp-extension]')].map(n=>[n.dataset.cpExtension,n.dataset.change])));
       assert.deepEqual(summary,{changed:'changed',added:'added',removed:'removed',unchanged:'same',payload:'same'});
       assert.doesNotMatch(await run(()=>document.querySelector('.cp-dialog').textContent),/LARGE_ASSET_/);
       await checkSize(lang+' compare '+width);
       if(lang==='zh'){
-        await click('.cp-raw-json summary');await present('.cp-raw-json pre');
+        await click('.cp-version[open] .cp-raw-json summary');await present('.cp-raw-json pre');
         assert.ok((await clipped()).endsWith('…'));
-        await act('download-version');await dialogIdle();
+        assert.ok(new TextEncoder().encode(await clipped()).length<=16384);
+        assert.doesNotMatch(await clipped(),/LARGE_ASSET_|�/);
+        await click('.cp-version[open] [data-cp=download-version]');await dialogIdle();
         assert.equal(await run(()=>presetDownloads.at(-1).data.extensions.payload.length),big.length);
+        assert.deepEqual(await run(()=>presetDownloads.at(-1).data.extensions.changed),bulky.extensions.changed);
       }
       await finish('close');
     }
   }
   await act('sync');await present(button('base'));await setFile(bulky);await act('base');await dialogIdle();
   await setFile(externalDoc);await act('compare');await dialogIdle();
-  assert.equal(await run(()=>document.querySelector('[data-cp-change="rawParams/extensions"]').value),'disk');
+  assert.deepEqual(await decisions(),['removed','changed','added'].map(k=>['rawParams/extensions/'+k,'disk',true]));
   await finish('merge');
   assert.deepEqual((await current()).rawParams.extensions,externalDoc.extensions);
   await act('sync');await present(button('browse'));await act('browse');await dialogIdle();
@@ -634,6 +637,7 @@ app.whenReady().then(async()=>{
   await finish('close');
   console.log('Verified keyset paging, one-body expansion, bounded previews, full downloads, extension diffs and six languages.');
   await presetGroups({api,run,wait,open,button,field,act,click,edit,finish,current,saved,present,sample});
+  await migrateAndExtract({api,run,wait,open,button,field,act,click,edit,finish,current,present,dialogIdle,setFile});
   api.detach();
   assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
   console.log('Native preset UI passed. External requests 0, console and CSP errors 0.');
@@ -904,6 +908,266 @@ async function presetGroups({api,run,wait,open,button,field,act,click,edit,finis
   console.log('Verified 145 rules, scope controls, keyboard grouping, modes, live filters, flow, six locales and read-only metadata.');
 }
 
+async function migrateAndExtract({api,run,wait,open,button,field,act,click,edit,finish,current,present,dialogIdle,setFile}){
+  await run(async()=>{
+    TAI18n.save({lang:'zh'});
+    const lib=TAStore.emptyLibrary();
+    const raw={temperature:1,prompts:[{identifier:0,name:'Dawn',content:'old'},{identifier:'00',content:'retiring'},
+      {identifier:'lock',content:'fixed'}],prompt_order:[{character_id:0,order:[{identifier:'0'},{identifier:'00'},{identifier:'lock'}]},
+      {character_id:'00',order:[{identifier:0},{identifier:'00'}]}],
+      extensions:{'vendor/ns':{release:1},personal:1,
+        quilvori_preset_ui:{version:1,scopes:[{scopeId:'0',groups:[{id:0,name:'Voice',members:['00',0]}],
+          presets:[{id:0,name:'Day',enable:[0],disable:['00']}],toggleableIdentifiers:[0,'00']}]},
+        regex_scripts:[{id:0,scriptName:'Rain',findRegex:'/rain/g',replaceString:'snow',vendor:[0,'00'],placement:[2,5]},
+          {id:'slow',scriptName:'Slow',findRegex:'/(a+)+$/',replaceString:'stop',disabled:true},null],
+        tavern_helper:{scripts:[{content:'HIDDEN_SCRIPT_CONTENT'}]}},
+      regex_scripts:[{id:'00',scriptName:'Tag',findRegex:'/<tag>/g',replaceString:'ok'}]};
+    const make=(id,name)=>TAChatPresets.importNativePreset(raw,{id,name}).preset;
+    const doc=make(0,'Mine'),old=make('00','Old'),update=make('update','Next');
+    doc.rawParams.extensions.personal=2;doc.meta.lockedIdentifiers=['lock'];
+    update.rawParams.extensions['vendor/ns'].release=2;
+    update.prompts[0].content='next';update.prompts[2].content='attempt';update.prompts.splice(1,1);
+    update.rawParams.added=null;
+    lib.chatPresets=[doc,old,update];
+    lib.regexScripts=[{...TAFormats.regexFromImport([{id:'0',scriptName:'Prior',findRegex:'/prior/',oldField:7}])[0],id:0}];
+    await TAUI.commitLibrary(TAStore.verify(lib),[],true);
+    await TAChatPresetHistory.append(TAChatPresetHistory.createSnapshot({...old,id:0},'source'));
+  });
+  await open();await click('[data-cp-open="0"]');
+  const original=await current();
+  const absent=selector=>run(q=>!document.querySelector(q),selector);
+  const value=selector=>run(q=>document.querySelector(q).value,selector);
+  const choice=key=>'[data-cp-change="'+key+'"]';
+  const closeNested=async name=>{
+    await click('[data-cp-dialog='+name+'] [data-cp=close]');
+    await wait(name=>!document.querySelector('[data-cp-dialog='+name+']'),'nested dialog closed',name);
+  };
+  const action=async key=>{await act(key);await dialogIdle();};
+  const state=()=>run(()=>TALibraryDB.workingState(true));
+  function assertRestored(actual,expected){
+    // Each committed save advances the library clock, even on exact undo.
+    assert.ok(Date.parse(actual.meta.updatedAt)>=Date.parse(expected.meta.updatedAt));
+    assert.deepEqual(actual,{...expected,meta:{...expected.meta,updatedAt:actual.meta.updatedAt}});
+  }
+  const start=await state();
+  await act('stitch');
+  await edit(field('filter'),'Voice');
+  const grouped='[data-cp-source-group="0"]';
+  await click(grouped);
+  const chosen=()=>run(()=>Array.from(document.querySelectorAll('[data-cp-source]:checked'),x=>x.dataset.cpSource));
+  assert.deepEqual(await chosen(),['0','00']);
+  await click('[data-cp-source="0"]');
+  assert.ok(await run(q=>document.querySelector(q).indeterminate,grouped));
+  await click(grouped);await click(grouped);assert.deepEqual(await chosen(),[]);
+  await click(grouped);await edit(field('anchor'),'at_depth');await edit(field('policy'),'overwrite');
+  await action('preview-stitch');await present('[data-cp-impact]');
+  assert.match(await run(()=>document.querySelector('[data-cp-impact]').textContent),/00/);
+  await act('source-assets');await present('[data-cp-dialog=assets]');
+  assert.ok(await absent(button('extract')));assert.ok(await absent(field('asset-select')));
+  assert.doesNotMatch(await run(()=>document.querySelector('[data-cp-dialog=assets]').textContent),/HIDDEN_SCRIPT_CONTENT/);
+  await closeNested('assets');await finish('close');
+  assert.deepEqual(await state(),start);
+
+  await act('migrate');await edit(field('current-preset'),'update');await action('preview-migration');
+  const decisions=()=>run(()=>Array.from(document.querySelectorAll('[data-cp-change]'),s=>[s.dataset.cpChange,s.value]));
+  assert.ok((await decisions()).length>=6 && (await decisions()).every(([,v])=>v===''));
+  assert.ok(await absent(choice('prompts/lock')+' option[value=disk]'));
+  await edit(choice('prompts/lock'),'local');await action('apply-migration');
+  assert.deepEqual(await current(),original);
+  await edit(field('old-preset'),'00');assert.ok(await absent(button('apply-migration')));
+  await action('preview-migration');
+  assert.equal(await value(choice('rawParams/added')),'disk');
+  assert.equal(await value(choice('rawParams/extensions/personal')),'local');
+  assert.equal(await value(choice('prompts/lock')),'local');
+  assert.deepEqual(await run(()=>Array.from(document.querySelectorAll('[data-cp-impact]'),n=>n.dataset.cpImpact)),['0','00','lock']);
+  assert.match(await run(()=>document.querySelector('[data-cp-impact="0"]').textContent),/00/);
+  await action('apply-migration');assert.deepEqual(await current(),original);
+  await edit(field('references'),'keep');
+  await edit(choice('prompts/00'),'local');assert.ok(await absent(field('references')));
+  await edit(choice('prompts/00'),'disk');assert.equal(await value(field('references')),'');
+  await edit(field('references'),'clean');await finish('apply-migration');
+  const migrated=await current();
+  assert.equal(migrated.id,0);assert.equal(migrated.name,'Mine');
+  assert.deepEqual(migrated.prompts.map(p=>p.content),['next','fixed']);
+  assert.deepEqual(migrated.prompt_order[1].order,[{identifier:0}]);
+  assert.deepEqual(migrated.rawParams.extensions['vendor/ns'],{release:2});
+  assert.equal(migrated.rawParams.extensions.personal,2);
+  assert.deepEqual(migrated.rawParams.extensions.quilvori_preset_ui.scopes[0].groups[0].members,[0]);
+  assert.equal(await run(()=>TALibraryDB.readChatPresetSync(0)),null);
+  await act('undo');await wait(doc=>TAStore.sameValue(doc,TAUI.state.lib.chatPresets[0]),'undo migration',original);
+
+  await act('migrate');await action('old-history');await present(button('old-snapshot'));
+  await action('old-snapshot');
+  const portable=await run(()=>TAChatPresets.exportNativePreset(TAUI.state.lib.chatPresets[0]));
+  await edit(field('current-preset'),'update');await action('preview-migration');
+  await setFile({type:'script',content:'SCRIPT_NOT_ALLOWED'});await action('current-file');
+  await present('[data-cp-dialog=script]');await closeNested('script');
+  assert.ok(await absent(button('apply-migration')));assert.equal(await value(field('current-preset')),'');
+  await setFile({...portable,temperature:0.45,api_key:'SENSITIVE_VALUE'});await action('current-file');
+  assert.doesNotMatch(await run(()=>document.querySelector('.cp-dialog').textContent),/SENSITIVE_VALUE/);
+  await action('preview-migration');
+  assert.equal(await value(choice('rawParams/temperature')),'disk');
+  await run(()=>TAChatPresetHistory.append(TAChatPresetHistory.createSnapshot(TAUI.state.lib.chatPresets[0],'intervening')));
+  await action('apply-migration');assert.ok(await run(()=>!document.querySelector('.cp-message').hidden));
+  assert.deepEqual(await current(),original);
+  await setFile(portable);await action('old-file');await action('preview-migration');await finish('apply-migration');
+  assert.equal((await current()).rawParams.temperature,0.45);
+  assert.equal(await run(()=>TAUI.state.lib.chatPresets.length),3);
+  await act('undo');await wait(doc=>TAStore.sameValue(doc,TAUI.state.lib.chatPresets[0]),'undo file migration',original);
+  console.log('Verified grouped stitching, read-only assets, migration with library, history and temporary files, reference review and undo.');
+
+  const selectRule=key=>click('[data-asset="'+key+'"]');
+  const primary='extensions.regex_scripts:0',slow='extensions.regex_scripts:1',extra='regex_scripts:0';
+  const before=await state();
+  await act('assets');
+  assert.equal(await run(()=>document.querySelectorAll('[data-cp-asset]').length),4);
+  assert.equal(await run(()=>document.querySelectorAll('[data-asset]').length),3);
+  assert.equal(await value(field('asset-policy')),'skip');
+  assert.equal(await run(()=>document.querySelector('[data-cp-field=remove-assets]').checked),false);
+  assert.match(await run(()=>document.querySelector('.cp-double-warning').textContent),/执行两次/);
+  await edit(field('asset-sample'),'rain rain');await act('run-asset');
+  await wait(()=>[...document.querySelectorAll('.cp-dialog pre')].some(node=>node.textContent==='snow snow'),'offline replacement');
+  await edit(field('asset-trial'),slow);await edit(field('asset-sample'),'a'.repeat(64)+'!');
+  await act('run-asset');await wait(()=>document.querySelector('.cp-dialog').textContent.includes('正则试跑已超时'),'worker timeout');
+  await act('run-asset');await edit(field('asset-trial'),extra);
+  await wait(()=>!document.querySelector('[data-cp=run-asset]').disabled,'worker canceled on switch');
+  assert.doesNotMatch(await run(()=>document.querySelector('.cp-dialog').textContent),/试跑已超时|试跑已取消/);
+  await edit(field('asset-trial'),slow);await edit(field('asset-sample'),'a'.repeat(64)+'!');
+  await act('run-asset');await finish('close');
+  assert.deepEqual(await state(),before);
+
+  await act('assets');await selectRule(primary);await selectRule(extra);
+  await action('extract');await present(button('undo-extract'));
+  const kept=await state();assert.deepEqual(kept.library.chatPresets[0],original);
+  assert.equal(kept.library.regexScripts.length,2);assert.equal(kept.library.regexScripts[1].stId,'00');
+  assert.deepEqual(kept.library.regexScripts[0],before.library.regexScripts[0]);
+  assert.match(await run(()=>document.querySelector('.cp-double-warning').textContent),/执行两次/);
+  await finish('close');await present(button('undo-last-extract'));
+  await edit(field('name'),'Unsaved');await act('undo-last-extract');
+  assert.equal((await state()).revision,kept.revision);
+  await act('discard');await act('undo-last-extract');
+  await wait(()=>!document.querySelector('[data-cp=undo-last-extract]'),'undo after dismissal');
+  assertRestored((await state()).library,before.library);
+  assert.deepEqual((await state()).state.versions,before.state.versions);
+
+  await act('assets');await selectRule(primary);await edit(field('asset-policy'),'new');
+  await action('extract');await present(button('undo-extract'));
+  const copy=await state();
+  assert.deepEqual(copy.library.regexScripts.map(r=>r.scriptName),['Prior','Rain']);
+  assert.notEqual(String(copy.library.regexScripts[1].id),'0');
+  assert.equal(copy.library.regexScripts[1].stId,0);
+  await run(()=>{window.assetOwner=TALibraryDB.identity;TALibraryDB.identity=()=>'different-library';});
+  try{
+    await action('undo-extract');assert.equal((await state()).revision,copy.revision);
+    assert.ok(await run(()=>!document.querySelector('.cp-message').hidden));
+  }finally{await run(()=>{TALibraryDB.identity=window.assetOwner;delete window.assetOwner;});}
+  await finish('undo-extract');assertRestored((await state()).library,before.library);
+
+  const chooseBoth=async()=>{
+    await act('assets');await selectRule(primary);await selectRule(extra);
+    await edit(field('asset-policy'),'overwrite');await click(field('remove-assets'));
+  };
+  await chooseBoth();
+  const prior=await state();
+  await run(()=>{
+    const p=IDBObjectStore.prototype,put=p.put;
+    window.undoPut=()=>{p.put=put;delete window.undoPut;};
+    p.put=function(value,key){
+      if(key?.[0]==='chatPresetHistoryLatest')throw Error('simulated extraction failure');
+      return put.apply(this,arguments);
+    };
+  });
+  try{
+    await action('extract');
+    assert.match(await run(()=>document.querySelector('.cp-message').textContent),/simulated extraction failure/);
+  }finally{await run(()=>window.undoPut());}
+  assert.deepEqual(await state(),prior);
+  assert.deepEqual(await current(),original);
+  await action('extract');await present(button('undo-extract'));
+  const extracted=await state(),rules=extracted.library.regexScripts;
+  assert.equal(extracted.revision,prior.revision+1);
+  assert.deepEqual(rules.map(r=>r.scriptName),['Rain','Tag']);
+  assert.deepEqual([rules[0].id,rules[0].stId,rules[1].stId],[0,0,'00']);
+  assert.deepEqual(rules[0].stExtras,{vendor:[0,'00'],oldField:7});
+  assert.equal(extracted.state.versions.length,prior.state.versions.length+1);
+  assert.deepEqual(extracted.state.versions.at(-1).value,prior.library.regexScripts[0]);
+  assert.deepEqual(await run(async()=>(await TAChatPresetHistory.latest(0)).value),original);
+  assert.deepEqual((await current()).rawParams.extensions.regex_scripts,original.rawParams.extensions.regex_scripts.slice(1));
+  assert.deepEqual((await current()).rawParams.regex_scripts,[]);
+  await finish('undo-extract');
+  const restored=await state();
+  assert.equal(restored.revision,extracted.revision+1);
+  assert.equal(restored.state.versions.length,extracted.state.versions.length+1);
+  assert.deepEqual(restored.state.versions.at(-1).value,extracted.library.regexScripts[0]);
+  assertRestored(restored.library,prior.library);
+  assert.deepEqual(await current(),original);
+
+  await chooseBoth();await action('extract');await present(button('undo-extract'));
+  const revision=(await state()).revision;
+  for(const field of ['regexScripts','chatPresets']){
+    const key=field==='regexScripts'?'scriptName':'name';
+    const old=await run((bucket,key)=>{
+      const row=TAUI.state.lib[bucket][0],old=row[key];row[key]='Newer edit';return old;
+    },field,key);
+    await action('undo-extract');assert.equal((await state()).revision,revision);
+    assert.equal(await run((bucket,key)=>TAUI.state.lib[bucket][0][key],field,key),'Newer edit');
+    await run((bucket,key,old)=>{TAUI.state.lib[bucket][0][key]=old;},field,key,old);
+  }
+  await finish('undo-extract');assertRestored((await state()).library,prior.library);
+  console.log('Verified Worker success, timeout and cancellation, duplicate choices, atomic failure, both histories, undo and drift guards.');
+
+  for(const width of [390,1440]){
+    await api.sendCommand('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});
+    await wait(w=>innerWidth===w,'migration viewport',width);
+    for(const lang of ['en','ja','ko','ru','th','zh']){
+      await run(lang=>{TAI18n.save({lang});TAI18n.apply();TAUI.renderStage();},lang);
+      for(const name of ['assets','migrate']){
+        await act(name);
+        if(name==='migrate'){
+          await edit(field('old-preset'),'00');await edit(field('current-preset'),'update');
+          await action('preview-migration');await click('.cp-version summary');
+        }
+        const overflow=await run(async()=>{
+          await document.fonts.ready;
+          return [...document.querySelectorAll('html,.cp-native,.cp-dialog,.cp-body,.cp-grid,.cp-asset-list,.cp-source,.cp-actions,.cp-diff')]
+            .filter(n=>n.clientWidth && n.scrollWidth>n.clientWidth+1).map(n=>[n.className,n.scrollWidth,n.clientWidth]);
+        });
+        assert.deepEqual(overflow,[],name+' '+lang+' '+width+' '+JSON.stringify(overflow));
+        assert.equal(await run(()=>document.querySelector('.cp-dialog h2').textContent),
+          await run(key=>TAUI.t(key),name==='migrate'?'版本迁移':'扩展资产'));
+        await finish('close');
+      }
+    }
+  }
+  console.log('Verified migration and extension assets at 390/1440 px in six locales.');
+
+  // The 16 MiB ST file picker limit stays in place. Two already saved local
+  // versions can be much larger. Do not transfer their bodies through CDP.
+  await run(async()=>{
+    const lib=TAStore.emptyLibrary(),payload='x'.repeat(20*1024*1024);
+    lib.chatPresets=[0,'00'].map((id,i)=>TAChatPresets.importNativePreset({
+      prompts:[],extensions:{vendor:{payload},flag:i},
+    },{id,name:'Large '+id}).preset);
+    await TAUI.commitLibrary(TAStore.verify(lib),[],true);
+  });
+  await open();await click('[data-cp-open="0"]');await act('migrate');
+  await edit(field('current-preset'),'00');
+  const startTime=performance.now();
+  await action('preview-migration');
+  assert.deepEqual(await decisions(),[['rawParams/extensions/flag','']]);
+  await present('[data-cp-extension=vendor][data-change=same]');
+  await edit(choice('rawParams/extensions/flag'),'disk');
+  assert.ok(await run(()=>document.querySelector('.cp-dialog').textContent.length<10000));
+  const elapsed=Math.round(performance.now()-startTime);
+  await finish('apply-migration');
+  assert.deepEqual(await run(async()=>{
+    const current=TAUI.state.lib.chatPresets[0],previous=(await TAChatPresetHistory.latest(0)).value;
+    const now=current.rawParams.extensions,then=previous.rawParams.extensions;
+    return [now.vendor.payload.length,now.vendor.payload===then.vendor.payload,now.flag,then.flag];
+  }),[20*1024*1024,true,1,0]);
+  console.log('Verified 20 MiB local migration and undo snapshot. Preview and choice took '+elapsed+' ms.');
+}
+
 // Opt in with QUILVORI_PRESET_BENCH=1. Workload and measurement do not rely
 // on the new history internals, so they can also run against the previous UI.
 async function benchmark({win,api,run,open,click,act,present,finish}){
@@ -956,7 +1220,7 @@ async function benchmark({win,api,run,open,click,act,present,finish}){
             {cardId:0,presetKind:'native',presetId:lib.chatPresets[0].id,protocol}));
         }else if(name==='compare'){
           q('[data-cp=compare]').click();
-          await until('[data-cp-change="rawParams/extensions"]');
+          await until('[data-cp-change="rawParams/extensions/flag"]');
         }else{
           const input=q('[data-cp-field=temperature]'),samples=[];
           for(let i=0;i<65;i++){

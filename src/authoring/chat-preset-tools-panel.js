@@ -1,11 +1,34 @@
 (function(root){
   'use strict';
   const core=root.TAChatPresets,ops=root.TAChatPresetStitch,compare=root.TAChatPresetSync;
-  const {el,raw,row,group,label,input,menu,check,info,badge,modal,pick,report,diff,t,ui,lib,has,toggle,prompt,scope,download,protectedCopy,exportControls,sameValue,roleText,scopeLabel,markerName,triggerChoices}=
+  const {el,raw,row,group,label,input,menu,check,info,badge,action,modal,pick,report,diff,t,ui,lib,has,toggle,prompt,scope,
+    owner,find,extensionSummary,scriptSummary,download,protectedCopy,exportControls,sameValue,roleText,scopeLabel,markerName,triggerChoices}=
     root.TAChatPresetPanel.helpers;
   const titleOf=p=>ops.isMarker(p)?markerName(p):(p.name || String(p.identifier));
   const titleId=p=>titleOf(p)+' · '+p.identifier;
   const stepHead=(n,key)=>el('div','cp-step-head',raw('span',String(n),'cp-step-num'),el('span',null,t(key)));
+
+  function impact(id,scopeIds){
+    const line=row(badge(t('受影响的作用域'),'warn'),raw('strong',id),raw('span',scopeIds.map(scopeLabel).join(' · ')));
+    line.dataset.cpImpact=String(id);return line;
+  }
+  function reviewReferences(doc,host){
+    const issues=compare.auditReferences(doc);
+    if(!issues.length)return next=>next;
+    const reasons={missing:'提示块已删除',unlisted:'未编入此作用域',fixed:'标记或分隔条不可切换',scope:'作用域已删除'};
+    const panel=el('section','cp-source stack',badge(t('chatPreset.referenceCount',{count:issues.length}),'warn'));
+    for(const {scopeId,identifier,field,ownerId,reason} of issues){
+      const path=[scopeLabel(scopeId),ownerId,field,identifier].filter(x=>x!=null).join(' / ');
+      panel.append(row(raw('code',path),info(reasons[reason])));
+    }
+    const resolution=menu('references',[['',t('请选择')],['keep',t('知情保留')],['clean',t('清理失效引用')]]);
+    panel.append(info('清理会移除失效引用和因此变空的分组与档位。'),label('引用复查',resolution));
+    host.append(panel);
+    return next=>{
+      if(!resolution.value)throw Error('请先确认如何处理失效引用。');
+      return resolution.value==='clean'?compare.cleanReferences(next):next;
+    };
+  }
 
   function stitch(ctx,initial){
     const {doc}=ctx,box=modal('积木缝合器','stitch',doc.name);
@@ -15,21 +38,49 @@
     const amount=badge(t('chatPreset.chosen',{count:0}),'soft');
     const invalidate=()=>{preview.replaceChildren();amount.textContent=t('chatPreset.chosen',{count:chosen.size});};
     function include(source,type,select=false){
-      const {blocks:items,markers,stripped}=source.prompt?{blocks:[source],markers:[],stripped:[]}:ops.extractSourceBlocks(source);
+      const {blocks:items,markers,stripped,groups=[],rawParams}=source.prompt?
+        {blocks:[source],markers:[],stripped:[]}:ops.extractSourceBlocks(source);
       const section=el('details','cp-source');
       const name=source.name || source.source || type;
       section.append(el('summary',null,t(type)+' · ',raw('strong',name),' · '+items.length));
       if(stripped.length)section.append(report(stripped));
       if(markers.length)section.append(info('chatPreset.markers',{count:markers.length}));
+      if(rawParams && source.schemaVersion===1)
+        section.append(action('source-assets','扩展资产',()=>assets(null,{name,rawParams})));
+      const membership=new Map(),controls=new Map();
+      function updateGroup(g){
+        const count=g.blocks.filter(block=>chosen.has(block)).length;
+        g.control.checked=count===g.blocks.length;g.control.indeterminate=count>0 && !g.control.checked;
+      }
+      for(const g of groups){
+        const control=input('source-group','','checkbox');control.dataset.cpSourceGroup=String(g.id);
+        const item=el('label','check cp-source-group',control,el('span',null,t('全选本组')),raw('strong',g.name),
+          badge(String(g.blocks.length),'soft'));
+        g.control=control;
+        for(const block of g.blocks)membership.set(block,g);
+        control.onchange=()=>{
+          for(const block of g.blocks){
+            controls.get(block).checked=control.checked;
+            if(control.checked)chosen.add(block);else chosen.delete(block);
+          }
+          updateGroup(g);invalidate();
+        };
+        const titles=g.blocks.map(b=>titleId(b.prompt)).join(' ');
+        section.append(item);blocks.push({item,section,match:(name+' '+g.name+' '+titles).toLocaleLowerCase()});
+      }
       for(const block of items){
         const control=input('source','','checkbox');control.dataset.cpSource=String(block.prompt.identifier);
         const item=el('label','check',control,raw('span',titleOf(block.prompt)));
+        controls.set(block,control);
+        const g=membership.get(block);
+        if(g)item.append(badge(g.name,'soft',true));
         if(block.noSend)item.append(badge(t('不送模'),'danger'));
         if(block.locked)item.append(badge(t('已锁定'),'warn'));
-        control.onchange=()=>{if(control.checked)chosen.add(block);else chosen.delete(block);invalidate();};
+        control.onchange=()=>{if(control.checked)chosen.add(block);else chosen.delete(block);if(g)updateGroup(g);invalidate();};
         if(select){control.checked=true;chosen.add(block);}
-        section.append(item);blocks.push({item,section,match:(name+' '+titleId(block.prompt)).toLocaleLowerCase()});
+        section.append(item);blocks.push({item,section,match:(name+' '+(g?.name ?? '')+' '+titleId(block.prompt)).toLocaleLowerCase()});
       }
+      groups.forEach(updateGroup);
       section.open=select || !sources.childElementCount;sources.append(section);invalidate();
     }
     if(initial)include(initial,initial.prompt?'原生对话预设':'常用创作片段',true);
@@ -96,8 +147,10 @@
         preview.append(card);
       }
       if(plan.changes.some(c=>c.before))preview.append(info('覆盖共享块会影响引用它的所有作用域。'));
+      for(const change of plan.crossScopeImpacts)preview.append(impact(change.name+' · '+change.id,change.scopeIds));
+      const reviewed=reviewReferences(plan.next,preview);
       const accept=box.button('apply-stitch','确认缝合',async()=>{
-        await ctx.commit(ops.applyStitch(doc,plan),'积木缝合器');box.close();
+        await ctx.commit(reviewed(ops.applyStitch(doc,plan)),'积木缝合器');box.close();
       },true);
       preview.append(el('div','cp-dialog-foot',accept));
       preview.scrollIntoView({block:'nearest'});
@@ -105,7 +158,7 @@
     box.body.append(
       stepHead(1,'挑选要拼入的规则'),
       info('可从多个来源选块，按勾选顺序插入。'),
-      row(label('筛选提示块',query),external),sources,
+      row(label('筛选提示块',query),external,action('target-assets','当前预设资产',()=>assets(null,doc))),sources,
       stepHead(2,'选择放入位置'),
       group(label('目标作用域',scopes),label('落位方式',placement),anchor,weights,label('冲突处理',policy)),
       el('div','cp-dialog-foot',amount,box.button('preview-stitch','预览差异',show,true)),
@@ -509,26 +562,182 @@
     return result;
   }
   function comparison(local,disk,base,policy){
-    // For already validated, unfiltered documents, extensions is one atomic
-    // field. Preserve exact three-way equality without serializing its payload
-    // into the preview. Any privacy projection needs the original text.
+    // Index equal payloads by child name. Retain the full documents only for
+    // guarded downloads and merge, which re-evaluates the real field values.
     const sources=[local,disk,base];
     if(policy?.stripScripts || sources.some(doc=>doc?.meta.noSendIdentifiers.length) ||
-        !sources.some(doc=>doc && Object.hasOwn(doc.rawParams,'extensions')))
-      return compare.plan(local,disk,base,policy);
-    const values=[];
+        !compare.splitExtensions(...sources))return compare.plan(local,disk,base,policy);
+    const index=new Map();
     const compact=sources.map(doc=>{
       if(!doc || !Object.hasOwn(doc.rawParams,'extensions'))return doc;
-      const value=doc.rawParams.extensions;
-      let index=values.findIndex(item=>sameValue(item,value));
-      if(index<0)index=values.push(value)-1;
-      return {...doc,rawParams:{...doc.rawParams,extensions:index}};
+      const extensions=Object.fromEntries(Object.entries(doc.rawParams.extensions).map(([key,value])=>{
+        if(!index.has(key))index.set(key,[]);
+        const values=index.get(key);
+        let slot=values.findIndex(item=>sameValue(item,value));
+        if(slot<0)slot=values.push(value)-1;
+        return [key,slot];
+      }));
+      return {...doc,rawParams:{...doc.rawParams,extensions}};
     });
-    const preview=compare.plan(...compact,policy);
-    const change=preview.changes.find(c=>c.key==='rawParams/extensions');
-    if(change)Object.assign(change,{local:local.rawParams.extensions,disk:disk.rawParams.extensions,base:base?.rawParams.extensions});
-    // The core re-plans against full documents before applying any selection.
-    return {...preview,local,disk,base};
+    const compactPlan=compare.plan(...compact,policy);
+    const preview={...compactPlan,local,disk,base};
+    for(const change of preview.changes){
+      if(change.path.length!==3)continue;
+      const values=index.get(change.path[2]);
+      for(const side of ['local','disk','base'])if(change[side+'Present'])change[side]=values[change[side]];
+    }
+    // Reference checks only read prompts, order and the v1 UI configuration.
+    // Do not clone an unchanged vendor payload on each menu change.
+    preview.forReview=choices=>{
+      const next=compare.merge(compactPlan,choices),ext=next.rawParams.extensions;
+      if(ext && Object.hasOwn(ext,'quilvori_preset_ui'))
+        ext.quilvori_preset_ui=index.get('quilvori_preset_ui')[ext.quilvori_preset_ui];
+      return next;
+    };
+    return preview;
+  }
+
+  function showDifferences(ctx,box,work,disk,base,{stripped=[],prior,apply,migration=false}){
+    ctx.guard();
+    const {doc}=ctx,preview=comparison(doc,disk,base,prior),choices=Object.create(null);
+    const changes=el('div','stack'),review=el('div','stack');
+    work.replaceChildren(report(stripped),info('chatPreset.changes',{count:preview.changes.length}),changes,review);
+    const labels={rawParams:'采样与上下文',prompts:'提示块',prompt_order:'作用域顺序'};
+    const sides={local:migration?'个人稿':'本地变更',disk:migration?'新原件':'磁盘变更',conflict:'两侧冲突'};
+    const downloads=[doc,disk,base].map(source=>source && (()=>download(protectedCopy(source,doc),ctx.guard)));
+    if(preview.changes.some(c=>c.path.length===3)){
+      const summary=extensionSummary(doc.rawParams.extensions,disk.rawParams.extensions);
+      if(summary)changes.append(summary);
+    }
+    for(const [section,title] of Object.entries(labels)){
+      const rows=preview.changes.filter(c=>c.section===section);
+      if(!rows.length)continue;
+      changes.append(el('h3',null,t(title)));
+      for(const change of rows){
+        const {key,id,kind,locked,protection,path,affectedScopes}=change;
+        const selected=kind==='conflict'?'':locked?'local':kind;
+        const options=[['',t('请选择')],['local',t(migration?'保留个人稿':'保留本地')]];
+        if(compare.canUseDisk(change))options.push(['disk',t(migration?'采用新原件':'采用磁盘')]);
+        const choice=menu('choice',options,selected);
+        const name=path.length===3?'extensions['+JSON.stringify(id)+']':String(id);
+        choice.dataset.cpChange=key;choice.disabled=locked && !!selected;
+        choice.setAttribute('aria-label',t(title)+' · '+name);
+        if(selected)choices[key]=selected;
+        choice.onchange=()=>{choices[key]=choice.value;refresh();};
+        const detail=el('details','cp-version',el('summary',null,
+          badge(t(sides[kind]),kind==='conflict'?'danger':kind==='disk'?'warn':'ok'),' ',raw('strong',name)),
+          diff(change.local,change.disk,{extensions:key==='rawParams/extensions',child:path.length===3,
+            base:change.base,hasBase:!!base,downloads,migration}));
+        if(protection)changes.append(info(protection==='anchor'?'私密块原位置已失效，请保留本地或重新定位后比对。':
+          protection==='relocated'?'私密块已重新定位。请核对新位置和磁盘变更，再选择保留哪个版本。':
+          protection==='omitted'?'采用磁盘可能丢失本地导出时排除的字段，请确认保留哪个版本。':
+          protection==='visibility'?'不送模标记发生变化，请确认要保留的版本。':'磁盘与私密块标识冲突，请核对正文和顺序。'));
+        changes.append(row(detail,choice,locked?badge(t('已锁定'),'warn'):null));
+        if(affectedScopes?.length)changes.append(impact(id,affectedScopes));
+      }
+    }
+    let resolved;
+    function refresh(){
+      resolved=null;review.replaceChildren();
+      if(preview.changes.some(c=>!choices[c.key])){review.append(info('sync.unresolved'));return;}
+      try{
+        const next=preview.forReview?preview.forReview(choices):compare.merge(preview,choices);
+        const reviewed=reviewReferences(next,review);
+        resolved=()=>reviewed(preview.forReview?compare.merge(preview,choices):next);
+      }catch(error){review.append(info(error.message));}
+    }
+    function merged(){
+      ctx.guard();box.signal.throwIfAborted();
+      if(!resolved)throw Error('sync.unresolved');
+      return resolved();
+    }
+    refresh();
+    work.append(el('div','cp-dialog-foot',
+      migration?null:box.button('merge-export','导出合并结果',()=>download(merged(),ctx.guard)),
+      box.button(migration?'apply-migration':'merge',migration?'确认迁移':'合并到本地',async()=>{
+        await apply(merged());box.close();
+      },true)));
+  }
+
+  function migrate(ctx){
+    const {doc}=ctx,history=root.TAChatPresetHistory,box=modal('版本迁移','migrate',doc.name);
+    const work=el('section','stack'),others=lib().chatPresets.filter(p=>!core.sameId(p.id,doc.id));
+    const sources={};
+    const guard=()=>{box.signal.throwIfAborted();ctx.guard();};
+    function selectSource(slot,title){
+      const panel=el('section','cp-source stack',el('h3',null,t(title)));
+      const selected=el('div','stack');
+      const library=menu(slot+'-preset',[['',t('请选择')],...others.map(p=>[p.id,p.name])]);
+      const choose=(source,notes)=>{
+        guard();work.replaceChildren();selected.replaceChildren();delete sources[slot];
+        if(!source)return;
+        sources[slot]=source;
+        selected.append(raw('strong',source.name));
+        if(notes)selected.append(notes);
+      };
+      library.onchange=()=>{
+        try{
+          const value=find(lib().chatPresets,library.value);
+          choose(value && {name:value.name,fromLibrary:true,value:structuredClone(value)});
+        }catch(error){work.replaceChildren();box.notice(t(error.message));}
+      };
+      const file=box.button(slot+'-file','临时读取 ST JSON',async()=>{
+        // Cancel leaves the selection intact. An invalid replacement clears
+        // its predecessor so it cannot be applied under the wrong filename.
+        const data=await pick(()=>{library.value='';choose(null);});if(!data)return;
+        guard();
+        const result=core.importNativePreset(data.json,{name:data.name});
+        choose({name:data.name,value:result.preset},report(result.stripped,result.warnings));
+      });
+      const actions=row(file);
+      if(slot==='old'){
+        const load=box.button('old-history','从快照选择',async()=>{
+          library.value='';choose(null);
+          const first=await history.page(doc.id);guard();
+          const {revision}=first;
+          function append(page){
+            for(const item of page.rows){
+              const name=new Date(item.time).toLocaleString()+' · '+item.label+' · '+item.reason;
+              const use=box.button('old-snapshot','选择快照',async()=>{
+                const {value}=await history.load(item,revision);
+                choose({name,value,revision});
+              });
+              use.dataset.cpSnapshot=String(item.id);
+              selected.append(row(raw('span',name),use));
+            }
+            if(page.next){
+              const more=box.button('more-history','加载更多',async()=>{
+                const next=await history.page(doc.id,{before:page.next,revision});
+                guard();more.remove();append(next);
+              });
+              selected.append(more);
+            }
+          }
+          if(!first.rows.length)selected.append(info('暂无预设快照'));
+          append(first);
+        });
+        actions.append(load,box.button('clear-old','不使用旧原件',()=>{library.value='';choose(null);}));
+      }
+      panel.append(label('选择预设',library),actions,selected);
+      return panel;
+    }
+    const preview=box.button('preview-migration','预览差异',()=>{
+      const {old,current}=sources;
+      if(!current)throw Error('请先选择新原件。');
+      showDifferences(ctx,box,work,current.value,old?.value ?? null,{migration:true,apply:async next=>{
+        if(old?.revision)await history.checkRevision(old.revision);
+        guard();
+        for(const source of [old,current]){
+          if(source?.fromLibrary && !sameValue(find(lib().chatPresets,source.value.id),source.value))
+            throw Error('chatPreset.stale');
+        }
+        if(!sameValue(doc,next))await ctx.commit(next,'预设版本迁移');
+      }});
+    },true);
+    box.body.append(row(badge(t('个人稿'),'soft'),raw('strong',doc.name)),
+      info('没有旧原件时，每一处差异都需手动选择。'),
+      group(selectSource('old','旧原件'),selectSource('current','新原件')),
+      el('div','cp-dialog-foot',preview),work);
   }
   async function sync(ctx){
     const {doc,identity}=ctx,db=root.TALibraryDB,bridge=root.nijanDesktop;
@@ -544,46 +753,12 @@
       }catch{ui().toast(t('未能保存本机同步基线，请重新读取文件。'),{kind:'warning'});}
     }
     function differences(disk,base,stripped,verify,prior){
-      ctx.guard();
-      const preview=comparison(doc,disk,base,prior ?? undefined),choices=Object.create(null);
-      const changes=el('div','stack'),summary=info('chatPreset.changes',{count:preview.changes.length});
-      work.replaceChildren(report(stripped),summary,changes);
-      const labels={rawParams:'采样与上下文',prompts:'提示块',prompt_order:'作用域顺序'};
-      const sides={local:'本地变更',disk:'磁盘变更',conflict:'两侧冲突'};
-      const downloads=[doc,disk,base].map(source=>source && (()=>download(protectedCopy(source,doc),ctx.guard)));
-      for(const [section,title] of Object.entries(labels)){
-        const rows=preview.changes.filter(c=>c.section===section);
-        if(!rows.length)continue;
-        changes.append(el('h3',null,t(title)));
-        for(const change of rows){
-          const {key,id,kind,locked,protection}=change;
-          const selected=protection?'':locked?'local':kind==='conflict'?'':kind;
-          const options=[['',t('请选择')],['local',t('保留本地')]];
-          if(compare.canUseDisk(change))options.push(['disk',t('采用磁盘')]);
-          const choice=menu('choice',options,selected);
-          choice.dataset.cpChange=key;choice.disabled=locked && !protection;
-          if(selected)choices[key]=selected;
-          choice.onchange=()=>{choices[key]=choice.value;};
-          const detail=el('details','cp-version',el('summary',null,
-            badge(t(sides[kind]),kind==='conflict'?'danger':kind==='disk'?'warn':'ok'),' ',raw('strong',id)),
-            diff(change.local,change.disk,{extensions:key==='rawParams/extensions',base:change.base,downloads}));
-          if(protection)changes.append(info(protection==='anchor'?'私密块原位置已失效，请保留本地或重新定位后比对。':
-            protection==='relocated'?'私密块已重新定位。请核对新位置和磁盘变更，再选择保留哪个版本。':
-            protection==='omitted'?'采用磁盘可能丢失本地导出时排除的字段，请确认保留哪个版本。':
-            protection==='visibility'?'不送模标记发生变化，请确认要保留的版本。':'磁盘与私密块标识冲突，请核对正文和顺序。'));
-          changes.append(row(detail,choice,locked?badge(t('已锁定'),'warn'):null));
-        }
-      }
-      function merged(){ctx.guard();return compare.merge(preview,choices);}
-      work.append(el('div','cp-dialog-foot',box.button('merge-export','导出合并结果',()=>download(merged(),ctx.guard)),
-        box.button('merge','合并到本地',async()=>{
-          const next=merged();
-          const binding=verify && await verify(next);
-          ctx.guard();box.signal.throwIfAborted();
-          if(!sameValue(doc,next))await ctx.commit(next,'比对与同步');
-          if(binding)await remember(binding);
-          box.close();
-        },true)));
+      showDifferences(ctx,box,work,disk,base,{stripped,prior:prior ?? undefined,apply:async next=>{
+        const binding=verify && await verify(next);
+        ctx.guard();box.signal.throwIfAborted();
+        if(!sameValue(doc,next))await ctx.commit(next,'比对与同步');
+        if(binding)await remember(binding);
+      }});
     }
     let offlineBase=null;
     const offline=el('section','cp-source stack',
@@ -689,5 +864,155 @@
         path.value=folder;await inspect('');
       }),box.button('connect','读取目录',()=>inspect(remembered.path===path.value?remembered.user:''))),operations);
   }
-  root.TAChatPresetTools={stitch,structure,revise,sync,configure};
+  const inventory=root.TAChatPresetAssets;
+  function regexTrial(box,items){
+    const runner=root.TARegexRunner.createRunner();
+    const select=menu('asset-trial',items.map(a=>[a.key,(a.name || t('未命名脚本'))+' · '+a.key]));
+    const sample=input('asset-sample','','textarea'),result=el('div','cp-diff');
+    result.setAttribute('role','status');
+    const active=()=>items[select.selectedIndex].script;
+    let generation=0;
+    function cancel(){
+      generation++;runner.cancel();result.replaceChildren();
+    }
+    box.signal.addEventListener('abort',cancel,{once:true});
+    sample.oninput=cancel;
+    select.onchange=()=>{
+      cancel();
+      const script=active();
+      // The example generator is a hint only. Bound its text heuristics too.
+      sample.value=script.findRegex.length>4096?'':root.TARegexWorkshop.exampleForScript(script,t);
+    };
+    select.onchange();
+    const run=action('run-asset','离线试跑',async()=>{
+      cancel();
+      const ticket=generation,{findRegex,replaceString}=active();
+      result.append(info('正在试跑…'));
+      try{
+        const [out]=await runner.run(findRegex,[sample.value],replaceString);
+        if(ticket!==generation)return;
+        if(!out.ok)result.replaceChildren(info(out.error));
+        else result.replaceChildren(info(out.miss?'未匹配':'替换结果'),raw('pre',out.replaced));
+      }catch(error){
+        if(ticket===generation)result.replaceChildren(info(error.message));
+      }
+    },true);
+    const panel=el('section','cp-source stack',group(label('试跑规则',select),label('输入样例',sample)),
+      row(run,action('stop-asset','取消试跑',cancel)),result);
+    return {panel,cancel,select(key){select.value=key;select.onchange();}};
+  }
+
+  async function commitAssets(live,next,targets,reason){
+    const chatPresetSnapshots=live===next.preset?[]:[root.TAChatPresetHistory.createSnapshot(live,t(reason))];
+    const chatPresets=lib().chatPresets.map(p=>p===live?next.preset:p);
+    // commitWorks creates pre-images for the affected workshop rows and
+    // forwards both history families to one commitLibrary transaction.
+    await root.TAHistory.commitWorks({...lib(),chatPresets,regexScripts:next.regexScripts},
+      targets.map(item=>['regexScripts',item]),{reason:t(reason),historyRequired:true,chatPresetSnapshots});
+  }
+
+  // Keep only the last receipt in this window so dismissing a dialog during a
+  // save cannot strand an extraction. Draft and library guards still apply.
+  let extraction;
+  async function undoAssets(record){
+    if(record!==extraction || owner()!==record.identity)throw Error('chatPreset.stale');
+    const {receipt}=record,current=find(lib().chatPresets,receipt.expected.id);
+    const restored=inventory.undoExtraction(current,lib().regexScripts,receipt);
+    const targets=[];
+    for(const {before,after} of receipt.edits){
+      if(before)targets.push(after);
+      else if(root.TALibraryActions.plan(lib(),'regexScripts',after.id,false).refs.length)
+        throw Error('chatPreset.stale');
+    }
+    // New rows disappear. Version history is only meaningful for surviving
+    // rows, and an insert-only undo also works in the legacy store.
+    await commitAssets(current,restored,targets,'撤销本次提取');
+    extraction=null;
+    if(ui().state.route==='prompts')ui().renderStage();
+  }
+  function extractionResult(ctx){
+    if(extraction && extraction.identity!==ctx.identity)extraction=null;
+    const record=extraction;
+    if(!record || !core.sameId(record.receipt.expected.id,ctx.doc.id))return null;
+    const result=row(info('chatPreset.extracted',{count:record.receipt.edits.length}),
+      action('undo-last-extract','撤销本次提取',()=>{ctx.guard();return undoAssets(record);}),
+      action('dismiss-extract','关闭',()=>{if(extraction===record)extraction=null;result.remove();}));
+    result.classList.add('cp-source');
+    return result;
+  }
+
+  function assets(ctx,doc=ctx.doc){
+    const {items,scripts}=inventory.inventory(doc.rawParams);
+    const box=modal('扩展资产','assets',doc.name),list=el('div','cp-asset-list');
+    const usable=items.filter(item=>item.script),rows=[];
+    if(!items.length && !scripts.length){box.body.append(info('没有配套正则或内嵌脚本。'));return;}
+    if(scripts.length)box.body.append(scriptSummary(scripts,false));
+    const trial=usable.length?regexTrial(box,usable):null;
+    const short=s=>s.length>320?s.slice(0,320).replace(/[\uD800-\uDBFF]$/,'')+'…':s;
+    const summary=el('div','stack');
+    const warning=()=>el('p','cp-double-warning',t('保留预设内原件并同步为酒馆全局正则时，同一规则会执行两次。'));
+    const selected=()=>rows.filter(r=>r.control.checked).map(({item,policy,matches})=>{
+      const target=policy?.selectedOptions[0]?.dataset.target;
+      return {key:item.key,action:policy?.value ?? 'new',target:target==null?undefined:matches[Number(target)].id};
+    });
+    function update(){
+      const choices=selected(),count=action=>choices.filter(c=>c.action===action).length;
+      summary.replaceChildren(info('chatPreset.extractCounts',{add:count('new'),overwrite:count('overwrite'),skip:count('skip')}));
+    }
+    for(const item of items){
+      const {key,path,index,script}=item;
+      const card=el('article','cp-source stack'),heading=row(raw('code',path+(index<0?'':'['+index+']')),
+        info('chatPreset.bytes',{bytes:item.bytes}));
+      card.dataset.cpAsset=key;card.append(heading);list.append(card);
+      if(!script){card.append(raw('strong',item.name),info(item.error));continue;}
+      const title=raw('strong',item.name || t('未命名脚本'));
+      if(ctx){
+        const control=input('asset-select','','checkbox');control.dataset.asset=key;
+        const matches=structuredClone(inventory.duplicates(script,lib().regexScripts));
+        heading.prepend(el('label','check',control,title));
+        let policy;
+        if(matches.length){
+          policy=menu('asset-policy',[['skip',t('跳过')],['new',t('另存新条')]]);
+          matches.forEach((m,i)=>{
+            const option=new Option(t('覆盖')+' · '+m.scriptName+' · '+m.id,'overwrite');
+            option.dataset.target=String(i);option.dataset.noTranslate='';policy.add(option);
+          });
+          policy.onchange=update;
+          card.append(label('工坊中有相同 ID 或相同查找和替换内容',policy));
+        }
+        rows.push({item,control,matches,policy});
+        control.onchange=()=>{if(control.checked)trial.select(key);else trial.cancel();update();};
+      }else heading.prepend(title);
+      heading.append(badge(t(script.disabled?'已禁用':'已启用'),script.disabled?'soft':'ok'),
+        raw('code','placement '+JSON.stringify(script.placement)));
+      if(script.stId!=null)heading.append(raw('code','ID '+script.stId));
+      if(Object.keys(script.stExtras ?? {}).length)heading.append(badge(t('含扩展字段'),'warn'));
+      card.append(group(el('div','cp-diff',info('查找'),raw('pre',short(script.findRegex))),
+        el('div','cp-diff',info('替换'),raw('pre',short(script.replaceString)))));
+    }
+    if(items.length)box.body.append(list);
+    if(!trial)return;
+    box.body.append(trial.panel);
+    if(!ctx)return;
+    const remove=check('remove-assets','提取后同时从本预设移除已提取项',false,update);
+    update();
+    const extract=box.button('extract','提取到正则工坊',async()=>{
+      trial.cancel();
+      const live=ctx.guard(),choices=selected();
+      for(const {item,matches,control} of rows){
+        if(control.checked && !sameValue(matches,inventory.duplicates(item.script,lib().regexScripts)))
+          throw Error('chatPreset.stale');
+      }
+      const next=inventory.planExtraction(live,lib().regexScripts,choices,remove.querySelector('input').checked);
+      const {receipt}=next;
+      await commitAssets(live,next,receipt.edits.flatMap(e=>e.before?[e.before]:[]),'提取到正则工坊');
+      const record=extraction={identity:ctx.identity,receipt};
+      if(ui().state.route==='prompts')ui().renderStage();
+      const undo=box.button('undo-extract','撤销本次提取',async()=>{await undoAssets(record);box.close();});
+      box.body.replaceChildren(info('chatPreset.extracted',{count:receipt.edits.length}),summary,warning(),
+        el('div','cp-dialog-foot',undo));
+    },true);
+    box.body.append(remove,summary,warning(),el('div','cp-dialog-foot',extract));
+  }
+  root.TAChatPresetTools={stitch,structure,revise,sync,configure,migrate,assets,extractionResult};
 })(globalThis);

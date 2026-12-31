@@ -21,6 +21,40 @@ namespace TAChatPresetStitch {
     return scope;
   }
   export type Block={prompt:Prompt;source:string;enabled:boolean;locked:boolean;noSend:boolean};
+  export function referencingScopes(id:Id,...documents:(Document|null)[]){
+    const ids:Id[]=[];
+    for(const doc of documents)for(const row of doc?.prompt_order ?? []){
+      if(!includes(ids,row.character_id) && row.order.some(ref=>sameId(ref.identifier,id)))ids.push(row.character_id);
+    }
+    return ids;
+  }
+  // Selection follows the source order, independent of the order of prompt
+  // definitions in the JSON. Visual headings never imply exclusive behavior.
+  function sourceGroups(doc:Document,blocks:Block[]){
+    const config=TAChatPresetUIMeta.read(doc).scope;
+    const byId=new Map(blocks.map(b=>[String(b.prompt.identifier),b]));
+    type Group={id:Id;name:string;blocks:Block[]};
+    const groups:Group[]=[],members=new Map<string,Group>();
+    for(const {id,name,members:ids} of config?.groups ?? []){
+      const group:Group={id,name,blocks:[]};
+      for(const member of ids)members.set(String(member),group);
+      groups.push(group);
+    }
+    let visual:Group|undefined;
+    const order=doc.prompt_order.length?scopeOf(doc).order:doc.prompts;
+    for(const ref of order){
+      const key=String(ref.identifier),block=byId.get(key);
+      if(!block)continue;
+      byId.delete(key);
+      if(isSeparator(block.prompt)){
+        if(!config){
+          visual={id:block.prompt.identifier,name:block.prompt.name!,blocks:[]};
+          groups.push(visual);
+        }
+      }else (config?members.get(key):visual)?.blocks.push(block);
+    }
+    return groups.filter(g=>g.blocks.length);
+  }
   export function extractSourceBlocks(source:unknown){
     if(typeof source==='string'){
       try{source=JSON.parse(source);}catch{check(false);}
@@ -60,7 +94,7 @@ namespace TAChatPresetStitch {
       blocks.push({prompt,source:sourceName,enabled:row?.enabled ?? prompt.enabled ?? true,
         locked:includes(doc.meta.lockedIdentifiers,prompt.identifier),noSend:includes(doc.meta.noSendIdentifiers,prompt.identifier)});
     }
-    return {blocks,markers,stripped};
+    return {blocks,markers,stripped,groups:sourceGroups(doc,blocks),rawParams:doc.rawParams};
   }
 
   type Options={scopeId:Id;anchor:'before'|'after'|'at_depth';anchorId?:Id;depth?:number;order?:number;
@@ -112,7 +146,12 @@ namespace TAChatPresetStitch {
     }
     scope.order.splice(position,0,...changes.map(c=>c.row));
     check(valid(next));
-    return {scopeId,anchor,changes,original:JSON.stringify(target),next};
+    const crossScopeImpacts=changes.flatMap(({id,before})=>{
+      if(!before)return [];
+      const scopeIds=referencingScopes(id,target).filter(other=>!sameId(other,scopeId));
+      return scopeIds.length?[{id,name:before.name || String(id),scopeIds}]:[];
+    });
+    return {scopeId,anchor,changes,crossScopeImpacts,original:JSON.stringify(target),next};
   }
   export function applyStitch(target:Document,plan:ReturnType<typeof planStitch>){
     check(JSON.stringify(target)===plan.original,'chatPreset.stale');

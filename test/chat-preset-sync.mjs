@@ -47,6 +47,166 @@ test('parameter, prompt and scope comparisons are three-way, order-aware and ID-
   assert.throws(()=>sync.plan(local,disk,base),{code:'chatPreset.invalid'});
 });
 
+function extended(value){
+  const doc=original();
+  if(value!==undefined)doc.rawParams.extensions=value;
+  return doc;
+}
+test('extension addresses do not collide with literal slashes or empty strings and never split array members',()=>{
+  const base=extended({'vendor/ns':[0,'00'],'':0,x:0,v:{a:0,b:1},nested:[{a:1},{b:2}]});
+  base.rawParams['extensions/x']=1;base.rawParams['vendor/ns']=true;
+  const local=structuredClone(base),disk=structuredClone(base);
+  local.rawParams.extensions.x=1;
+  local.rawParams.extensions.v={b:1,a:0};
+  disk.rawParams['extensions/x']=2;disk.rawParams['vendor/ns']=false;
+  disk.rawParams.extensions['vendor/ns'].reverse();disk.rawParams.extensions.nested.reverse();
+  delete disk.rawParams.extensions[''];
+  const preview=sync.plan(local,disk,base);
+  assert.deepEqual(preview.changes.map(c=>c.path),[
+    ['rawParams','extensions/x'],['rawParams','vendor/ns'],['rawParams','extensions','vendor/ns'],
+    ['rawParams','extensions',''],['rawParams','extensions','x'],['rawParams','extensions','nested'],
+  ]);
+  assert.equal(new Set(preview.changes.map(c=>c.key)).size,6);
+  assert.equal(preview.changes[4].key,'rawParams/extensions/x');
+  const expected=structuredClone(disk.rawParams);
+  expected.extensions.x=1;
+  assert.deepEqual(sync.merge(preview).rawParams,expected);
+  const choices=Object.fromEntries(preview.changes.map(c=>[c.key,c.path.length===2?'local':'disk']));
+  const next=sync.merge(preview,choices);
+  assert.equal(next.rawParams['extensions/x'],1);
+  assert.deepEqual(next.rawParams.extensions,disk.rawParams.extensions);
+});
+
+test('presence bits distinguish missing, null, empty containers and removal of the last child',()=>{
+  for(const before of [undefined,null,{},[],0,false,'',{key:null}]){
+    for(const after of [undefined,null,{},[],0,false,'',{key:null}]){
+      const local=extended(before),disk=extended(after);
+      const plan=sync.plan(local,disk,local);
+      const same=JSON.stringify(before)===JSON.stringify(after);
+      assert.equal(plan.changes.length,same?0:1);
+      if(!same){
+        const [c]=plan.changes;
+        const child=[before,after].some(x=>x?.key===null) &&
+          [before,after].every(x=>x===undefined || x && typeof x==='object' && !Array.isArray(x));
+        assert.deepEqual(c.path,child?['rawParams','extensions','key']:['rawParams','extensions']);
+        assert.deepEqual([c.localPresent,c.diskPresent,c.basePresent],
+          [before,after,before].map(v=>child?v?.key===null:v!==undefined));
+        assert.equal(c.kind,'disk');
+        assert.deepEqual(sync.merge(plan,{[c.key]:'local'}),local);
+      }
+      assert.deepEqual(sync.merge(plan).rawParams,disk.rawParams);
+    }
+  }
+  const base=extended({a:null,b:[]}),local=extended({a:{},b:[]});
+  for(const value of [null,[],false,1,'vendor']){
+    const plan=sync.plan(local,extended(value),base);
+    assert.deepEqual(plan.changes.map(c=>[c.key,c.kind]),[['rawParams/extensions','conflict']]);
+    assert.throws(()=>sync.merge(plan),{code:'sync.unresolved'});
+    assert.deepEqual(sync.merge(plan,{'rawParams/extensions':'disk'}).rawParams.extensions,value);
+  }
+  const parent=sync.plan(extended({x:1}),extended({x:2}),extended([]));
+  assert.equal(parent.changes[0].key,'rawParams/extensions');
+  const empty=sync.plan(extended({}),extended(),base);
+  assert.deepEqual(empty.changes.map(c=>c.key),['rawParams/extensions']);
+  assert.equal(Object.hasOwn(sync.merge(empty,{'rawParams/extensions':'disk'}).rawParams,'extensions'),false);
+});
+
+test('two-way migration never chooses unilateral additions or deletions, even on locked IDs',()=>{
+  const local=extended({local:null}),disk=extended({remote:[]});
+  delete local.rawParams.top_p;delete disk.rawParams.temperature;
+  local.prompts.pop();disk.prompts.shift();local.prompt_order.pop();disk.prompt_order.shift();
+  disk.meta.activeScopeId='00';
+  local.meta.lockedIdentifiers=[0];
+  const preview=sync.plan(local,disk,null);
+  assert.equal(preview.changes.length,8);
+  for(const change of preview.changes){
+    assert.equal(change.kind,'conflict');
+    assert.equal(change.basePresent,false);
+    assert.notEqual(change.localPresent,change.diskPresent);
+    const all=Object.fromEntries(preview.changes.map(c=>[c.key,'local']));
+    assert.deepEqual(sync.merge(preview,all),local);
+    delete all[change.key];assert.throws(()=>sync.merge(preview,all),{code:'sync.unresolved'});
+    if(change.locked)assert.throws(()=>sync.merge(preview,{...all,[change.key]:'disk'}),{code:'chatPreset.locked'});
+  }
+});
+
+test('public projection protects just the omitted children, including helper scripts and private group references',()=>{
+  for(const stripScripts of [true,false]){
+    const local=privatePreset();
+    local.rawParams.extensions.quilvori_preset_ui={version:1,scopes:[{scopeId:0,toggleableIdentifiers:[0]}]};
+    const binding=sync.binding(local,core.exportNativePreset(local,{excludeUnsafeExtensions:true,stripScripts}),{stripScripts});
+    const disk=structuredClone(binding.base);
+    assert.deepEqual(disk.rawParams.extensions,{keep:1});
+    disk.rawParams.extensions={keep:2,copy:'new',tavern_helper:null,quilvori_preset_ui:{}};
+    const plan=sync.plan(local,disk,binding.base,binding);
+    const protectedRows=plan.changes.filter(c=>c.protection==='omitted');
+    assert.deepEqual(protectedRows.map(c=>c.id),['copy','tavern_helper','quilvori_preset_ui']);
+    assert.ok(protectedRows.every(c=>c.kind==='conflict' && c.path.length===3 && c.localPresent && !c.basePresent));
+    assert.equal(plan.changes.find(c=>c.id==='keep').kind,'disk');
+    assert.throws(()=>sync.merge(plan),{code:'sync.unresolved'});
+    const choices=Object.fromEntries(protectedRows.map(c=>[c.key,'local']));
+    const next=sync.merge(plan,choices);
+    assert.deepEqual(next.rawParams.extensions,{...local.rawParams.extensions,keep:2});
+    assert.deepEqual(sync.merge(plan,{...choices,'rawParams/extensions/copy':'disk'}).rawParams.extensions,
+      {...next.rawParams.extensions,copy:'new'});
+  }
+  const local=extended({keep:1,tavern_helper:['x']});
+  const options={stripScripts:true},base=core.stripExtensionScripts(local).preset;
+  const disk=extended({keep:3,tavern_helper:['y']});
+  const preview=sync.plan(local,disk,base,options);
+  assert.equal(preview.changes.find(c=>c.id==='tavern_helper').protection,'omitted');
+  assert.deepEqual(sync.merge(preview,{'rawParams/extensions/tavern_helper':'local'}).rawParams.extensions,
+    {keep:3,tavern_helper:['x']});
+});
+
+test('20 MiB unchanged extension has no body in the change list and survives migration',t=>{
+  const payload='x'.repeat(20*1024*1024),local=extended({payload,changed:1});
+  const disk=extended({payload,changed:2});
+  const start=performance.now(),rss=process.memoryUsage().rss;
+  const preview=sync.plan(local,disk,local);
+  const middle=performance.now();
+  const next=sync.merge(preview),end=performance.now();
+  t.diagnostic('20 MiB plan '+Math.round(middle-start)+' ms, merge '+Math.round(end-middle)+
+    ' ms, RSS delta '+Math.round((process.memoryUsage().rss-rss)/1048576)+' MiB');
+  assert.deepEqual(preview.changes.map(c=>c.path),[['rawParams','extensions','changed']]);
+  assert.ok(JSON.stringify(preview.changes).length<1024);
+  assert.equal(next.rawParams.extensions.payload,payload);
+  assert.equal(next.rawParams.extensions.changed,2);
+  assert.equal(local.rawParams.extensions.changed,1);
+});
+
+test('unchanged orders still expose shared impacts, broken references and optional non-destructive cleanup',()=>{
+  const config={version:1,vendor:[1],scopes:[
+    {scopeId:'0',extra:1,toggleableIdentifiers:[0,'00'],groups:[{id:0,name:'Both',members:['0','00'],unknown:42}],
+      presets:[{id:0,name:'Mixed',enable:[0],disable:['00']}]},
+    {scopeId:42,toggleableIdentifiers:[],groups:[],presets:[]},
+  ]};
+  const local=extended({quilvori_preset_ui:config,unknown:[1,0]});
+  const disk=structuredClone(local);disk.prompts.pop();
+  const preview=sync.plan(local,disk,local);
+  assert.deepEqual(preview.changes.map(c=>[c.key,c.affectedScopes]),[['prompts/00',[0,'00']]]);
+  const next=sync.merge(preview);
+  const issues=sync.auditReferences(next);
+  assert.deepEqual(issues.map(r=>r.field),['order','order','toggleableIdentifiers','members','disable','scope']);
+  const cleaned=sync.cleanReferences(next),scope=cleaned.rawParams.extensions.quilvori_preset_ui.scopes[0];
+  assert.deepEqual(scope.groups,[{id:0,name:'Both',members:['0'],unknown:42}]);
+  assert.deepEqual(scope.presets,[{id:0,name:'Mixed',enable:[0],disable:[]}]);
+  assert.deepEqual(scope.toggleableIdentifiers,[0]);assert.equal(scope.extra,1);
+  assert.deepEqual(cleaned.rawParams.extensions.unknown,[1,0]);
+  assert.deepEqual(cleaned.prompt_order.map(s=>s.order),[[{identifier:'0'}],[]]);
+  assert.deepEqual(sync.auditReferences(cleaned),[]);
+  assert.deepEqual(next.rawParams.extensions.quilvori_preset_ui,config);
+  for(const extra of [{marker:true},{content:' ',name:'━━ Divider'}]){
+    const retyped=structuredClone(cleaned);Object.assign(retyped.prompts[0],extra);
+    assert.deepEqual(sync.auditReferences(retyped).map(r=>r.reason),['fixed','fixed','fixed']);
+    const safe=sync.cleanReferences(retyped);
+    assert.deepEqual(safe.prompt_order,retyped.prompt_order);
+    assert.deepEqual(safe.rawParams.extensions.quilvori_preset_ui.scopes[0],{scopeId:'0',extra:1,groups:[],presets:[],toggleableIdentifiers:[]});
+  }
+  const future=structuredClone(next);future.rawParams.extensions.quilvori_preset_ui.version=2;
+  assert.deepEqual(sync.cleanReferences(future).rawParams,future.rawParams);
+});
+
 const file='Rain.json';
 const ok=result=>{assert.equal(result.ok,true,JSON.stringify(result));return result;};
 const clean=result=>{assert.doesNotMatch(JSON.stringify(result),/DEVICE_/);return ok(result);};
@@ -341,7 +501,7 @@ test('missing anchors, removed scopes, disk re-use and visibility changes requir
     ['prompt_order/00',(_doc,disk)=>disk.prompt_order[1].order.reverse()],
     ['prompts/00',(_doc,disk)=>disk.prompts.shift()],
     ['prompts/0',(_doc,disk)=>disk.prompts.push({identifier:'0',content:'other'})],
-    ['rawParams/extensions',(_doc,disk)=>disk.rawParams.extensions.copy='external replacement'],
+    ['rawParams/extensions/copy',(_doc,disk)=>disk.rawParams.extensions.copy='external replacement'],
     ['prompt_order/00',(doc,disk)=>{
       doc.prompt_order[1].order.push(doc.prompt_order[1].order.shift());
       disk.prompt_order[1].order.shift();

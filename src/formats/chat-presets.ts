@@ -192,8 +192,8 @@ namespace TAChatPresets {
   const helperKeys=new Set(['tavern_helper','tavernhelper','tavernhelper_scripts','tavern_helper_scripts',
     'tavern_helper_console','tavernhelper_console','transam_console']);
   const scriptKey=(key:string)=>helperKeys.has(key.toLowerCase());
-  const byteCount=(value:unknown)=>new TextEncoder().encode(JSON.stringify(value)).length;
-  function scriptAssets(raw:Fields){
+  const byteCount=(value:unknown)=>TAChatPresetHistory.jsonBytes(value);
+  export function scriptAssets(raw:Fields){
     const ext=object(raw.extensions)?raw.extensions:{};
     return [raw,ext].flatMap((owner,i)=>Object.entries(owner).filter(([key])=>scriptKey(key)).map(([key,value])=>{
       const scripts=Array.isArray(value)?value:object(value) && Array.isArray(value.scripts)?value.scripts:[];
@@ -220,7 +220,8 @@ namespace TAChatPresets {
         if((row.enabled ?? p.enabled ?? true) && !p.marker && !SYSTEM_MARKER_IDS.some(key=>sameId(key,id)) &&
           p.content?.trim() && (!p.injection_trigger?.length || p.injection_trigger.includes('normal')))active++;
       }
-      const regex=object(ext) && Array.isArray(ext.regex_scripts)?ext.regex_scripts.length:0;
+      const regex=(object(ext) && Array.isArray(ext.regex_scripts)?ext.regex_scripts.length:0)+
+        (Array.isArray(preset.rawParams.regex_scripts)?preset.rawParams.regex_scripts.length:0);
       return {kind:'preset',...decoded,active,regex,scripts:scriptAssets(preset.rawParams)} as const;
     }catch{return {kind:'invalid'} as const;}
   }

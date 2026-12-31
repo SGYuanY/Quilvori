@@ -5,18 +5,24 @@ namespace TAChatPresetSync {
   type Id=TAChatPresets.Id;
   type Section='rawParams'|'prompts'|'prompt_order';
   type Side='local'|'disk';
-  type Change={key:string;section:Section;id:Id;kind:Side|'conflict';local:unknown;disk:unknown;base:unknown;locked:boolean;
+  type Change={key:string;path:string[];section:Section;id:Id;kind:Side|'conflict';local:unknown;disk:unknown;base:unknown;locked:boolean;
+    localPresent:boolean;diskPresent:boolean;basePresent:boolean;affectedScopes?:Id[];
     protection?:'visibility'|'private'|'anchor'|'relocated'|'omitted'};
   const {sameId,valid}=TAChatPresets;
   function check(value:unknown,code='chatPreset.invalid'):asserts value{
     if(!value)throw Object.assign(Error(code),{code});
   }
-  function canonical(value:unknown):unknown{
-    if(Array.isArray(value))return value.map(canonical);
-    if(!value || typeof value!=='object')return value;
-    const record=value as Record<string,unknown>;
-    return Object.fromEntries(Object.keys(record).sort().map(k=>[k,canonical(record[k])]));
+  // Compare validated JSON without copying large script strings into signatures.
+  function equal(a:unknown,b:unknown):boolean{
+    if(a===b)return true;
+    if(Array.isArray(a))return Array.isArray(b) && a.length===b.length && a.every((v,i)=>equal(v,b[i]));
+    if(!record(a) || !record(b))return false;
+    const keys=Object.keys(a);
+    return keys.length===Object.keys(b).length && keys.every(k=>Object.hasOwn(b,k) && equal(a[k],b[k]));
   }
+  // Legacy simple keys remain stable. A literal slash goes in a disjoint
+  // namespace so even a raw parameter named "extensions/x" is unambiguous.
+  const address=(path:string[])=>path.some(k=>k.includes('/'))?'@'+JSON.stringify(path):path.join('/');
   // Normalize only the identifiers defined by ST, never vendor extensions.
   function comparable(section:Section,value:unknown){
     if(value===undefined || section==='rawParams')return value;
@@ -29,7 +35,8 @@ namespace TAChatPresetSync {
       order:scope.order.map(row=>({...row,identifier:String(row.identifier)}))};
   }
   type View=Pick<Document,'rawParams'|'prompts'|'prompt_order'>;
-  function collect(doc:View,section:Section):Map<string,unknown>{
+  function collect(doc:View,section:Section|'extensions'):Map<string,unknown>{
+    if(section==='extensions')return new Map(Object.entries(doc.rawParams.extensions as Fields ?? {}));
     if(section==='rawParams')return new Map(Object.entries(doc.rawParams));
     if(section==='prompts')return new Map(doc.prompts.map(p=>[String(p.identifier),p]));
     return new Map(doc.prompt_order.map(row=>[String(row.character_id),row]));
@@ -123,6 +130,13 @@ namespace TAChatPresetSync {
   }
   type Fields=Record<string,unknown>;
   const record=(v:unknown):v is Fields=>v!==null && typeof v==='object' && !Array.isArray(v);
+  export function splitExtensions(...docs:(View|null)[]){
+    const [local,disk]=docs;
+    const populated=(doc:View|null|undefined)=>record(doc?.rawParams.extensions) && Object.keys(doc.rawParams.extensions).length>0;
+    // With no remaining children, missing vs {} is itself a parent change.
+    return (populated(local) || populated(disk)) &&
+      docs.every(doc=>!doc || !Object.hasOwn(doc.rawParams,'extensions') || record(doc.rawParams.extensions));
+  }
   // Restore only keys deliberately absent from the public projection. A vendor
   // edit in the same object must not erase a locally excluded console or copy.
   function preserveFields(local:Fields,visible:Fields,next:Fields){
@@ -180,7 +194,7 @@ namespace TAChatPresetSync {
         if(target)preserveFields(row,projected,target);
     }
   }
-  export function plan(local:Document,disk:Document,base:Document|null=null,options:Policy={}){
+  function compare(local:Document,disk:Document,base:Document|null,options:Policy){
     check(valid(local) && valid(disk) && (base===null || valid(base)));
     const {projectionVersion,privateIdentifiers,includePrivate=false,stripScripts=false,excluded}=options;
     check(projectionVersion===undefined || projectionVersion===1);
@@ -198,47 +212,111 @@ namespace TAChatPresetSync {
     const refs=anchors(local),changes:Change[]=[];
     const hasPrompt=(doc:Document|null,id:Id)=>doc?.prompts.some(p=>sameId(p.identifier,id));
     const conflicts=anchorConflicts(local,disk,base,refs,excluded?.anchors ?? []);
-    for(const section of ['rawParams','prompts','prompt_order'] as const){
-      const signature=(value:unknown)=>JSON.stringify(canonical(comparable(section,value)));
-      const left=collect(visible,section),right=collect(disk,section),ancestor=common?collect(common,section):new Map<string,unknown>();
-      const original=collect(local,section);
+    const split=splitExtensions(local,disk,base);
+    for(const level of ['rawParams','extensions','prompts','prompt_order'] as const){
+      if(level==='extensions' && !split)continue;
+      const section=level==='extensions'?'rawParams':level;
+      const left=collect(visible,level),right=collect(disk,level),ancestor=common?collect(common,level):new Map<string,unknown>();
+      const original=collect(local,level);
       for(const id of new Set([...original.keys(),...right.keys()])){
+        if(split && level==='rawParams' && id==='extensions')continue;
         const a=left.get(id),b=right.get(id),c=ancestor.get(id);
-        const first=signature(a),second=signature(b);
+        const first=comparable(section,a),second=comparable(section,b),different=!equal(first,second);
         const locked=section==='prompts' && contains(local.meta.lockedIdentifiers,id);
         let protection:Change['protection'];
         if(section==='prompts'){
           const secret=contains(hidden,id),wasPrivate=contains(prior,id);
           if(secret!==wasPrivate && (wasPrivate || hasPrompt(base,id)))protection='visibility';
-          else if(secret && (b!==undefined || includePrivate && c!==undefined) && first!==second)protection='private';
+          else if(secret && (b!==undefined || includePrivate && c!==undefined) && different)protection='private';
           else protection=conflicts.prompts.get(id);
         }else if(section==='prompt_order'){
           const scope=original.get(id) as TAChatPresets.Scope|undefined;
           const destination=b as TAChatPresets.Scope|undefined;
           const anchor=conflicts.scopes.get(id);
           const here=refs.filter(r=>sameId(r.scopeId,id));
-          if(anchor==='anchor' || !anchor && scope && first!==second && here.length &&
+          if(anchor==='anchor' || !anchor && scope && different && here.length &&
               !reinsert(scope,destination,here))protection='anchor';
-          if(!protection && destination?.order.some(r=>contains(hidden,r.identifier)) && first!==second)
+          if(!protection && destination?.order.some(r=>contains(hidden,r.identifier)) && different)
             protection='private';
-          if(!protection && scope && scope!==a && first!==second){
+          if(!protection && scope && scope!==a && different){
             for(const {row,shown,target} of excludedRows(scope,a as TAChatPresets.Scope,destination)){
               if(!target || collides(row,shown,target)){protection='omitted';break;}
             }
           }
           if(!protection)protection=anchor;
         }
-        if(!protection && first!==second && collides(original.get(id),a,b))protection='omitted';
-        if(first===second && !protection)continue;
-        const parent=signature(c),kind=protection?'conflict':first===parent?'disk':second===parent?'local':'conflict';
-        changes.push({key:section+'/'+id,section,id,local:original.get(id),disk:b,base:c,kind,locked,
+        if(!protection && different && collides(original.get(id),a,b))protection='omitted';
+        if(!different && !protection)continue;
+        const parent=comparable(section,c);
+        const kind=!base || protection?'conflict':equal(first,parent)?'disk':equal(second,parent)?'local':'conflict';
+        const path=level==='extensions'?['rawParams','extensions',id]:[section,id];
+        changes.push({key:address(path),path,section,id,local:original.get(id),disk:b,base:c,kind,locked,
+          localPresent:original.has(id),diskPresent:right.has(id),basePresent:ancestor.has(id),
+          ...(section==='prompts' && {affectedScopes:TAChatPresetStitch.referencingScopes(id,local,disk,base)}),
           ...(protection && {protection})});
       }
     }
-    return structuredClone({local,disk,base,policy,changes});
+    return {local,disk,base,policy,changes};
   }
+  export function plan(local:Document,disk:Document,base:Document|null=null,options:Policy={}){
+    return structuredClone(compare(local,disk,base,options));
+  }
+  type Reference={scopeId:Id;identifier?:Id;field:'order'|'members'|'enable'|'disable'|'toggleableIdentifiers'|'scope';
+    ownerId?:Id;reason:'missing'|'unlisted'|'fixed'|'scope'};
+  // A valid ST file can still contain references to deleted or retyped
+  // definitions. Only prune known v1 fields, and only on explicit request.
+  function references(doc:Document,clean:boolean){
+    check(valid(doc));
+    const issues:Reference[]=[],result=clean?structuredClone(doc):doc;
+    const byId=new Map(result.prompts.map(p=>[String(p.identifier),p]));
+    const scopes=new Map(result.prompt_order.map(s=>[String(s.character_id),s]));
+    for(const row of result.prompt_order){
+      const order=row.order.filter(({identifier})=>{
+        if(byId.has(String(identifier)))return true;
+        issues.push({scopeId:row.character_id,identifier,field:'order',reason:'missing'});
+        return false;
+      });
+      if(clean)row.order=order;
+    }
+    const {config}=TAChatPresetUIMeta.read(result);
+    if(config){
+      const retained=config.scopes.filter(settings=>{
+        const {scopeId}=settings,scope=scopes.get(String(scopeId));
+        if(!scope)issues.push({scopeId,field:'scope',reason:'scope'});
+        const listed=new Set(scope?.order.map(r=>String(r.identifier)));
+        function inspect(ids:Id[],field:Reference['field'],ownerId?:Id){
+          return ids.filter(identifier=>{
+            const id=String(identifier),p=byId.get(id);
+            const reason=!p?'missing':!listed.has(id)?'unlisted':
+              TAChatPresetStitch.isMarker(p) || TAChatPresetStitch.isSeparator(p)?'fixed':null;
+            if(!reason)return true;
+            issues.push({scopeId,identifier,field,ownerId,reason});return false;
+          });
+        }
+        const allowed=inspect(settings.toggleableIdentifiers,'toggleableIdentifiers');
+        for(const g of settings.groups){
+          const members=inspect(g.members,'members',g.id);
+          if(clean)g.members=members;
+        }
+        for(const p of settings.presets){
+          const enable=inspect(p.enable,'enable',p.id),disable=inspect(p.disable,'disable',p.id);
+          if(clean){p.enable=enable;p.disable=disable;}
+        }
+        if(clean){
+          settings.toggleableIdentifiers=allowed;
+          settings.groups=settings.groups.filter(g=>g.members.length);
+          settings.presets=settings.presets.filter(p=>p.enable.length || p.disable.length);
+        }
+        return !!scope;
+      });
+      if(clean)config.scopes=retained;
+    }
+    return {result,issues};
+  }
+  export const auditReferences=(doc:Document)=>references(doc,false).issues;
+  export const cleanReferences=(doc:Document)=>references(doc,true).result;
   export function merge(preview:ReturnType<typeof plan>,choices:Record<string,Side>={}){
-    const {local,disk,policy,changes}=plan(preview.local,preview.disk,preview.base,preview.policy);
+    const {local,disk,policy,changes}=compare(preview.local,preview.disk,preview.base,preview.policy);
     const result=structuredClone(local),refs=anchors(local);
     for(const change of changes){
       const {section,id,key,kind,locked}=change;
@@ -250,11 +328,12 @@ namespace TAChatPresetSync {
       // the user has moved the private rows. Never guess a replacement slot.
       check(canUseDisk(change),'sync.unresolved');
       if(section==='rawParams'){
-        if(change.disk===undefined)delete result.rawParams[id];
-        else result.rawParams[id]=change.disk;
+        const fields=change.path.length===3?(result.rawParams.extensions ??= {}) as Fields:result.rawParams;
+        if(!change.diskPresent)delete fields[id];
+        else fields[id]=structuredClone(change.disk);
       }else if(section==='prompts'){
         const i=result.prompts.findIndex(p=>sameId(p.identifier,id));
-        const next=disk.prompts.find(p=>sameId(p.identifier,id));
+        const next=structuredClone(disk.prompts.find(p=>sameId(p.identifier,id)));
         if(!next){
           check(!contains(local.meta.noSendIdentifiers,id),'sync.unresolved');
           if(i>=0)result.prompts.splice(i,1);
@@ -262,7 +341,7 @@ namespace TAChatPresetSync {
         else result.prompts[i]=next;
       }else{
         const i=result.prompt_order.findIndex(s=>sameId(s.character_id,id));
-        const next=disk.prompt_order.find(s=>sameId(s.character_id,id));
+        const next=structuredClone(disk.prompt_order.find(s=>sameId(s.character_id,id)));
         if(i<0){if(next)result.prompt_order.push(next);}
         else if(!next)result.prompt_order.splice(i,1);
         else{
@@ -272,6 +351,9 @@ namespace TAChatPresetSync {
         }
       }
     }
+    if(record(result.rawParams.extensions) && !Object.keys(result.rawParams.extensions).length &&
+      !Object.hasOwn(disk.rawParams,'extensions') && changes.some(c=>c.path.length===3))
+      delete result.rawParams.extensions;
     if(local.meta.noSendIdentifiers.length || policy.stripScripts)preserveExcluded(local,publicView(local,policy),result);
     const retained=(id:Id)=>result.prompts.some(p=>sameId(p.identifier,id));
     result.meta.noSendIdentifiers=result.meta.noSendIdentifiers.filter(retained);

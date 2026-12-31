@@ -108,9 +108,10 @@
     }
     return {dialog,body,notice,button,signal:abort.signal,close:dismiss};
   }
-  async function pick(){
+  async function pick(onSelect){
     const file=await ui().pickFile('.json,application/json',false);
     if(!file)return;
+    onSelect?.();
     if(file.size>16*1024*1024)throw Error('chatPreset.size');
     const text=await ui().readText(file);
     let json;
@@ -163,8 +164,11 @@
         out+=array?']':'}';
       }
       write(value,'');
-      const clipped=out.length>previewLimit;
-      view.append(raw('pre',clipped?out.slice(0,previewLimit).replace(/[\uD800-\uDBFF]$/,'')+'…':out));
+      const encoder=new TextEncoder(),bytes=new Uint8Array(previewLimit);
+      const clipped=encoder.encodeInto(out,bytes).read<out.length;
+      // Reserve the three UTF-8 bytes of the ellipsis without cutting a pair.
+      if(clipped)out=out.slice(0,encoder.encodeInto(out,bytes.subarray(3)).read)+'…';
+      view.append(raw('pre',out));
       if(clipped)view.append(info('预览已截短。导出不受预览长度限制。'));
     };
     return view;
@@ -202,19 +206,19 @@
     }
     draw();return list;
   }
-  function diff(before,after,{extensions=false,native=false,base,downloads=[]}={}){
-    const versions=[['修改前',before],['修改后',after]];
-    if(base!==undefined)versions.push(['共同基线',base]);
+  function diff(before,after,{extensions=false,child=false,native=false,base,hasBase=false,migration=false,downloads=[]}={}){
+    const versions=[[migration?'个人稿':'修改前',before],[migration?'新原件':'修改后',after]];
+    if(hasBase || base!==undefined)versions.push([migration?'旧原件':'共同基线',base]);
     const sizes=versions.map(([,v])=>v===undefined || extensions?0:history.jsonBytes(v));
-    const large=extensions || sizes.some(bytes=>bytes>previewLimit);
+    const large=extensions || child || sizes.some(bytes=>bytes>previewLimit);
     if(!large){
-      const text=v=>v===undefined?'—':typeof v==='string'?v:JSON.stringify(v,null,2);
+      const text=v=>v===undefined?t('字段缺失'):typeof v==='string' && !downloads.length?v:JSON.stringify(v,null,2);
       return group(...versions.map(([title,v])=>el('div','cp-diff',info(title),raw('pre',text(v)))));
     }
     const summary=extensions?extensionSummary(before,after):native?extensionSummary(before?.extensions,after?.extensions):null;
     return el('div','stack',summary,group(...versions.map(([title,v],i)=>{
       const side=el('div','cp-diff',info(title));
-      if(v===undefined)side.append('—');
+      if(v===undefined)side.append(info('字段缺失'));
       else{
         if(native)side.append(structureSummary(v));
         if(!extensions || i===2)side.append(info('chatPreset.bytes',{bytes:extensions?history.jsonBytes(v):sizes[i]}));
@@ -280,10 +284,10 @@
       scripts.length?box.button('import-clean','纯净提取原生规则',()=>submit(true)):null,
       box.button('import-confirm',scripts.length?'保留完整资产':'导入',()=>submit(false),true)));
   }
-  function scriptSummary(scripts){
+  function scriptSummary(scripts,explain=true){
     const list=el('section','cp-source stack',el('strong',null,t('内嵌脚本与控制台')));
     for(const item of scripts)list.append(row(raw('code',item.path),info('chatPreset.scriptSize',item)));
-    list.append(info('去脚本副本保留规则和正则。脚本控制台、按钮及依赖脚本的效果将不可用。'));
+    if(explain)list.append(info('去脚本副本保留规则和正则。脚本控制台、按钮及依赖脚本的效果将不可用。'));
     return list;
   }
   function convert(identity){
@@ -1094,6 +1098,8 @@
     const focusBar=el('div','cp-focus-actions',
       action('stitch','积木缝合器',invoke(tools.stitch),true),
       action('structure','结构拆解',invoke(tools.structure)),
+      action('migrate','版本迁移',invoke(tools.migrate)),
+      action('assets','扩展资产',invoke(tools.assets)),
       action('sync','比对与同步',invoke(tools.sync)));
     const utilBar=el('div','cp-secondary-actions',
       action('revise','AI 局部改稿',invoke(tools.revise)),
@@ -1113,6 +1119,8 @@
 
     const host=el('section','paper stack');
     pane.replaceChildren(headCard);
+    const extraction=tools.extractionResult(ctx);
+    if(extraction)pane.append(extraction);
     if(feedback){pane.append(report(feedback.stripped,feedback.warnings));feedback=null;}
     pane.append(parameters(draft.value,changed),host);
     editor(host,draft,changed);
@@ -1122,5 +1130,6 @@
     }else if(queued)pane.append(info('请先保存或放弃编辑。'));
   }
   root.TAChatPresetPanel={render,fromFragment,helpers:{el,raw,row,group,label,input,menu,check,info,badge,action,modal,pick,report,diff,
-    t,ui,lib,owner,has,toggle,prompt,scope,find,download,protectedCopy,exportControls,sameValue,roleText,scopeLabel,markerName,triggerChoices}};
+    t,ui,lib,owner,has,toggle,prompt,scope,find,download,protectedCopy,exportControls,sameValue,roleText,scopeLabel,markerName,triggerChoices,
+    extensionSummary,scriptSummary}};
 })(globalThis);
