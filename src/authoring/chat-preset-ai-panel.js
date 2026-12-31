@@ -1,9 +1,10 @@
-// Both proposal dialogs use the same explicit preflight. Only a local,
+// All proposal dialogs use the same explicit preflight. Only a local,
 // still-current selection can reach the editor's transactional save path.
 (function(root){
   'use strict';
   const ai=root.TAChatPresetAI;
-  const {el,raw,row,group,label,input,menu,check,info,badge,modal,t,scope,prompt,scopeLabel,roleText,triggerChoices}=
+  const {el,raw,row,group,label,input,menu,check,info,badge,modal,t,scope,prompt,scopeLabel,roleText,triggerChoices,
+    diff,has,markerName}=
     root.TAChatPresetPanel.helpers;
 
   function requestPanel(ctx,box,task,kind,fields,project,render){
@@ -38,7 +39,7 @@
         const view=el('section','stack');
         view.dataset.cpProposal=kind;
         render(view,proposal,guard);
-        output.replaceChildren(view);box.notice(t('请核对并勾选要采纳的内容。'));
+        output.replaceChildren(view);box.notice(t(proposal.mode==='split'?'请核对拆分后的规则和顺序。':'请核对并勾选要采纳的内容。'));
         view.scrollIntoView({block:'start'});
       },true);
       send.disabled=!ready || !budget.fits;
@@ -178,5 +179,130 @@
       view.addEventListener('change',update);update();
     });
   }
-  root.TAChatPresetAIPanel={architect,organize};
+  const revisionHelp={
+    slim:'删去重复内容，保留条件和例外。',
+    positive:'把禁止做的事改写成具体的行动指引。',
+    sharpen:'用可观察的行为替换空泛要求。',
+    adapt_style:'按目标文风或题材调整措辞和节奏。',
+    split:'选择当前序列中的一条非空规则，按职责拆成多条。',
+    custom:'按你填写的要求修改所选规则。',
+  };
+  function revise(ctx){
+    const {doc}=ctx,box=modal('AI 局部改稿','revise',doc.name),current=scope(doc);
+    if(!current){box.body.append(info('请先添加作用域。'));return;}
+    const scopeId=current.character_id,ops=root.TAChatPresetStitch,bound=root.TAChatPresetUIMeta.controls(doc,scopeId);
+    const mode=menu('revise-mode',Object.entries(ai.reviseModes).map(([key,value])=>[key,t(value)]),'custom');
+    const help=el('p','help'),instruction=input('instruction','','textarea'),style=input('style-target','');
+    instruction.rows=3;instruction.maxLength=2000;style.maxLength=500;
+    const brief=label('修改要求',instruction),styleField=label('目标文风或题材',style);
+    const list=el('div','cp-sources'),search=input('revise-search','','search'),amount=badge('','soft');
+    search.placeholder=t('搜索规则名或标识');search.setAttribute('aria-label',search.placeholder);
+    amount.setAttribute('role','status');help.setAttribute('role','status');
+    const rows=doc.prompts.map(p=>{
+      const id=p.identifier,field=input('revise-id',id,'checkbox');
+      const title=(ops.isMarker(p)?markerName(p):p.name || String(id))+' · '+id;
+      const reasons=[ops.isMarker(p) && '系统占位块',ops.isSeparator(p) && '分隔条',
+        has(doc.meta.lockedIdentifiers,id) && '已锁定',has(doc.meta.noSendIdentifiers,id) && '不送模'].filter(Boolean);
+      const splitReason=!bound.resolve(id)?'未编入此作用域':!p.content?.trim()?'空白规则不可拆分':'';
+      const note=splitReason && !reasons.length?badge(t(splitReason),'soft'):null;
+      const item=el('label','check',field,raw('span',title),note,
+        ...reasons.map(key=>badge(t(key),key==='不送模'?'danger':key==='已锁定'?'warn':'soft')));
+      list.append(item);field.onchange=filter;
+      return {id,field,item,note,disabled:!!reasons.length,on:bound.enabled(id),match:[title,p.name].join(' ').toLocaleLowerCase()};
+    });
+    const empty=info('没有匹配的规则');list.append(empty);
+    const chosen=()=>rows.filter(r=>r.field.checked && !r.field.disabled).map(r=>r.id);
+    let enabled=false,selectable=false;
+    function filter(){
+      const query=search.value.trim().toLocaleLowerCase();
+      for(const r of rows)r.item.hidden=!r.match.includes(query) || enabled && !r.on || selectable && r.field.disabled;
+      empty.hidden=rows.some(r=>!r.item.hidden);
+      amount.textContent=t('chatPreset.chosen',{count:chosen().length});
+    }
+    function updateMode(){
+      const single=mode.value==='split';
+      help.textContent=t(revisionHelp[mode.value]);
+      styleField.hidden=mode.value!=='adapt_style';
+      instruction.required=mode.value==='custom';
+      brief.firstElementChild.textContent=t(instruction.required?'修改要求（必填）':'补充说明（可选）');
+      let kept=false;
+      for(const r of rows){
+        r.field.disabled=r.disabled || single && !!r.note;
+        if(r.note)r.note.hidden=!single;
+        if(r.field.disabled || single && kept)r.field.checked=false;
+        kept ||= r.field.checked;
+        r.field.type=single?'radio':'checkbox';
+        r.field.name='revise-id';
+      }
+      filter();
+    }
+    search.oninput=filter;mode.onchange=updateMode;updateMode();
+    const fields=el('section','stack',label('改稿方式',mode),help,
+      info('只发送勾选块的全文、公开目录的短摘录和当前顺序。'),search,
+      row(check('revise-enabled','仅看已启用',false,on=>{enabled=on;filter();}),
+        check('revise-selectable','仅看可选',false,on=>{selectable=on;filter();}),amount),list,styleField,brief);
+    function project(){
+      const selectedIdentifiers=chosen();
+      if(!selectedIdentifiers.length)throw Error('请先勾选要改的规则。');
+      if(mode.value==='custom' && !instruction.value.trim())throw Error('请填写修改要求。');
+      if(mode.value==='adapt_style' && !style.value.trim() && !instruction.value.trim())
+        throw Error('请填写目标文风、题材或补充说明。');
+      return ai.projectRevise(doc,{scopeId,mode:mode.value,selectedIdentifiers,instruction:instruction.value,
+        ...(mode.value==='adapt_style'?{styleTarget:style.value}:{})});
+    }
+    requestPanel(ctx,box,'chat-preset:revise','revise',fields,project,(view,proposal,guard)=>{
+      if(proposal.summary)view.append(raw('p',proposal.summary));
+      const review={doc,scopeId,view,proposal};
+      const apply=box.button('apply-revise',proposal.mode==='split'?'确认拆分':'确认改稿',async()=>{
+        guard();await ctx.commit(next(),'AI 局部改稿');box.close();
+      },true);
+      const next=proposal.mode==='split'?splitPreview(review):rewritePreview(review,apply);
+      view.append(el('div','cp-dialog-foot',apply));
+    });
+  }
+
+  function rewritePreview({doc,scopeId,view,proposal},apply){
+    for(const {index,reason} of proposal.omitted ?? []){
+      const message=info('chatPreset.omittedRevision',{number:index+1,reason:t(reason==='locked'?'已锁定':'引用超出可见范围')});
+      message.dataset.cpOmitted=String(index);view.append(message);
+    }
+    const percent=n=>n===null?'—':(n>0?'+':'')+n+'%';
+    const sizes=ai.summarizeReviseChanges(doc,proposal);
+    const items=proposal.changes.map(({identifier,content,rationale},i)=>{
+      const p=prompt(doc,identifier),{before,after,charChangePercent,tokenChangePercent,scopeIds}=sizes[i];
+      const size=info('chatPreset.reviseSize',{from:before.chars,to:after.chars,delta:percent(charChangePercent),
+        oldTokens:before.tokens,newTokens:after.tokens,tokenDelta:percent(tokenChangePercent)});
+      size.dataset.cpSize=String(i);
+      const item=choice('revise-change',i,p.name || String(identifier),size);
+      if(scopeIds.length)item.card.append(info('覆盖共享块会影响引用它的所有作用域。'),
+        root.TAChatPresetTools.impact(identifier,scopeIds));
+      if(rationale)item.card.append(raw('p',rationale));
+      item.card.append(diff(p.content ?? '',content));view.append(item.card);
+      return item;
+    });
+    view.addEventListener('change',()=>{apply.disabled=!indices(items).length;});
+    return ()=>ai.applyRevise(doc,scopeId,{proposal,changeIndices:indices(items)}).next;
+  }
+
+  function splitPreview({doc,scopeId,view,proposal}){
+    const preview=ai.applyReviseSplit(doc,scopeId,{proposal});
+    if(preview.otherScopes.length){
+      const note=info('chatPreset.sharedSplit',{scopes:preview.otherScopes.map(scopeLabel).join(' · ')});
+      note.dataset.cpSharedSplit='';view.append(note);
+    }
+    const original=prompt(doc,proposal.target);
+    view.append(el('details','cp-source',raw('summary',original.name || String(original.identifier)),raw('pre',original.content)));
+    proposal.parts.forEach(({name,role,content,rationale},i)=>{
+      const size=root.TAContext.estimate(content);
+      const card=el('section','cp-source stack',row(raw('strong',(i+1)+'. '+name),badge(roleText(role),'soft')),
+        info('chatPreset.splitSize',size),raw('pre',content));
+      card.dataset.cpPart=String(i);
+      if(rationale)card.append(raw('p',rationale));
+      view.append(card);
+    });
+    const reviewed=root.TAChatPresetTools.reviewReferences(preview.next,view,scopeId);
+    return ()=>reviewed(ai.applyReviseSplit(doc,scopeId,{proposal}).next);
+  }
+
+  root.TAChatPresetAIPanel={architect,organize,revise};
 })(globalThis);

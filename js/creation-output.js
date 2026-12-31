@@ -268,8 +268,11 @@
       if(ids.has(key))ambiguous.add(key);
       ids.add(key);
     }
+    // A full target and its catalog excerpt describe the same definition.
+    for(const {identifier} of context.targets ?? [])ids.add(String(identifier));
     function visibleId(id){
       if(typeof id!=='string' || !id.startsWith('#') || ids.has(id))return id;
+      if(context.targets && ai.hasLiteralId(context,id))return id;
       const bare=id.slice(1);
       return ids.has(bare) && !ambiguous.has(bare)?bare:id;
     }
@@ -283,7 +286,15 @@
         return copy;
       });
     };
-    if(format==='organize_ui'){
+    if(format==='revise'){
+      if(Array.isArray(result.changes))result.changes=result.changes.map(row=>{
+        root.NIJANAI.checkPresetControl(row);
+        return object(row)?{...row,identifier:visibleId(row.identifier)}:row;
+      });
+    }else if(format==='split'){
+      if(Array.isArray(result.parts))result.parts.forEach(root.NIJANAI.checkPresetControl);
+      result.target=visibleId(result.target);
+    }else if(format==='organize_ui'){
       references('groups',['members']);
       references('presets',['enable','disable']);
       if(Array.isArray(result.toggleableIdentifiers))result.toggleableIdentifiers=result.toggleableIdentifiers.map(visibleId);

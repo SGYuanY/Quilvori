@@ -109,6 +109,8 @@ test('the AI panel and feature catalog resolve every phrase and placeholder in s
   }
   inspect(ts.createSourceFile(catalog,read(catalog),ts.ScriptTarget.Latest));
   assert.ok(declared.has('chatPreset.architectScope') && declared.has('chatPreset.organizeScope'));
+  assert.ok(declared.has('chatPreset.reviseScope') && keys.has('chatPreset.reviseSize') && keys.has('chatPreset.sharedSplit'));
+  for(const name of Object.values(env.TAChatPresetAI.reviseModes))assert.ok(declared.has(name),name);
   for(const key of keys){
     const template=/^(chatPreset|sampling)\./.test(key),entry=template?templates[key]:phrases[key];
     const zh=template?entry?.zh:key;
@@ -501,12 +503,278 @@ test('only reviewed selections can change shortcuts, retaining vendor fields, ot
   assert.throws(()=>ai.applyOrganizeUI(doc,0,selection),invalid);
 });
 
+const rewriteModes=['slim','positive','sharpen','adapt_style','custom'];
+const revision=(mode='slim',selectedIdentifiers=[0])=>({mode,selectedIdentifiers,instruction:'Clarify the rule.'});
+const editLine={identifier:'0',content:'Wait.',rationale:'Shorter.'};
+const part=(content,role='user')=>({name:'Rule',role,content});
+const splitPlan={mode:'split',summary:'Two beats',target:'0',parts:[part('Watch.'),part('Wait.')]};
+test('revision registry binds six modes, keeps target bodies complete and budgets escaped output locally',async t=>{
+  const {ai,app,model,doc,ops,calls}=await fixture(t);
+  const body='a'.repeat(159)+'🌊'+'夜'.repeat(4700)+'PUBLIC_TAIL';
+  doc.prompts[0].content=body;
+  doc.prompt_order[0].order.unshift({identifier:'0',enabled:false});
+  doc.prompt_order[1].order.push({identifier:0});
+  const legacy=ops.sanitizeForModel(doc,{selectedIdentifiers:[0]});
+  assert.equal(ai.outputBudget(revise,legacy),16384);
+  assert.deepEqual(plain(ai.stableKeys(revise)),['prompts','order']);
+  for(const mode of [...rewriteModes,'split']){
+    const input=ai.projectRevise(doc,{...revision(mode),scopeId:'0'});
+    assert.equal(ai.isPresetTask(revise,mode),true);
+    assert.equal(ai.format(revise,mode),mode==='split'?'split':'revise');
+    assert.equal(ai.minimumText(revise,mode),1024);
+    assert.deepEqual(plain(ai.stableKeys(revise,mode)),['scopeId','order','catalog']);
+    assert.equal(ai.checkInput(revise,input,mode),input);
+    assert.deepEqual(plain(input.order.map(p=>p.identifier)),[0,'00','conditional','chatHistory','sep']);
+    assert.deepEqual(plain(input.catalog.map(p=>p.identifier)),[0,'00','conditional','chatHistory','sep','unlisted']);
+    assert.equal(input.catalog[0].excerpt,'a'.repeat(159));assert.ok(input.catalog[0].truncated);
+    assert.ok(input.catalog[1].locked && input.catalog[3].marker && input.catalog[4].separator && input.catalog[5].unlisted);
+    assert.ok(input.catalog.every(p=>!('content' in p)));
+    assert.deepEqual(plain(input.targets),[{identifier:0,name:'Zero',role:'user',content:body,position:0,depth:4,
+      order:100,triggers:[],enabled:false,sharedScopeCount:1}]);
+    clean(input);
+    const report=model.inspectRequestBudget(revise,input,{mode});
+    assert.equal(report.outputCap,16384);
+    assert.ok(report.scope.includes(app.TAI18n.t(ai.reviseModes[mode])));
+    assert.match(report.scope,/Scope 0 .*1 full .*6 catalog/);
+  }
+  for(const [body,cap] of [['night',4096],['夜'.repeat(1500),8192],['a'.repeat(16000),16384],['"'.repeat(2800),16384]]){
+    doc.prompts[0].content=body;
+    const input=ai.projectRevise(doc,revision());
+    assert.equal(ai.outputBudget(revise,input),cap);
+    assert.equal(model.inspectRequestBudget(revise,input).outputCap,cap);
+  }
+  assert.equal(calls.length,0);
+});
+
+test('invalid revision options, scope, privacy, mode confusion and mutation fail before transport',async t=>{
+  const {ai,model,doc,calls,checkPrivacy}=await fixture(t);
+  const opts=revision(),split=revision('split');
+  for(const badOptions of [null,{}, {selectedIdentifiers:[0]},{...opts,mode:'future'}, {...opts,mode:'organize_ui'},
+    {...opts,unknown:1},{...opts,api_key:bad},{...opts,instruction:'x'.repeat(2001)},{...opts,instruction:'\ud800'},
+    {...opts,instruction:hidden},{...opts,styleTarget:'no'},{...opts,scopeId:null},{...revision('custom'),instruction:' '},
+    {...revision('adapt_style'),instruction:''},{...revision('adapt_style'),styleTarget:hidden},
+    {...revision('adapt_style'),styleTarget:'\udc00'},{...revision('adapt_style'),styleTarget:'x'.repeat(501)},
+    ...[[],['0',0],['missing'],['chatHistory'],['sep'],['HIDDEN_ID'],['00'],[null]].map(selectedIdentifiers=>({...opts,selectedIdentifiers})),
+    {...split,selectedIdentifiers:[0,'conditional']}]){
+    assert.throws(()=>ai.projectRevise(doc,badOptions),blocked);
+  }
+  assert.throws(()=>ai.projectRevise(doc,revision('split',['unlisted'])),{code:'chatPreset.anchor'});
+  assert.equal(ai.projectRevise(doc,revision('slim',['unlisted'])).targets[0].content,'RULE_UNLISTED');
+  doc.prompts[0].content=' ';assert.throws(()=>ai.projectRevise(doc,split),blocked);
+  doc.prompts[0].content='Restored.';
+  const input=ai.projectRevise(doc,opts),changed=ai.projectRevise(doc,opts);
+  changed.targets[0].content='Changed.';
+  for(const [task,value,options] of [[revise,input,{mode:'custom'}],[revise,input,{mode:'split'}],
+    [revise,structuredClone(input)],[revise,changed],['chat-preset:prescribe',input],[reconcile,input,{mode:'stitch_advisor'}]]){
+    assert.throws(()=>model.inspectRequestBudget(task,value,options),blocked);
+    await assert.rejects(model.runTask(task,value,options),blocked);
+  }
+  doc.rawParams.extensions.large='changed';
+  assert.throws(()=>model.inspectRequestBudget(revise,input),{code:'chatPreset.stale'});
+  await assert.rejects(model.runTask(revise,input),{code:'chatPreset.stale'});
+  assert.equal(calls.length,0);assert.equal(model.history().length,0);checkPrivacy();
+});
+
+test('all rewrite modes isolate invalid rows without leaking them and apply only the reviewed content',async t=>{
+  const {ai,app,model,doc,answers,last,calls,checkPrivacy}=await fixture(t);
+  delete doc.rawParams.api_key;
+  doc.prompt_order[1].order.push({identifier:'0'});
+  const before=JSON.stringify(doc);
+  for(const mode of rewriteModes){
+    const input=ai.projectRevise(doc,{...revision(mode,[0,'conditional']),
+      ...(mode==='adapt_style'?{styleTarget:'Dry',instruction:''}:{})});
+    const rejected=['00','chatHistory','sep','HIDDEN_ID','unlisted','missing'];
+    const changes=[{...editLine,identifier:'#0'},...rejected.map(identifier=>({identifier,content:bad,rationale:bad})),
+      {identifier:'conditional',content:'Other'}];
+    answers.push(chat({note:bad,result:{mode,summary:'Review',changes}}));
+    const proposal=await model.runTask(revise,input,{mode});
+    assert.equal(last().status,'partial');assert.equal(last().recovery,undefined);clean(proposal);
+    assert.deepEqual(plain(proposal.changes),[editLine,changes.at(-1)]);
+    assert.deepEqual(plain(proposal.omitted),rejected.map((_,i)=>({index:i+1,reason:i?'scope':'locked'})));
+    const rows=ai.summarizeReviseChanges(doc,proposal);
+    for(const [i,row] of rows.entries()){
+      assert.deepEqual(plain(row.before),plain(app.TAContext.estimate(input.targets[i].content)));
+      assert.deepEqual(plain(row.after),plain(app.TAContext.estimate(proposal.changes[i].content)));
+      assert.equal(row.tokenChangePercent,Math.round((row.after.tokens-row.before.tokens)*1000/row.before.tokens)/10);
+    }
+    const selection={proposal,changeIndices:[0]};
+    const {next,crossScopeImpacts}=ai.applyRevise(doc,'0',selection);
+    assert.deepEqual(plain(crossScopeImpacts),[{id:'0',scopeIds:['00']}]);
+    const expected=structuredClone(doc);expected.prompts[0].content=editLine.content;
+    assert.equal(JSON.stringify(next),JSON.stringify(expected));assert.equal(JSON.stringify(doc),before);
+    assert.throws(()=>ai.applyRevise(doc,0,{proposal,changeIndices:[]}),{code:'chatPreset.selectProposal'});
+    assert.throws(()=>ai.applyRevise(doc,0,{proposal:last().result}),invalid);
+    assert.throws(()=>ai.applyReviseSplit(doc,0,selection),invalid);
+    assert.throws(()=>ai.applyRevise(doc,'00',selection),{code:'chatPreset.stale'});
+    assert.throws(()=>ai.applyRevise(doc,undefined,selection),{code:'chatPreset.stale'});
+    const drift=structuredClone(doc);drift.rawParams.extensions.extra=1;
+    assert.throws(()=>ai.applyRevise(drift,0,selection),{code:'chatPreset.stale'});
+    proposal.changes[0].content+='x';assert.throws(()=>ai.applyRevise(doc,0,selection),invalid);
+    checkPrivacy();
+  }
+  assert.equal(calls.length,5);
+});
+
+test('rewrite schema and raw privacy checks run before omission, unwrapping or publication',async t=>{
+  const {ai,doc,model,answers,last,checkPrivacy}=await fixture(t);
+  const input=ai.projectRevise(doc,revision('slim',[0,'conditional'])),ok={changes:[editLine]};
+  for(const raw of [{changes:[]},{changes:{}},{mode:'positive',...ok},{...ok,compression:90},
+    {changes:[editLine,{identifier:0,content:'Conflict'}]},{changes:[{identifier:'00',content:bad}]},
+    ...['','  ','\ud800',null,42].map(content=>({changes:[editLine,{identifier:'missing',content}]})),
+    {note:hidden,result:ok},{result:{note:hidden,...ok}},{changes:[editLine,{identifier:'00',content:hidden}]},
+    ...['role','name','enabled','marker','rawParams','extensions','add','delete','prompts','prompt_order','parts','headers']
+      .flatMap(key=>[{...ok,[key]:bad},{changes:[{...editLine,[key]:bad}]}])]){
+    answers.push(chat(raw));await assert.rejects(model.runTask(revise,input),invalid);
+    assert.equal(last().output,'');assert.equal(last().result,undefined);assert.equal(last().recovery,undefined);
+  }
+  checkPrivacy();
+  const original='SHARED_PUBLIC_SENTENCE';
+  doc.prompts[0].content='x'.repeat(5000)+original;doc.prompts[5].content=original;
+  const publicInput=ai.projectRevise(doc,{...revision('adapt_style'),instruction:original,styleTarget:original});
+  assert.equal(ai.validateResponse(revise,{changes:[{...editLine,content:original}]},publicInput).changes[0].content,original);
+});
+
+test('hash correction respects literal and private IDs and never collapses 00 into 0',async t=>{
+  const {ai,model,doc,answers}=await fixture(t);
+  doc.prompts.push({identifier:'#0',content:'Literal.'});
+  doc.meta.lockedIdentifiers=[];
+  const changes=[{identifier:'#0',content:'Literal edit'},{identifier:'#00',content:'Double edit'}];
+  answers.push(chat({changes}),chat({changes}));
+  const literal=await model.runTask(revise,ai.projectRevise(doc,revision('custom',['#0','00'])));
+  assert.deepEqual(plain(literal.changes.map(c=>c.identifier)),['#0','00']);
+  doc.meta.noSendIdentifiers.push('#0');
+  const hidden=await model.runTask(revise,ai.projectRevise(doc,revision('custom',[0,'00'])));
+  assert.deepEqual(plain(hidden.changes.map(c=>c.identifier)),['00']);
+  assert.deepEqual(plain(hidden.omitted),[{index:0,reason:'scope'}]);
+});
+
+test('split rejects role drift, invalid shape, authority changes and private echoes before publication',async t=>{
+  const {ai,doc,model,answers,last,checkPrivacy}=await fixture(t);
+  const input=ai.projectRevise(doc,revision('split')),one=part('First');
+  const cases=[{target:'00'},{mode:'custom'},{parts:[one]},{parts:Array(13).fill(one)},{parts:{}},
+    {changes:[editLine]},{summary:hidden},{target:0,parts:[one,part(hidden)]},
+    ...[{role:'assistant'},{role:'tool'},{name:''},{name:'x'.repeat(121)},{name:'\ud800'},{content:' '},
+      {content:'x'.repeat(12001)},{content:'\udc00'},{rationale:hidden}].map(p=>({parts:[one,{...one,...p}]})),
+    ...['identifier','id','marker','extensions','rawParams','depth','order','enabled','changes','api_key']
+      .flatMap(key=>[{[key]:bad},{parts:[one,{...one,[key]:bad}]}])];
+  for(const patch of cases){
+    answers.push(chat({...splitPlan,...patch}));
+    await assert.rejects(model.runTask(revise,input),invalid);
+    assert.equal(last().output,'');assert.equal(last().result,undefined);
+  }
+  answers.push(chat({note:hidden,result:splitPlan}));await assert.rejects(model.runTask(revise,input),invalid);
+  checkPrivacy();
+});
+
+test('split parses each message separately and preserves state, templates, dynamic macros and protocol pairs',async t=>{
+  const {doc,ai}=await fixture(t);
+  const split=(source,...texts)=>{
+    doc.prompts[0].content=source;
+    return ai.validateResponse(revise,{target:0,parts:texts.map(s=>part(s))},ai.projectRevise(doc,revision('split')));
+  };
+  const fence='~~~xml\n<example>\n~~~',ejs='<%= getvar("river") %>',outlet='{{outlet::voice}}';
+  for(const [a,b] of [['{{char','}}'],['<%= value','%>'],['[InitVar]x','[/InitVar]'],
+    ['[mvu_update]x','[/mvu_update]'],['<tag>x','</tag>'],['<a>x','</a>'],['<zone id="a>b">x','</zone>'],
+    ['<input>x','</input>'],['<meta>one','</meta>'],['<a data="{{user}}">x','</a>'],
+    ['~~~xml\n<example>','\n~~~'],['{{setvar::a::{{user}}','}}']]){
+    assert.throws(()=>split(a+b,a,b),invalid);
+  }
+  for(const broken of ['{{foo','}}','<% foo','~~~\ncode','[InitVar]x','[mvu_update]x'])
+    assert.throws(()=>split('Clean.',broken,'More.'),invalid);
+  for(const atom of ['{{setvar::river::1}}','{{getvar::river}}','{{setglobalvar::river::2}}','{{getglobalvar::river}}',
+    '{{addvar::river::1}}','{{incvar::river}}','{{decvar::river}}',outlet,ejs,'{{user}}','{{char}}','{{persona}}']){
+    assert.throws(()=>split('First '+atom+' end','First','end'),invalid);
+    assert.throws(()=>split(atom,'{{// '+atom+' }}','end'),invalid);
+  }
+  for(const global of ['','global']){
+    const set='{{set'+global+'var::river::1}}',get='{{get'+global+'var::river}}';
+    assert.throws(()=>split(set+get,get,set),invalid);
+    assert.throws(()=>split(set+get+set,set,get),invalid);
+  }
+  const left='{{setvar::river::{{user}}}}<scene key="a>b"><br>1 < 2<hr/></scene>\n'+fence;
+  const right='{{getvar::river}} '+ejs+' '+outlet+' [InitVar]n: 1[/InitVar][mvu_update]x[/mvu_update]';
+  assert.equal(split(left+'\n'+right+'{{// note }}',left,right+' {{user}}').parts.length,2);
+  assert.equal(split('{{// <title> }}<br> 2 > 1','<hr> 2 > 1','<br> 1 < 2').parts.length,2);
+  assert.equal(split('First and second','<input disabled><br> a < b','<hr> 2 > 1').parts.length,2);
+  assert.throws(()=>split('<a><b>x</b></a>','<a><b>x</a></b>','Next'),invalid);
+  assert.equal(split('<a><b>x</b></a>','<a><b>x</b></a>','Next').parts.length,2);
+});
+
+for(const shared of [true,false])test('split replaces the first row, retains scope boundaries and audits shortcuts, shared='+shared,async t=>{
+  const {app,ai,model,doc,answers,last,calls,checkPrivacy}=await fixture(t);
+  delete doc.rawParams.api_key;
+  Object.assign(doc.prompts[0],{injection_position:1,injection_depth:0,injection_order:17,injection_trigger:['continue'],
+    forbid_overrides:true,system_prompt:false,enabled:true});
+  doc.prompt_order[0].order[0]={identifier:'0',enabled:false,custom:7};
+  doc.prompt_order[0].order.push({identifier:0,enabled:true});
+  if(shared)doc.prompt_order[1].order.unshift({identifier:0,enabled:true});
+  const shortcuts={version:1,scopes:[{scopeId:0,groups:[{id:'g',name:'One',members:['0']}],
+    presets:[{id:'p',name:'Only',enable:[0],disable:[]}],toggleableIdentifiers:[0]}]};
+  doc.rawParams.extensions.quilvori_preset_ui=shortcuts;
+  const before=JSON.stringify(doc),input=ai.projectRevise(doc,revision('split'));
+  answers.push(chat({note:bad,result:{...splitPlan,target:'#0'}}));
+  const proposal=await model.runTask(revise,input),selection={proposal};
+  assert.equal(proposal.target,'0');
+  const {next,otherScopes}=ai.applyReviseSplit(doc,'0',selection);
+  assert.deepEqual(plain(otherScopes),shared?['00']:[]);
+  assert.equal(JSON.stringify(ai.applyReviseSplit(doc,0,selection).next),JSON.stringify(next));
+  assert.equal(JSON.stringify(doc),before);assert.equal(app.TAChatPresets.valid(next),true);
+  assert.deepEqual(next.meta,doc.meta);assert.deepEqual(next.rawParams,doc.rawParams);
+  assert.equal(JSON.stringify(next.prompt_order[1]),JSON.stringify(doc.prompt_order[1]));
+  assert.deepEqual(plain(next.prompt_order[0].order.slice(2)),plain(doc.prompt_order[0].order.slice(1,-1)));
+  assert.ok(!next.prompt_order[0].order.some(p=>String(p.identifier)==='0'));
+  assert.equal(next.prompts.length,doc.prompts.length+(shared?2:1));
+  assert.deepEqual(next.prompts.find(p=>String(p.identifier)==='0'),shared?doc.prompts[0]:undefined);
+  const rows=next.prompt_order[0].order.slice(0,2);
+  const children=rows.map(row=>next.prompts.find(p=>p.identifier===row.identifier));
+  assert.notEqual(children[0].injection_trigger,children[1].injection_trigger);
+  assert.notEqual(children[0].extensions,doc.prompts[0].extensions);
+  assert.notEqual(rows[0].identifier,rows[1].identifier);
+  for(const [i,row] of rows.entries()){
+    assert.match(row.identifier,/^prompt_/);assert.equal(row.enabled,false);assert.equal(row.custom,7);
+    assert.deepEqual(plain(next.prompts.find(p=>p.identifier===row.identifier)),
+      plain({...doc.prompts[0],identifier:row.identifier,...splitPlan.parts[i]}));
+    assert.ok(!JSON.stringify([proposal,calls,model.history()]).includes(row.identifier));
+  }
+  const sync=app.TAChatPresetSync,issues=sync.auditReferences(next);
+  assert.equal(issues.length,3);assert.ok(issues.every(i=>i.reason===(shared?'unlisted':'missing')));
+  const cleanDoc=sync.cleanReferences(next);
+  assert.equal(sync.auditReferences(cleanDoc).length,0);
+  assert.deepEqual(plain(next.rawParams.extensions.quilvori_preset_ui),shortcuts);
+  assert.throws(()=>ai.applyReviseSplit(doc,0,{proposal:last().result}),invalid);
+  assert.throws(()=>ai.applyRevise(doc,0,selection),invalid);
+  const drift=structuredClone(doc);drift.prompts[0].content+='x';
+  assert.throws(()=>ai.applyReviseSplit(drift,0,selection),{code:'chatPreset.stale'});
+  assert.throws(()=>ai.applyReviseSplit(doc,'00',selection),{code:'chatPreset.stale'});
+  assert.throws(()=>ai.applyReviseSplit(doc,undefined,selection),{code:'chatPreset.stale'});
+  proposal.parts[0].role='assistant';assert.throws(()=>ai.applyReviseSplit(doc,0,selection),invalid);
+  checkPrivacy();
+});
+
+test('split preserves the implicit system role and refuses IDs that could revive a dangling reference in another scope',async t=>{
+  const {app,ai,doc}=await fixture(t);
+  delete doc.rawParams.api_key;
+  doc.prompt_order[1].order.push({identifier:'prompt_reserved'});
+  const input=ai.projectRevise(doc,revision('split',['conditional']));
+  const plan={target:'conditional',parts:[part('One','system'),part('Two','system')]};
+  const uid=app.TAChatPresets.uid;
+  let index=0;
+  app.TAChatPresets.uid=prefix=>index++===0?'prompt_reserved':uid(prefix);
+  assert.throws(()=>ai.validateResponse(revise,plan,input),invalid);
+  const proposal=ai.validateResponse(revise,plan,input);
+  const {next}=ai.applyReviseSplit(doc,0,{proposal});
+  assert.equal(next.prompts.filter(p=>p.role==='system' && p.injection_trigger?.includes('continue')).length,2);
+  assert.ok(!next.prompts.some(p=>p.identifier==='prompt_reserved'));
+});
+
 test('registry, absent prompts, scope/trigger order, catalog privacy and Unicode-safe excerpts',async t=>{
   const {app,ai,ops,model,doc,project,calls}=await fixture(t);
   assert.deepEqual([explain,diagnose,revise].map(task=>ai.outputBudget(task,{})),[4096,6144,16384]);
   for(const task of [explain,diagnose,revise]){
     assert.ok(ai.isPresetTask(task));
-    assert.equal(ai.isPresetTask(task,'custom'),false);
+    assert.equal(ai.isPresetTask(task,'custom'),task===revise);
+    assert.equal(ai.isPresetTask(task,'stitch_advisor'),false);
+    assert.equal(ai.format(task),task===diagnose?'diagnose':'legacy');
     assert.match(ai.describeScope(task,{},app.TAI18n.t),/0/);
     assert.ok(!ai.stableKeys(task).some(k=>['instruction','selectedIdentifiers','trigger','focus','clicheSummary'].includes(k)));
   }
@@ -800,14 +1068,17 @@ function response(protocol,outcome,complete=JSON.stringify(ok)){
     message:{content:[{type:'thinking',thinking:reasoning},{type:'text',text}]}};
 }
 const protocols=['chat','responses','anthropic','gemini','cohere'];
-for(const task of [architect,reconcile])for(const protocol of protocols)for(const effort of ['none',protocol==='cohere'?'auto':'high']){
-  test(task+' / '+protocol+' / '+effort+' validates single-shot replies without leaking raw work',async t=>{
+for(const scenario of [architect,reconcile,...rewriteModes,'split'])for(const protocol of protocols)for(const effort of ['none',protocol==='cohere'?'auto':'high']){
+  test(scenario+' / '+protocol+' / '+effort+' validates single-shot replies without leaking raw work',async t=>{
     const {ai,doc,model,calls,answers,budgets,last,checkPrivacy}=await fixture(t,{protocol,reasoningEffort:effort,contextWindow:0});
-    const fresh=task===architect,input=fresh?ai.projectArchitect(brief):ai.projectOrganizeUI(doc,{instruction:'Group voice'});
-    const budget=model.inspectRequestBudget(task,input),cap=fresh?8192:6144;
+    const task=[architect,reconcile].includes(scenario)?scenario:revise,fresh=task===architect;
+    const input=fresh?ai.projectArchitect(brief):task===reconcile?ai.projectOrganizeUI(doc,{instruction:'Group voice'}):
+      ai.projectRevise(doc,{...revision(scenario),...(scenario==='adapt_style'?{styleTarget:'Minimal'}:{})});
+    const budget=model.inspectRequestBudget(task,input),cap=fresh?8192:task===reconcile?6144:4096;
     assert.ok(budget.fits && budget.uncertainWindow);assert.equal(budget.windowTokens,cap+8192);
     assert.equal(budget.outputCap,cap);assert.equal(budget.outputTokens+budget.thinkingTokens,cap);
-    const json=JSON.stringify(fresh?plan:arrangement);
+    const json=JSON.stringify(fresh?plan:task===reconcile?arrangement:scenario==='split'?splitPlan:
+      {summary:'Rewrite',mode:scenario,changes:[editLine]});
     for(const [outcome,code] of [['ok'],['fenced'],['duplicate','invalid-output'],['incomplete','incomplete-output'],
       ['safety','safety-blocked'],['thinking','empty-output'],['cancel','cancelled']]){
       const before=calls.length,controller=new AbortController();
@@ -817,7 +1088,8 @@ for(const task of [architect,reconcile])for(const protocol of protocols)for(cons
       if(!code){
         const result=await request;
         if(fresh)assert.equal(result.blocks[0].content,rule.content);
-        else assert.deepEqual(plain(result.groups),arrangement.groups);
+        else if(task===reconcile)assert.deepEqual(plain(result.groups),arrangement.groups);
+        else assert.deepEqual(plain(result),JSON.parse(json));
         assert.equal(last().status,'validated');
       }else{
         await assert.rejects(request,error=>{
@@ -834,6 +1106,16 @@ for(const task of [architect,reconcile])for(const protocol of protocols)for(cons
       checkPrivacy();
     }
     const {body}=calls[0];
+    if(task===revise){
+      const parts=protocol==='gemini'?body.contents[0].parts.map(p=>p.text):
+        (body.messages ?? body.input).at(-1).content.split(',\n\n');
+      assert.equal(parts.length,2);
+      const prefix=JSON.parse(parts[0]+(protocol==='gemini'?'':'}'));
+      const tail=JSON.parse((protocol==='gemini'?'':'{')+parts[1]);
+      const {scopeId,order,catalog,...dynamic}=input;
+      assert.deepEqual(prefix,plain({scopeId,order,catalog}));
+      assert.deepEqual(tail,plain(dynamic));
+    }
     if(protocol==='anthropic'){
       assert.equal(last().cacheMetadata.scene,'edit');assert.equal(last().cacheMetadata.breakpoints,0);
       if(effort==='high')assert.ok(body.thinking.budget_tokens>=1024);
@@ -844,6 +1126,28 @@ for(const task of [architect,reconcile])for(const protocol of protocols)for(cons
     else assert.deepEqual(body.response_format,{type:'json_object'});
   });
 }
+
+test('Claude caches the same revision catalog across changes of selection and mode, never the target tail',async t=>{
+  const {ai,model,doc,answers,calls,last,checkPrivacy}=await fixture(t,{protocol:'anthropic',reasoningEffort:'high'});
+  doc.prompts[0].content='a'.repeat(5000)+'UNCACHED_TAIL';
+  for(let i=0;i<8;i++)doc.prompts.push({identifier:'book'+i,content:'海'.repeat(180)});
+  for(const opts of [revision('slim'),{mode:'adapt_style',styleTarget:'Noir',selectedIdentifiers:['conditional']} ]){
+    const id=opts.selectedIdentifiers[0],input=ai.projectRevise(doc,opts);
+    answers.push(response('anthropic','ok',JSON.stringify({changes:[{identifier:id,content:'Tide'}]})));
+    await model.runTask(revise,input);
+    const {body}=calls.at(-1),[prefix,tail]=body.messages[0].content;
+    assert.equal(prefix.cache_control.type,'ephemeral');assert.equal(tail.cache_control,undefined);
+    assert.ok(body.thinking.budget_tokens>=1024 && last().cacheMetadata.estimatedPrefixTokens>=1024);
+    assert.doesNotMatch(prefix.text,/UNCACHED_TAIL|Noir|Clarify the rule/);
+    assert.deepEqual(JSON.parse(tail.text).targets,plain(input.targets));
+  }
+  assert.equal(calls[0].body.messages[0].content[0].text,calls[1].body.messages[0].content[0].text);
+  assert.match(calls[0].body.messages[0].content[1].text,/UNCACHED_TAIL/);
+  model.save({maxOutputTokens:3072});
+  answers.push(response('anthropic','ok',JSON.stringify(splitPlan)));
+  await model.runTask(revise,ai.projectRevise(doc,revision('split')));
+  assert.equal(calls[2].body.thinking,undefined);assert.equal(calls[2].body.max_tokens,3072);checkPrivacy();
+});
 
 test('only stable catalog material can trigger a cache write, and low ceilings disable Claude thinking',async t=>{
   const {ai,model,doc,answers,calls,last}=await fixture(t,{protocol:'anthropic',reasoningEffort:'high',maxOutputTokens:3072});
@@ -862,10 +1166,10 @@ test('only stable catalog material can trigger a cache write, and low ceilings d
   for(const {body} of calls){assert.equal(body.thinking,undefined);assert.equal(body.temperature,.7);}
 });
 
-test('both new tasks pause before thin responses or unsafe cap removal',async t=>{
-  for(const task of [architect,reconcile]){
+test('new tasks pause before thin responses or unsafe cap removal',async t=>{
+  for(const task of [architect,reconcile,revise]){
     const {model,doc,ai,calls,answers}=await fixture(t,{maxOutputTokens:2048,reasoningEffort:'high'});
-    const input=task===architect?ai.projectArchitect(brief):ai.projectOrganizeUI(doc);
+    const input=task===architect?ai.projectArchitect(brief):task===reconcile?ai.projectOrganizeUI(doc):ai.projectRevise(doc,revision());
     assert.equal(model.inspectRequestBudget(task,input).fits,false);
     await assert.rejects(model.runTask(task,input),{code:'budget-exceeded'});
     assert.equal(calls.length,0);

@@ -109,6 +109,7 @@ test('Stage 0: all library prompts use structured 4-section fictional literary f
     ['chat-preset:architect', {brief:{genre:'Mystery'}}],
     ['chat-preset:reconcile', {mode:'organize_ui'}],
     ['chat-preset:revise', {}],
+    ...['slim','positive','sharpen','adapt_style','split','custom'].map(mode=>['chat-preset:revise',{mode}]),
     ['world-blueprint:outline', {}],
     ['world-blueprint:entry', {}],
     ['status:design', {}],
@@ -148,6 +149,20 @@ test('Stage 0: all library prompts use structured 4-section fictional literary f
       if(task==='chat-preset:reconcile'){
         assert.match(text,/严禁输出正文、修改提示块/);
         assert.equal(JSON.parse(text.split('\n').at(-1)).mode,'organize_ui');
+      }
+      if(task==='chat-preset:revise' && ctx.mode){
+        assert.equal(text.match(/^【/gm).length,4);
+        assert.equal(text.match(/^\{/gm).length,1);
+        assert.match(text,/targets.*catalog.*改稿正文沿用各块原文的语言.*宏、变量、成对标签/);
+        const sample=JSON.parse(text.split('\n').at(-1));
+        assert.equal(sample.mode,ctx.mode);
+        assert.match(text,{slim:/不要自报.*压缩率/,positive:/否定禁令.*可观察/,sharpen:/空泛口号/,
+          adapt_style:/styleTarget/,custom:/严格按 instruction/,split:/不得撕裂宏或标签/}[ctx.mode]);
+        if(ctx.mode==='split'){
+          assert.match(text,/role 必须与原块完全相同.*不提供子块 ID/);
+          assert.equal(sample.target,'main');assert.equal(sample.parts.length,2);
+          assert.ok(sample.parts.every(p=>p.role==='system' && p.content && !('identifier' in p || 'id' in p)));
+        }else assert.deepEqual(Object.keys(sample.changes[0]),['identifier','content','rationale']);
       }
       if(task==='chat-preset:diagnose'){
         assert.match(text,/catalog.*truncated/);

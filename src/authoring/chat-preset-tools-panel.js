@@ -12,8 +12,9 @@
     const line=row(badge(t('受影响的作用域'),'warn'),raw('strong',id),raw('span',scopeIds.map(scopeLabel).join(' · ')));
     line.dataset.cpImpact=String(id);return line;
   }
-  function reviewReferences(doc,host){
-    const issues=compare.auditReferences(doc);
+  function reviewReferences(doc,host,shortcutScope){
+    const issues=compare.auditReferences(doc).filter(issue=>shortcutScope===undefined ||
+      issue.field!=='order' && core.sameId(issue.scopeId,shortcutScope));
     if(!issues.length)return next=>next;
     const reasons={missing:'提示块已删除',unlisted:'未编入此作用域',fixed:'标记或分隔条不可切换',scope:'作用域已删除'};
     const panel=el('section','cp-source stack',badge(t('chatPreset.referenceCount',{count:issues.length}),'warn'));
@@ -26,7 +27,13 @@
     host.append(panel);
     return next=>{
       if(!resolution.value)throw Error('请先确认如何处理失效引用。');
-      return resolution.value==='clean'?compare.cleanReferences(next):next;
+      if(resolution.value!=='clean')return next;
+      const cleaned=compare.cleanReferences(next);
+      if(shortcutScope===undefined)return cleaned;
+      // Splitting a block can only invalidate shortcuts in its own scope.
+      // Do not commit unrelated order repairs or settings from other scopes.
+      const meta=root.TAChatPresetUIMeta;
+      return meta.configure(next,shortcutScope,meta.read(cleaned,shortcutScope).scope);
     };
   }
 
@@ -299,66 +306,7 @@
     const picker=root.TAProfilePicker.create({onChange:id=>{profileId=id;}});
     return {picker,options:signal=>({signal,profileId})};
   }
-  function revise(ctx){
-    const {doc}=ctx,box=modal('AI 局部改稿','revise',doc.name),model=connection(),choices=new Set();
-    if(!doc.prompt_order.length){box.body.append(info('请先添加作用域。'));return;}
-    const list=el('div','cp-sources'),instruction=input('instruction','','textarea'),preview=el('section','stack');
-    const search=input('revise-search','','search'),amount=badge('','soft'),rows=[];
-    const bound=root.TAChatPresetUIMeta.controls(doc);
-    search.placeholder=t('搜索规则名或标识');search.setAttribute('aria-label',search.placeholder);
-    amount.setAttribute('role','status');
-    let enabled=false,selectable=false;
-    const onlyOn=check('revise-enabled','仅看已启用',false,on=>{enabled=on;filter();});
-    const onlyFree=check('revise-selectable','仅看可选',false,on=>{selectable=on;filter();});
-    const empty=info('没有匹配的规则');
-    function filter(){
-      const text=search.value.trim().toLocaleLowerCase();
-      for(const row of rows)row.item.hidden=!row.match.includes(text) || enabled && !row.on || selectable && row.disabled;
-      empty.hidden=rows.some(row=>!row.item.hidden);
-      amount.textContent=t('chatPreset.chosen',{count:choices.size});
-    }
-    search.oninput=filter;
-    instruction.rows=4;
-    for(const p of doc.prompts){
-      const id=p.identifier;
-      const field=input('revise-id',id,'checkbox');
-      field.onchange=()=>{if(field.checked)choices.add(id);else choices.delete(id);preview.replaceChildren();filter();};
-      const reasons=[ops.isMarker(p) && '系统占位块',ops.isSeparator(p) && '分隔条',has(doc.meta.lockedIdentifiers,id) && '已锁定',
-        has(doc.meta.noSendIdentifiers,id) && '不送模'].filter(Boolean);
-      field.disabled=!!reasons.length;
-      const item=el('label','check',field,raw('span',titleId(p)),
-        ...reasons.map(key=>badge(t(key),key==='不送模'?'danger':key==='已锁定'?'warn':'soft')));
-      rows.push({item,on:bound.enabled(id),disabled:field.disabled,match:[titleId(p),p.name].join(' ').toLocaleLowerCase()});
-      list.append(item);
-    }
-    list.append(empty);filter();
-    instruction.oninput=()=>preview.replaceChildren();
-    const send=box.button('request-revise','生成修改预览',async()=>{
-      ctx.guard();preview.replaceChildren();
-      const input=ops.sanitizeForModel(doc,{selectedIdentifiers:[...choices],instruction:instruction.value});
-      box.notice(t('正在生成…'));
-      const reply=await root.NIJANModel.runTask('chat-preset:revise',input,model.options(box.signal));
-      ctx.guard();box.signal.throwIfAborted();
-      const next=structuredClone(doc);
-      for(const change of reply.changes){
-        const p=prompt(next,change.identifier);
-        preview.append(raw('strong',titleOf(p)),diff(p.content,change.content));p.content=change.content;
-      }
-      box.notice(t('预览差异'));
-      preview.append(el('div','cp-dialog-foot',box.button('apply-revise','确认改稿',async()=>{
-        await ctx.commit(next,'AI 局部改稿');box.close();
-      },true)));
-      preview.scrollIntoView({block:'nearest'});
-    },true);
-    box.body.append(
-      stepHead(1,'勾选要改的规则'),
-      info('只改勾选块。模型可见其余可送模块和当前顺序。'),
-      search,row(onlyOn,onlyFree,amount),list,
-      stepHead(2,'写下修改方向'),
-      label('修改要求',instruction),
-      el('div','cp-dialog-foot',model.picker,send),
-      preview);
-  }
+  function revise(ctx){return root.TAChatPresetAIPanel.revise(ctx);}
   function connector(){
     const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');
     svg.setAttribute('viewBox','0 0 20 28');svg.setAttribute('aria-hidden','true');
@@ -1087,5 +1035,5 @@
     },true);
     box.body.append(remove,summary,warning(),el('div','cp-dialog-foot',extract));
   }
-  root.TAChatPresetTools={stitch,structure,revise,sync,configure,migrate,assets,extractionResult};
+  root.TAChatPresetTools={stitch,structure,revise,sync,configure,migrate,assets,extractionResult,reviewReferences,impact};
 })(globalThis);

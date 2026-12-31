@@ -418,6 +418,34 @@
     'chatPreset.organizeScope':["作用域 {scope} · 候选规则 {count} 条 · 只整理分组与档位，不改正文","Scope {scope} · {count} eligible blocks · Groups and modes only, text unchanged","範囲 {scope} · 候補 {count} 件 · 本文を変えずグループとモードのみ整理","Область {scope} · Доступных блоков {count} · Только группы и режимы, текст сохраняется","범위 {scope} · 대상 규칙 {count}개 · 본문은 유지하고 그룹과 모드만 정리","ขอบเขต {scope} · บล็อกที่ใช้ได้ {count} รายการ · จัดเฉพาะกลุ่มและโหมดโดยไม่เปลี่ยนเนื้อหา"],
     'chatPreset.badBrief':["请填写题材并检查需求表单。","Enter a genre and check the brief.","ジャンルを入力し、要望を確認してください。","Укажите жанр и проверьте описание.","장르를 입력하고 요청을 확인하세요.","กรอกแนวเรื่องและตรวจแบบฟอร์มคำขอ"],
     'chatPreset.noCandidates':["此作用域没有可整理的公开规则。","No visible rules to organize in this scope.","この範囲には整理できる公開ルールがありません。","В этой области нет доступных правил для группировки.","현재 범위에 정리할 공개 규칙이 없습니다.","ไม่มีกฎที่มองเห็นได้ให้จัดในขอบเขตนี้"],
+    '精简瘦身':["精简瘦身","Trim repetition","簡潔にする","Сократить","간결하게 다듬기","ย่อให้กระชับ"],
+    '正向改写':["正向改写","Rephrase as actions","行動で指示する","Заменить запреты действиями","긍정형으로 바꾸기","เปลี่ยนเป็นคำแนะนำให้ลงมือทำ"],
+    '具体化去空话':["具体化去空话","Make rules concrete","具体的にする","Уточнить правила","구체적으로 쓰기","ทำให้กฎชัดเจน"],
+    '改配文风或题材':["改配文风或题材","Adapt style or genre","文体やジャンルを変える","Сменить стиль или жанр","문체나 장르 바꾸기","ปรับสำนวนหรือแนวเรื่อง"],
+    '长块拆分':["长块拆分","Split a long block","長いブロックを分割","Разбить длинный блок","긴 블록 나누기","แบ่งบล็อกยาว"],
+    '自定义改稿':["自定义改稿","Custom revision","修正内容を指定","По своим указаниям","직접 지정","แก้ไขตามคำสั่ง"],
+    '改稿方式':["改稿方式","Revision mode","修正方法","Способ правки","수정 방식","วิธีแก้ไข"],
+    '删去重复内容，保留条件和例外。':["删去重复内容，保留条件和例外。","Remove repetition while keeping conditions and exceptions.","重複を省き、条件と例外は残します。","Уберите повторы, сохранив условия и исключения.","중복을 줄이고 조건과 예외는 유지합니다.","ตัดเนื้อหาซ้ำโดยคงเงื่อนไขและข้อยกเว้นไว้"],
+    '把禁止做的事改写成具体的行动指引。':["把禁止做的事改写成具体的行动指引。","Turn prohibitions into specific instructions for what to do.","禁止事項を、取るべき行動の指示に書き換えます。","Замените запреты конкретными указаниями, как действовать.","금지 사항을 구체적인 행동 지침으로 바꿉니다.","เปลี่ยนข้อห้ามเป็นคำแนะนำที่ระบุชัดว่าควรทำอะไร"],
+    '用可观察的行为替换空泛要求。':["用可观察的行为替换空泛要求。","Replace vague requests with observable actions.","曖昧な要求を、目に見える行動に置き換えます。","Замените общие требования действиями, которые можно наблюдать.","막연한 요구를 눈에 보이는 행동으로 바꿉니다.","แทนคำสั่งกว้าง ๆ ด้วยการกระทำที่สังเกตได้"],
+    '按目标文风或题材调整措辞和节奏。':["按目标文风或题材调整措辞和节奏。","Adjust phrasing and pacing to the chosen style or genre.","狙った文体やジャンルに合わせて言葉遣いとテンポを調整します。","Подстройте лексику и ритм под выбранный стиль или жанр.","원하는 문체나 장르에 맞춰 표현과 호흡을 조정합니다.","ปรับถ้อยคำและจังหวะให้เข้ากับสำนวนหรือแนวเรื่องที่ต้องการ"],
+    '选择当前序列中的一条非空规则，按职责拆成多条。':["选择当前序列中的一条非空规则，按职责拆成多条。","Choose one nonempty rule in this scope and split it by purpose.","現在の並びから空でないルールを一つ選び、役割ごとに分けます。","Выберите одно непустое правило в этой области и разбейте его по задачам.","현재 순서에서 내용이 있는 규칙 하나를 골라 역할별로 나눕니다.","เลือกกฎที่มีเนื้อหาหนึ่งข้อในลำดับนี้ แล้วแยกตามหน้าที่"],
+    '按你填写的要求修改所选规则。':["按你填写的要求修改所选规则。","Revise the selected rules using your instructions.","入力した指示に従って選択したルールを修正します。","Измените выбранные правила по своим указаниям.","입력한 요청에 따라 선택한 규칙을 수정합니다.","แก้ไขกฎที่เลือกตามคำสั่งที่คุณป้อน"],
+    '目标文风或题材':["目标文风或题材","Target style or genre","目標の文体やジャンル","Желаемый стиль или жанр","원하는 문체나 장르","สำนวนหรือแนวเรื่องที่ต้องการ"],
+    '修改要求（必填）':["修改要求（必填）","Instructions (required)","修正の指示（必須）","Указания (обязательно)","수정 요청(필수)","คำสั่งแก้ไข (จำเป็น)"],
+    '补充说明（可选）':["补充说明（可选）","Additional guidance (optional)","補足（任意）","Дополнения (необязательно)","추가 설명(선택)","คำแนะนำเพิ่มเติม (ไม่บังคับ)"],
+    '空白规则不可拆分':["空白规则不可拆分","Empty rules cannot be split","空のルールは分割できません","Пустое правило нельзя разбить","빈 규칙은 나눌 수 없음","แบ่งกฎว่างไม่ได้"],
+    '只发送勾选块的全文、公开目录的短摘录和当前顺序。':["只发送勾选块的全文、公开目录的短摘录和当前顺序。","Only selected blocks are sent in full. The model also receives short public excerpts and the current order.","選択したブロックの全文と公開一覧の短い抜粋、現在の順序のみを送信します。","Целиком отправляются только выбранные блоки. Модель также получит краткие выдержки из открытых правил и текущий порядок.","선택한 블록의 전체 내용과 공개 목록의 짧은 발췌문, 현재 순서만 전송합니다.","ส่งเนื้อหาเต็มเฉพาะบล็อกที่เลือก พร้อมข้อความสั้นจากรายการสาธารณะและลำดับปัจจุบัน"],
+    '请先勾选要改的规则。':["请先勾选要改的规则。","Select at least one rule to revise.","修正するルールを選んでください。","Выберите правила для правки.","수정할 규칙을 먼저 선택하세요.","โปรดเลือกกฎที่ต้องการแก้ไขก่อน"],
+    '请填写修改要求。':["请填写修改要求。","Enter your revision instructions.","修正の指示を入力してください。","Укажите, что нужно изменить.","수정 요청을 입력하세요.","โปรดป้อนคำสั่งแก้ไข"],
+    '请填写目标文风、题材或补充说明。':["请填写目标文风、题材或补充说明。","Enter a style, genre or additional guidance.","文体、ジャンル、補足のいずれかを入力してください。","Укажите стиль, жанр или дополнительные пожелания.","문체, 장르 또는 추가 설명을 입력하세요.","โปรดป้อนสำนวน แนวเรื่อง หรือคำแนะนำเพิ่มเติม"],
+    '请核对拆分后的规则和顺序。':["请核对拆分后的规则和顺序。","Review the new rules and their order.","分割後のルールと順序を確認してください。","Проверьте новые правила и их порядок.","나눈 규칙과 순서를 확인하세요.","ตรวจสอบกฎที่แบ่งแล้วและลำดับของกฎ"],
+    '确认拆分':["确认拆分","Apply split","分割を反映","Подтвердить разделение","분할 적용","ยืนยันการแบ่ง"],
+    'chatPreset.reviseScope':["作用域 {scope} · {mode} · 全文 {count} 块 · 参考目录 {catalog} 项","Scope {scope} · {mode} · {count} full blocks · {catalog} catalog entries","範囲 {scope} · {mode} · 全文 {count} 件 · 参考一覧 {catalog} 件","Область {scope} · {mode} · Полных блоков {count} · В каталоге {catalog}","범위 {scope} · {mode} · 전체 블록 {count}개 · 참고 목록 {catalog}개","ขอบเขต {scope} · {mode} · บล็อกเต็ม {count} บล็อก · รายการอ้างอิง {catalog} รายการ"],
+    'chatPreset.omittedRevision':["已忽略第 {number} 条修改（{reason}）","Skipped edit {number} ({reason})","修正 {number} を除外（{reason}）","Правка {number} пропущена ({reason})","수정 {number}번 제외({reason})","ข้ามรายการแก้ไขที่ {number} ({reason})"],
+    'chatPreset.reviseSize':["本地估算 · 字符 {from} → {to}（{delta}）· Token {oldTokens} → {newTokens}（{tokenDelta}）","Local estimate · Characters {from} → {to} ({delta}) · Tokens {oldTokens} → {newTokens} ({tokenDelta})","ローカル推定 · 文字数 {from} → {to}（{delta}）· トークン {oldTokens} → {newTokens}（{tokenDelta}）","Местная оценка · Символы {from} → {to} ({delta}) · Токены {oldTokens} → {newTokens} ({tokenDelta})","로컬 추정 · 글자 수 {from} → {to}({delta}) · 토큰 {oldTokens} → {newTokens}({tokenDelta})","ประมาณในเครื่อง · อักขระ {from} → {to} ({delta}) · โทเคน {oldTokens} → {newTokens} ({tokenDelta})"],
+    'chatPreset.sharedSplit':["仅拆分当前作用域。其他作用域仍使用原规则（{scopes}）。","Only this scope is split. Other scopes keep the original rule ({scopes}).","現在の範囲だけで分割します。他の範囲では元のルールを使います（{scopes}）。","Разделение затронет только эту область. В остальных останется исходное правило ({scopes}).","현재 범위에서만 나눕니다. 다른 범위에서는 원래 규칙을 유지합니다({scopes}).","แบ่งเฉพาะขอบเขตนี้ ขอบเขตอื่นยังใช้กฎเดิม ({scopes})"],
+    'chatPreset.splitSize':["本地估算 · {chars} 字符 · 约 {tokens} Token","Local estimate · {chars} characters · ~{tokens} tokens","ローカル推定 · {chars} 文字 · 約 {tokens} トークン","Местная оценка · {chars} симв. · ~{tokens} токенов","로컬 추정 · {chars}자 · 약 {tokens}토큰","ประมาณในเครื่อง · {chars} อักขระ · ประมาณ {tokens} โทเคน"],
     // Templates
     'chatPreset.invalid':["请检查预设格式、参数与顺序。","Check the preset format, parameters and order.","形式、パラメーター、順序を確認してください。","Проверьте формат, параметры и порядок пресета.","프리셋 형식, 매개변수 및 순서를 확인하세요.","ตรวจสอบรูปแบบ พารามิเตอร์ และลำดับพรีเซ็ต"],
     'chatPreset.scope':["找不到指定作用域。","Scope not found.","指定した範囲がありません。","Указанная область не найдена.","지정한 범위가 없습니다.","ไม่พบขอบเขตที่ระบุ"],
@@ -1626,8 +1654,9 @@
     const line=row(badge(t('受影响的作用域'),'warn'),raw('strong',id),raw('span',scopeIds.map(scopeLabel).join(' · ')));
     line.dataset.cpImpact=String(id);return line;
   }
-  function reviewReferences(doc,host){
-    const issues=compare.auditReferences(doc);
+  function reviewReferences(doc,host,shortcutScope){
+    const issues=compare.auditReferences(doc).filter(issue=>shortcutScope===undefined ||
+      issue.field!=='order' && core.sameId(issue.scopeId,shortcutScope));
     if(!issues.length)return next=>next;
     const reasons={missing:'提示块已删除',unlisted:'未编入此作用域',fixed:'标记或分隔条不可切换',scope:'作用域已删除'};
     const panel=el('section','cp-source stack',badge(t('chatPreset.referenceCount',{count:issues.length}),'warn'));
@@ -1640,7 +1669,13 @@
     host.append(panel);
     return next=>{
       if(!resolution.value)throw Error('请先确认如何处理失效引用。');
-      return resolution.value==='clean'?compare.cleanReferences(next):next;
+      if(resolution.value!=='clean')return next;
+      const cleaned=compare.cleanReferences(next);
+      if(shortcutScope===undefined)return cleaned;
+      // Splitting a block can only invalidate shortcuts in its own scope.
+      // Do not commit unrelated order repairs or settings from other scopes.
+      const meta=root.TAChatPresetUIMeta;
+      return meta.configure(next,shortcutScope,meta.read(cleaned,shortcutScope).scope);
     };
   }
 
@@ -1913,66 +1948,7 @@
     const picker=root.TAProfilePicker.create({onChange:id=>{profileId=id;}});
     return {picker,options:signal=>({signal,profileId})};
   }
-  function revise(ctx){
-    const {doc}=ctx,box=modal('AI 局部改稿','revise',doc.name),model=connection(),choices=new Set();
-    if(!doc.prompt_order.length){box.body.append(info('请先添加作用域。'));return;}
-    const list=el('div','cp-sources'),instruction=input('instruction','','textarea'),preview=el('section','stack');
-    const search=input('revise-search','','search'),amount=badge('','soft'),rows=[];
-    const bound=root.TAChatPresetUIMeta.controls(doc);
-    search.placeholder=t('搜索规则名或标识');search.setAttribute('aria-label',search.placeholder);
-    amount.setAttribute('role','status');
-    let enabled=false,selectable=false;
-    const onlyOn=check('revise-enabled','仅看已启用',false,on=>{enabled=on;filter();});
-    const onlyFree=check('revise-selectable','仅看可选',false,on=>{selectable=on;filter();});
-    const empty=info('没有匹配的规则');
-    function filter(){
-      const text=search.value.trim().toLocaleLowerCase();
-      for(const row of rows)row.item.hidden=!row.match.includes(text) || enabled && !row.on || selectable && row.disabled;
-      empty.hidden=rows.some(row=>!row.item.hidden);
-      amount.textContent=t('chatPreset.chosen',{count:choices.size});
-    }
-    search.oninput=filter;
-    instruction.rows=4;
-    for(const p of doc.prompts){
-      const id=p.identifier;
-      const field=input('revise-id',id,'checkbox');
-      field.onchange=()=>{if(field.checked)choices.add(id);else choices.delete(id);preview.replaceChildren();filter();};
-      const reasons=[ops.isMarker(p) && '系统占位块',ops.isSeparator(p) && '分隔条',has(doc.meta.lockedIdentifiers,id) && '已锁定',
-        has(doc.meta.noSendIdentifiers,id) && '不送模'].filter(Boolean);
-      field.disabled=!!reasons.length;
-      const item=el('label','check',field,raw('span',titleId(p)),
-        ...reasons.map(key=>badge(t(key),key==='不送模'?'danger':key==='已锁定'?'warn':'soft')));
-      rows.push({item,on:bound.enabled(id),disabled:field.disabled,match:[titleId(p),p.name].join(' ').toLocaleLowerCase()});
-      list.append(item);
-    }
-    list.append(empty);filter();
-    instruction.oninput=()=>preview.replaceChildren();
-    const send=box.button('request-revise','生成修改预览',async()=>{
-      ctx.guard();preview.replaceChildren();
-      const input=ops.sanitizeForModel(doc,{selectedIdentifiers:[...choices],instruction:instruction.value});
-      box.notice(t('正在生成…'));
-      const reply=await root.NIJANModel.runTask('chat-preset:revise',input,model.options(box.signal));
-      ctx.guard();box.signal.throwIfAborted();
-      const next=structuredClone(doc);
-      for(const change of reply.changes){
-        const p=prompt(next,change.identifier);
-        preview.append(raw('strong',titleOf(p)),diff(p.content,change.content));p.content=change.content;
-      }
-      box.notice(t('预览差异'));
-      preview.append(el('div','cp-dialog-foot',box.button('apply-revise','确认改稿',async()=>{
-        await ctx.commit(next,'AI 局部改稿');box.close();
-      },true)));
-      preview.scrollIntoView({block:'nearest'});
-    },true);
-    box.body.append(
-      stepHead(1,'勾选要改的规则'),
-      info('只改勾选块。模型可见其余可送模块和当前顺序。'),
-      search,row(onlyOn,onlyFree,amount),list,
-      stepHead(2,'写下修改方向'),
-      label('修改要求',instruction),
-      el('div','cp-dialog-foot',model.picker,send),
-      preview);
-  }
+  function revise(ctx){return root.TAChatPresetAIPanel.revise(ctx);}
   function connector(){
     const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');
     svg.setAttribute('viewBox','0 0 20 28');svg.setAttribute('aria-hidden','true');
@@ -2701,14 +2677,15 @@
     },true);
     box.body.append(remove,summary,warning(),el('div','cp-dialog-foot',extract));
   }
-  root.TAChatPresetTools={stitch,structure,revise,sync,configure,migrate,assets,extractionResult};
+  root.TAChatPresetTools={stitch,structure,revise,sync,configure,migrate,assets,extractionResult,reviewReferences,impact};
 })(globalThis);
-// Both proposal dialogs use the same explicit preflight. Only a local,
+// All proposal dialogs use the same explicit preflight. Only a local,
 // still-current selection can reach the editor's transactional save path.
 (function(root){
   'use strict';
   const ai=root.TAChatPresetAI;
-  const {el,raw,row,group,label,input,menu,check,info,badge,modal,t,scope,prompt,scopeLabel,roleText,triggerChoices}=
+  const {el,raw,row,group,label,input,menu,check,info,badge,modal,t,scope,prompt,scopeLabel,roleText,triggerChoices,
+    diff,has,markerName}=
     root.TAChatPresetPanel.helpers;
 
   function requestPanel(ctx,box,task,kind,fields,project,render){
@@ -2743,7 +2720,7 @@
         const view=el('section','stack');
         view.dataset.cpProposal=kind;
         render(view,proposal,guard);
-        output.replaceChildren(view);box.notice(t('请核对并勾选要采纳的内容。'));
+        output.replaceChildren(view);box.notice(t(proposal.mode==='split'?'请核对拆分后的规则和顺序。':'请核对并勾选要采纳的内容。'));
         view.scrollIntoView({block:'start'});
       },true);
       send.disabled=!ready || !budget.fits;
@@ -2883,5 +2860,130 @@
       view.addEventListener('change',update);update();
     });
   }
-  root.TAChatPresetAIPanel={architect,organize};
+  const revisionHelp={
+    slim:'删去重复内容，保留条件和例外。',
+    positive:'把禁止做的事改写成具体的行动指引。',
+    sharpen:'用可观察的行为替换空泛要求。',
+    adapt_style:'按目标文风或题材调整措辞和节奏。',
+    split:'选择当前序列中的一条非空规则，按职责拆成多条。',
+    custom:'按你填写的要求修改所选规则。',
+  };
+  function revise(ctx){
+    const {doc}=ctx,box=modal('AI 局部改稿','revise',doc.name),current=scope(doc);
+    if(!current){box.body.append(info('请先添加作用域。'));return;}
+    const scopeId=current.character_id,ops=root.TAChatPresetStitch,bound=root.TAChatPresetUIMeta.controls(doc,scopeId);
+    const mode=menu('revise-mode',Object.entries(ai.reviseModes).map(([key,value])=>[key,t(value)]),'custom');
+    const help=el('p','help'),instruction=input('instruction','','textarea'),style=input('style-target','');
+    instruction.rows=3;instruction.maxLength=2000;style.maxLength=500;
+    const brief=label('修改要求',instruction),styleField=label('目标文风或题材',style);
+    const list=el('div','cp-sources'),search=input('revise-search','','search'),amount=badge('','soft');
+    search.placeholder=t('搜索规则名或标识');search.setAttribute('aria-label',search.placeholder);
+    amount.setAttribute('role','status');help.setAttribute('role','status');
+    const rows=doc.prompts.map(p=>{
+      const id=p.identifier,field=input('revise-id',id,'checkbox');
+      const title=(ops.isMarker(p)?markerName(p):p.name || String(id))+' · '+id;
+      const reasons=[ops.isMarker(p) && '系统占位块',ops.isSeparator(p) && '分隔条',
+        has(doc.meta.lockedIdentifiers,id) && '已锁定',has(doc.meta.noSendIdentifiers,id) && '不送模'].filter(Boolean);
+      const splitReason=!bound.resolve(id)?'未编入此作用域':!p.content?.trim()?'空白规则不可拆分':'';
+      const note=splitReason && !reasons.length?badge(t(splitReason),'soft'):null;
+      const item=el('label','check',field,raw('span',title),note,
+        ...reasons.map(key=>badge(t(key),key==='不送模'?'danger':key==='已锁定'?'warn':'soft')));
+      list.append(item);field.onchange=filter;
+      return {id,field,item,note,disabled:!!reasons.length,on:bound.enabled(id),match:[title,p.name].join(' ').toLocaleLowerCase()};
+    });
+    const empty=info('没有匹配的规则');list.append(empty);
+    const chosen=()=>rows.filter(r=>r.field.checked && !r.field.disabled).map(r=>r.id);
+    let enabled=false,selectable=false;
+    function filter(){
+      const query=search.value.trim().toLocaleLowerCase();
+      for(const r of rows)r.item.hidden=!r.match.includes(query) || enabled && !r.on || selectable && r.field.disabled;
+      empty.hidden=rows.some(r=>!r.item.hidden);
+      amount.textContent=t('chatPreset.chosen',{count:chosen().length});
+    }
+    function updateMode(){
+      const single=mode.value==='split';
+      help.textContent=t(revisionHelp[mode.value]);
+      styleField.hidden=mode.value!=='adapt_style';
+      instruction.required=mode.value==='custom';
+      brief.firstElementChild.textContent=t(instruction.required?'修改要求（必填）':'补充说明（可选）');
+      let kept=false;
+      for(const r of rows){
+        r.field.disabled=r.disabled || single && !!r.note;
+        if(r.note)r.note.hidden=!single;
+        if(r.field.disabled || single && kept)r.field.checked=false;
+        kept ||= r.field.checked;
+        r.field.type=single?'radio':'checkbox';
+        r.field.name='revise-id';
+      }
+      filter();
+    }
+    search.oninput=filter;mode.onchange=updateMode;updateMode();
+    const fields=el('section','stack',label('改稿方式',mode),help,
+      info('只发送勾选块的全文、公开目录的短摘录和当前顺序。'),search,
+      row(check('revise-enabled','仅看已启用',false,on=>{enabled=on;filter();}),
+        check('revise-selectable','仅看可选',false,on=>{selectable=on;filter();}),amount),list,styleField,brief);
+    function project(){
+      const selectedIdentifiers=chosen();
+      if(!selectedIdentifiers.length)throw Error('请先勾选要改的规则。');
+      if(mode.value==='custom' && !instruction.value.trim())throw Error('请填写修改要求。');
+      if(mode.value==='adapt_style' && !style.value.trim() && !instruction.value.trim())
+        throw Error('请填写目标文风、题材或补充说明。');
+      return ai.projectRevise(doc,{scopeId,mode:mode.value,selectedIdentifiers,instruction:instruction.value,
+        ...(mode.value==='adapt_style'?{styleTarget:style.value}:{})});
+    }
+    requestPanel(ctx,box,'chat-preset:revise','revise',fields,project,(view,proposal,guard)=>{
+      if(proposal.summary)view.append(raw('p',proposal.summary));
+      const review={doc,scopeId,view,proposal};
+      const apply=box.button('apply-revise',proposal.mode==='split'?'确认拆分':'确认改稿',async()=>{
+        guard();await ctx.commit(next(),'AI 局部改稿');box.close();
+      },true);
+      const next=proposal.mode==='split'?splitPreview(review):rewritePreview(review,apply);
+      view.append(el('div','cp-dialog-foot',apply));
+    });
+  }
+
+  function rewritePreview({doc,scopeId,view,proposal},apply){
+    for(const {index,reason} of proposal.omitted ?? []){
+      const message=info('chatPreset.omittedRevision',{number:index+1,reason:t(reason==='locked'?'已锁定':'引用超出可见范围')});
+      message.dataset.cpOmitted=String(index);view.append(message);
+    }
+    const percent=n=>n===null?'—':(n>0?'+':'')+n+'%';
+    const sizes=ai.summarizeReviseChanges(doc,proposal);
+    const items=proposal.changes.map(({identifier,content,rationale},i)=>{
+      const p=prompt(doc,identifier),{before,after,charChangePercent,tokenChangePercent,scopeIds}=sizes[i];
+      const size=info('chatPreset.reviseSize',{from:before.chars,to:after.chars,delta:percent(charChangePercent),
+        oldTokens:before.tokens,newTokens:after.tokens,tokenDelta:percent(tokenChangePercent)});
+      size.dataset.cpSize=String(i);
+      const item=choice('revise-change',i,p.name || String(identifier),size);
+      if(scopeIds.length)item.card.append(info('覆盖共享块会影响引用它的所有作用域。'),
+        root.TAChatPresetTools.impact(identifier,scopeIds));
+      if(rationale)item.card.append(raw('p',rationale));
+      item.card.append(diff(p.content ?? '',content));view.append(item.card);
+      return item;
+    });
+    view.addEventListener('change',()=>{apply.disabled=!indices(items).length;});
+    return ()=>ai.applyRevise(doc,scopeId,{proposal,changeIndices:indices(items)}).next;
+  }
+
+  function splitPreview({doc,scopeId,view,proposal}){
+    const preview=ai.applyReviseSplit(doc,scopeId,{proposal});
+    if(preview.otherScopes.length){
+      const note=info('chatPreset.sharedSplit',{scopes:preview.otherScopes.map(scopeLabel).join(' · ')});
+      note.dataset.cpSharedSplit='';view.append(note);
+    }
+    const original=prompt(doc,proposal.target);
+    view.append(el('details','cp-source',raw('summary',original.name || String(original.identifier)),raw('pre',original.content)));
+    proposal.parts.forEach(({name,role,content,rationale},i)=>{
+      const size=root.TAContext.estimate(content);
+      const card=el('section','cp-source stack',row(raw('strong',(i+1)+'. '+name),badge(roleText(role),'soft')),
+        info('chatPreset.splitSize',size),raw('pre',content));
+      card.dataset.cpPart=String(i);
+      if(rationale)card.append(raw('p',rationale));
+      view.append(card);
+    });
+    const reviewed=root.TAChatPresetTools.reviewReferences(preview.next,view,scopeId);
+    return ()=>reviewed(ai.applyReviseSplit(doc,scopeId,{proposal}).next);
+  }
+
+  root.TAChatPresetAIPanel={architect,organize,revise};
 })(globalThis);

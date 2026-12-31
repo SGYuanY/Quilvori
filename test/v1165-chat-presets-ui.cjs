@@ -216,6 +216,8 @@ app.whenReady().then(async()=>{
   for(const id of ['0','chatHistory'])assert.ok(await run(id=>document.querySelector(
     '[data-cp-field=revise-id][value="'+id+'"]').disabled,id));
   await click(field('revise-id')+'[value=main]');await edit(field('instruction'),'Polish this.');
+  await act('inspect-revise');await dialogIdle();
+  assert.equal(await run(()=>requestBodies.length),0,'reviewing the request budget is offline');
   await act('request-revise');await dialogIdle();
   assert.equal(await run(()=>document.querySelector('.cp-diff:last-child pre')?.textContent),'Revised visible line');
   assert.deepEqual(await current(),locked,'model changes wait for confirmation');

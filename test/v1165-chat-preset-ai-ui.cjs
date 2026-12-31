@@ -303,5 +303,137 @@ app.whenReady().then(async()=>{
   },original.id);
   assert.ok(await run(()=>document.querySelector('[data-cp=organize]').disabled));
   assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
+  await run(async id=>{
+    const lib=structuredClone(TAUI.state.lib),doc=lib.chatPresets.find(p=>p.id===id);
+    doc.prompts.push({identifier:'empty',name:'Blank',content:' '},{identifier:'later',content:'Not listed'},
+      {identifier:'chatHistory',marker:true},{identifier:'bar',name:'=== Title ===',content:''},
+      {identifier:'locked',content:'Fixed'});
+    doc.meta.lockedIdentifiers=['locked'];
+    doc.prompt_order[0].order.push({identifier:'empty'},{identifier:'0',enabled:false},{identifier:'locked'});
+    doc.prompt_order.push({character_id:'00',order:[{identifier:'0',enabled:false},{identifier:'prior-missing'}]});
+    doc.rawParams.extensions.quilvori_preset_ui={version:1,scopes:[{scopeId:'0',toggleableIdentifiers:[0],
+      groups:[{id:0,name:'Group',members:['0']}],presets:[{id:'00',name:'Default',enable:[0],disable:[]}]},
+      {scopeId:'00',toggleableIdentifiers:['prior-missing'],groups:[],presets:[],extra:'keep'}]};
+    await TAUI.commitLibrary(lib);TAUI.renderStage();
+    NIJANModel.save({contextWindow:0});await NIJANModel.flushCredentials();
+  },original.id);
+  const active=s=>s.documents.find(d=>d.id===original.id);
+  const locales=['en','ja','ru','ko','th','zh'],modeLabels=new Set();
+  const choose=mode=>field('revise-mode',mode);
+  const noSend=()=>run(()=>!document.querySelector('[data-cp=request-revise]'));
+  const revisionWire=()=>JSON.parse(JSON.parse(requests.at(-1).body).messages.at(-1).content);
+  const undo=async before=>{
+    await act('undo');
+    await poll(()=>run(doc=>JSON.stringify(TAUI.state.lib.chatPresets.find(d=>d.id===doc.id))===JSON.stringify(doc),
+      active(before)),'undo revision');
+    assert.deepEqual((await state()).documents,before.documents);
+  };
+  for(const width of [390,1440]){
+    await api.sendCommand('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});
+    await poll(()=>run(width=>innerWidth===width,width),'revision viewport '+width);
+    for(const [index,lang] of locales.entries()){
+      await run(lang=>{TAI18n.save({lang});TAI18n.apply();TAUI.renderStage();},lang);
+      const before=await state(),start=requests.length,tag=lang+' '+width;
+      const mode=['slim','positive','sharpen','adapt_style','custom','slim'][index];
+      await act('revise');
+      const options=await run(()=>[...document.querySelector('[data-cp-field=revise-mode]').options].map(o=>o.text));
+      assert.equal(new Set(options).size,6);modeLabels.add(options.join('/'));
+      await toggle('revise-id',0);await toggle('revise-id',1);
+      await act('inspect-revise');assert.ok(await noSend(),'custom requires instructions');
+      await choose('adapt_style');await act('inspect-revise');
+      assert.ok(await noSend(),'style or instructions required');
+      assert.ok(await run(()=>document.querySelector('[data-cp-field=style-target]').getClientRects().length));
+      await field('style-target','Noir');await choose(mode);
+      assert.equal(await run(()=>!!document.querySelector('[data-cp-field=style-target]').getClientRects().length),mode==='adapt_style');
+      await field('instruction','Short and clear');
+      await act('inspect-revise');
+      assert.ok(await run(()=>document.querySelector('[data-cp-budget=uncertain]')?.textContent.includes('4096')),await message());
+      if(lang==='en' && width===390){
+        await run(()=>NIJANModel.save({model:'rechecked-before-revision'}));
+        await act('request-revise');
+        assert.equal(await message(),await run(()=>TAUI.t('chatPreset.stale')));
+        await run(()=>NIJANModel.flushCredentials());
+        await act('inspect-revise');
+      }
+      await layout(tag+' rewrite preflight');
+      assert.equal(requests.length,start);
+      answers.push({mode,summary:'Tighter',changes:[{identifier:'#0',content:'Wait.',rationale:'Shorter'},
+        {identifier:'HIDDEN_ID',content:'BAD_ROW'},{identifier:'00',content:'Not adopted'}]});
+      await act('request-revise');
+      const report=await run(()=>({text:document.querySelector('[data-cp-proposal=revise]')?.textContent,
+        size:document.querySelector('[data-cp-size="0"]')?.textContent,
+        diffs:document.querySelectorAll('[data-cp-proposal=revise] .cp-diff pre[data-no-translate]').length,
+        omitted:document.querySelector('[data-cp-omitted]')?.dataset.cpOmitted,
+        shared:document.querySelector('[data-cp-impact="0"]')?.textContent,status:NIJANModel.history().at(-1).status}));
+      assert.equal(report.status,'partial',await message());assert.equal(report.omitted,'1');
+      assert.match(report.size,/19 → 5.*-73\.7%/);assert.match(report.shared,/00/);assert.equal(report.diffs,4);
+      assert.doesNotMatch(report.text,/BAD_ROW|PRIVATE_BODY|HIDDEN_ID/);
+      assert.equal(requests.length,start+1);
+      const wire=revisionWire();
+      assert.equal(wire.mode,mode);assert.deepEqual(wire.targets.map(p=>p.identifier),[0,'00']);
+      assert.equal(wire.styleTarget,mode==='adapt_style'?'Noir':undefined);
+      await toggle('revise-change',1);await toggle('revise-change',0);
+      assert.ok(await run(()=>document.querySelector('[data-cp=apply-revise]').disabled));
+      await toggle('revise-change',0);await layout(tag+' rewrite preview');
+      assert.deepEqual(await state(),before);
+      if(lang==='zh'){
+        await act('apply-revise');
+        const saved=await state(),next=active(saved);
+        assert.equal(saved.revision,before.revision+1);assert.equal(next.prompts[0].content,'Wait.');
+        assert.deepEqual(next.prompts.slice(1),active(before).prompts.slice(1));
+        assert.deepEqual(next.prompt_order,active(before).prompt_order);
+        await undo(before);
+      }else await act('close');
+
+      const prior=await state();
+      await act('revise');await toggle('revise-id',0);await toggle('revise-id',1);
+      await toggle('revise-id',4);await toggle('revise-id',5);
+      await choose('split');
+      const choices=await run(()=>[...document.querySelectorAll('[data-cp-field=revise-id]')].map(
+        node=>({checked:node.checked,disabled:node.disabled,type:node.type})));
+      assert.deepEqual(choices.map(o=>o.disabled),[false,false,true,true,true,true,true,true,true]);
+      assert.equal(choices.filter(o=>o.checked).length,1);assert.ok(choices[0].checked);
+      assert.ok(choices.every(o=>o.type==='radio'));
+      await toggle('revise-id',1);await toggle('revise-id',0);
+      await act('inspect-revise');assert.ok(!await noSend(),await message());
+      await choose('sharpen');assert.ok(await noSend(),'mode change invalidates preflight');
+      await choose('split');await act('inspect-revise');
+      assert.equal(requests.length,start+1);await layout(tag+' split preflight');
+      const parts=[{name:'Look',role:'user',content:'Watch the harbor.'},{name:'Hold',role:'user',content:'Wait for the tide.'}];
+      answers.push({mode:'split',target:'#0',parts});await act('request-revise');
+      assert.equal(requests.length,start+2);
+      assert.deepEqual(revisionWire().targets.map(p=>p.identifier),[0]);
+      assert.equal(revisionWire().targets[0].sharedScopeCount,1);
+      assert.doesNotMatch(JSON.stringify(requests.slice(start)),/PRIVATE_BODY|HIDDEN_ID|BACKUP_ID|Private backup|NOT_FOR_WIRE/);
+      const preview=await run(()=>({parts:[...document.querySelectorAll('[data-cp-part] pre[data-no-translate]')].map(n=>n.textContent),
+        shared:document.querySelector('[data-cp-shared-split]')?.textContent,
+        reference:document.querySelector('[data-cp-field=references]')?.value,
+        unrelated:document.querySelector('[data-cp-proposal=revise]')?.textContent.includes('prior-missing')}));
+      assert.deepEqual(preview.parts,parts.map(p=>p.content),await message());
+      assert.equal(preview.unrelated,false,'only review shortcuts in the split scope');
+      assert.match(preview.shared,/00/);assert.equal(preview.reference,'');
+      await layout(tag+' split preview');assert.deepEqual(await state(),prior);
+      if(lang==='zh'){
+        await act('apply-revise');assert.deepEqual(await state(),prior,'reference decision is required');
+        const resolution=width===390?'keep':'clean';
+        await field('references',resolution);await act('apply-revise');
+        const saved=await state(),next=active(saved);
+        assert.equal(saved.revision,prior.revision+1);
+        assert.deepEqual(next.prompt_order[1],active(prior).prompt_order[1]);
+        assert.deepEqual(next.prompts.find(p=>p.identifier===0),active(prior).prompts[0]);
+        const ids=next.prompt_order[0].order.map(p=>p.identifier);
+        assert.ok(ids.every(id=>String(id)!=='0'));
+        assert.deepEqual(ids.slice(0,2).map(id=>next.prompts.find(p=>p.identifier===id).content),parts.map(p=>p.content));
+        const shortcuts=next.rawParams.extensions.quilvori_preset_ui;
+        assert.deepEqual(shortcuts.scopes[1],active(prior).rawParams.extensions.quilvori_preset_ui.scopes[1]);
+        if(resolution==='keep')assert.deepEqual(shortcuts,active(prior).rawParams.extensions.quilvori_preset_ui);
+        else assert.deepEqual(shortcuts.scopes[0],{scopeId:'0',toggleableIdentifiers:[],groups:[],presets:[]});
+        await undo(prior);
+      }else await act('close');
+    }
+  }
+  assert.equal(modeLabels.size,6);assert.equal(requests.length,54);assert.deepEqual(answers,[]);
+  assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
+  console.log('Revisions: six modes in six locales at 390/1440, 24 loopback requests, local sizes, selective edits, shared split, both reference choices and exact undo.');
   console.log('Architect and organizer: six locales at 390/1440, 24 loopback requests, private slot off/on, selective adoption, exact undo, invalid shortcuts blocked before sending, no external requests or console/CSP errors.');
 }).then(()=>{server.close();app.exit(0);},error=>{console.error(error.stack || error);server.close();app.exit(1);});

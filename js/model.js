@@ -795,12 +795,14 @@
     const stable=Object.create(null), dynamic=Object.create(null);
     for (const [key,value] of Object.entries(input)) {
       if (volatileKeys.has(key)) continue;
-      const presetSource=task==='preset:adapt' && (key==='preset' || key==='references') ||
-        presetKeys && presetKeys.includes(key);
+      // The preset registry owns the complete split. Its selected target
+      // bodies are dynamic even though ordinary editing caches targets.
+      const source=presetKeys?presetKeys.includes(key):prefixKeys.has(key) ||
+        task==='preset:adapt' && (key==='preset' || key==='references');
       const manuscript=task==='pair-review:plan' && key==='manuscripts';
       const world=task==='world-blueprint:entry-continue' && key==='world';
       const priorPass=task==='create:character' && input.characterPass && key==='currentDraft';
-      (prefixKeys.has(key) || presetSource || manuscript || world || priorPass ? stable : dynamic)[key]=value;
+      (source || manuscript || world || priorPass ? stable : dynamic)[key]=value;
     }
     const staticPart=canonicalJson(stable), dynamicPart=JSON.stringify(dynamic);
     if (staticPart==='{}') return {content:dynamicPart};
