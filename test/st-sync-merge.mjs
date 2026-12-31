@@ -5,7 +5,7 @@ import {test} from 'node:test';
 import vm from 'node:vm';
 
 const require = createRequire(import.meta.url);
-const {regex,preset} = require('../js/st-sync-merge');
+const {regex,preset,presetRegex} = require('../js/st-sync-merge');
 require('../js/formats');
 
 const states = result => result.items.map(item => item.state);
@@ -59,6 +59,43 @@ test('uninitialized regex settings are created on demand and malformed targets f
   const ambiguous = {extension_settings:{regex:[script(1,'First','/a/'),script(2,'First','/b/')]}};
   assert.throws(() => regex(ambiguous,scripts),{code:'duplicate'});
   assert.throws(() => regex({},[...scripts,script('0','Two','/two/')]),{code:'duplicate'});
+});
+
+test('native regex copies require explicit name decisions, retain disabled state and report unsupported fields',()=>{
+  const settings={extension_settings:{
+    regex:[script('00','Shared','one'),{...script(0,'Shared','two'),plugin:true},script('fresh','Shared (2)','three')],
+    regex_presets:[{global:[{id:0}],scripts:[0,'00'],scoped:[0]}],preset_allowed_regex:{openai:['Rain']},
+  }};
+  const original=structuredClone(settings);
+  const source={...script('in','Shared','replacement'),disabled:true,vendor:{x:true},stExtras:{feature:'private'}};
+  const choice={script:source,key:'extensions.regex_scripts:0'};
+  const merge=extra=>presetRegex(settings,[{...choice,...extra}],()=>'fresh');
+  const pending=merge({});
+  assert.equal(pending.data,settings);
+  assert.equal(pending.items[0].state,'unresolved');
+  assert.deepEqual(pending.items[0].candidates,[0,1]);
+  assert.deepEqual(pending.items[0].dropped,['vendor','stExtras','stExtras.feature']);
+  assert.doesNotMatch(JSON.stringify(pending.items),/replacement|private/);
+  assert.equal(merge({action:'overwrite',target:2}).items[0].state,'unresolved');
+  assert.equal(merge({action:'skip'}).data,settings);
+  const renamed=merge({action:'rename'});
+  assert.deepEqual(renamed,merge({action:'rename'}));
+  assert.deepEqual(renamed.data.extension_settings.regex.at(-1),{...script('fresh-2','Shared (3)','replacement'),disabled:true});
+  const ext=merge({action:'overwrite',target:1}).data.extension_settings;
+  assert.equal(ext.regex.length,3);
+  assert.deepEqual(ext.regex[0],original.extension_settings.regex[0]);
+  assert.deepEqual(ext.regex[1],{...script('0','Shared','replacement'),disabled:true,plugin:true});
+  assert.deepEqual(ext.regex_presets,[{global:[{id:'0'}],scripts:['0','00'],scoped:[0]}]);
+  assert.deepEqual(ext.preset_allowed_regex,{openai:['Rain']});
+  const exact=merge({script:script('0','Renamed','changed')});
+  assert.equal(exact.items[0].match,1);assert.equal(exact.items[0].conflict,false);
+  assert.equal(exact.data.extension_settings.regex[1].id,'0');
+  assert.equal(merge({script:script('0','Shared','changed')}).items[0].state,'unresolved');
+  const both=[choice,{key:'regex_scripts:0',script:script(4,'Shared','four')}];
+  assert.equal(presetRegex({},both,()=>'new').items[1].state,'unresolved');
+  assert.throws(()=>presetRegex(settings,both.map(row=>({...row,action:'overwrite',target:0})),()=>'new'),{code:'duplicate'});
+  assert.throws(()=>merge({script:{...source,disabled:0}}),{code:'invalid-file'});
+  assert.deepEqual(settings,original);
 });
 
 test('injection respects the chosen zero scope, marker order, opaque fields and unchecked updates', () => {

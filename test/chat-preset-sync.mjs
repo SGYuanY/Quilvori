@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import {createRequire} from 'node:module';
 import test from 'node:test';
 import native from '../js/chat-presets.js';
 import desktop from '../electron/st-sync.js';
@@ -298,7 +299,8 @@ test('create distinguishes a case-only duplicate from a file that appeared after
 
 const device={reverse_proxy:'DEVICE_PROXY',proxy_password:'DEVICE_PASSWORD',api_key:'DEVICE_KEY',
   vertexai_region:'DEVICE_REGION',vertexai_express_project_id:'DEVICE_PROJECT',azure_deployment_name:'DEVICE_DEPLOYMENT',
-  workers_ai_account_id:'DEVICE_ACCOUNT',
+  workers_ai_account_id:'DEVICE_ACCOUNT',custom_provider_state:{opaque:['DEVICE_PROVIDER']},
+  additional_parameters:{openai:{include_headers:'DEVICE_HEADER',include_body:'DEVICE_BODY',exclude_body:['DEVICE_EXCLUDE']}},
   custom_include_headers:'DEVICE_HEADERS',custom_include_body:'DEVICE_BODY',chat_completion_source:'DEVICE_SOURCE',
   openai_model:'DEVICE_MODEL',vendor:{url_hint:'visible',custom_url:'DEVICE_URL',headers:{Authorization:'DEVICE_AUTH'}}};
 const overwrite=read=>({mode:'overwrite',presetFile:file,preset:structuredClone(read.preset),
@@ -340,6 +342,83 @@ test('device-only values never cross IPC and survive overwrite by identifier. Ro
   assert.deepEqual(await fs.readFile(name),bytes);
 });
 
+test('only unchanged unidentified arrays may carry hidden device fields through overwrite',async t=>{
+  const {sync,target,name,dir,read}=await profile(t);
+  const rows=[{tag:'a',child:[{additional_parameters:{body:'DEVICE_OVERRIDES'}}]},{tag:'b'}];
+  const bytes=Buffer.from(JSON.stringify({...raw(),extensions:{rows},masked:['-----BEGIN PRIVATE KEY-----DEVICE_PEM','x']}));
+  await fs.writeFile(name,bytes);
+  const payload=overwrite(clean(await read()));
+  const plan=clean(await sync.planNativePreset(target,payload));
+  for(const change of [p=>p.extensions.rows.reverse(),p=>p.extensions.rows.pop(),p=>delete p.extensions,
+    p=>p.extensions.rows[0].tag='other',p=>p.extensions.rows[0].child.push({}),p=>p.masked.reverse()]){
+    const changed=structuredClone(payload);
+    change(changed.preset);
+    assert.equal((await sync.planNativePreset(target,changed)).code,'unalignable-device-fields');
+    assert.equal((await sync.applyNativePreset(target,changed,plan)).code,'unalignable-device-fields');
+    assert.deepEqual(await fs.readFile(name),bytes);
+  }
+  payload.preset.extensions.rows.reverse();
+  const copy={mode:'create',presetFile:'Copy.json',preset:payload.preset};
+  clean(await sync.applyNativePreset(target,copy,clean(await sync.planNativePreset(target,copy))));
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(dir,'Copy.json'),'utf8')),payload.preset);
+  assert.deepEqual(await fs.readFile(name),bytes);
+  const duplicate=raw();
+  duplicate.prompt_order[0].order.push({identifier:0,enabled:false,token:'DEVICE_DUP'});
+  await fs.writeFile(name,JSON.stringify(duplicate));
+  const repeated=overwrite(clean(await read()));
+  repeated.preset.prompt_order[0].order.reverse();
+  assert.equal((await sync.planNativePreset(target,repeated)).code,'invalid-preset');
+});
+
+test('read-only evidence is scoped to local regular directories and exact openai preset names',async t=>{
+  const {root,sync,target,name,dir,read}=await profile(t);
+  const check=async io=>clean(await sync.inspect(target,io)).environment;
+  const unknown={regex:'unknown',helper:'unknown',helperDirectory:'unknown',listed:[]};
+  const outside=path.join(root,'extensions','third-party','JS-Slash-Runner');
+  await fs.mkdir(outside,{recursive:true});
+  const before=await fs.readdir(target);
+  assert.deepEqual(await check(),unknown);
+  assert.deepEqual(await fs.readdir(target),before);
+  const config=path.join(target,'settings.json');
+  const data=JSON.stringify({extension_settings:{disabledExtensions:['regex','third-party/JS-Slash-Runner','DEVICE_OTHER'],
+    preset_allowed_regex:{openai:['rain','Rain.full','DEVICE_UNKNOWN','New'],other:['Rain']}}});
+  await fs.writeFile(config,data);
+  await fs.writeFile(name,JSON.stringify(raw()));
+  await fs.writeFile(path.join(dir,'Rain.full.json'),JSON.stringify(raw()));
+  const disabled={...unknown,regex:'disabled',helper:'disabled',listed:['Rain.full.json']};
+  assert.deepEqual(await check(),disabled);
+  const preview=async payload=>clean(await sync.planNativePreset(target,payload)).permission;
+  assert.equal(await preview(overwrite(clean(await read()))),'unknown');
+  assert.equal(await preview({mode:'create',presetFile:'New.json',preset:raw()}),'unknown');
+  const exact=clean(await sync.readPreset(target,'Rain.full.json'));
+  assert.equal(await preview({...overwrite(exact),presetFile:'Rain.full.json'}),'listed');
+  const extensions=path.join(target,'extensions'),third=path.join(extensions,'third-party');
+  await fs.mkdir(third,{recursive:true});
+  for(const folder of [path.join(extensions,'TavernHelper'),path.join(third,'JS-Slash-Runner')]){
+    await fs.mkdir(folder);assert.deepEqual(await check(),{...disabled,helperDirectory:'found'});
+    await fs.rmdir(folder);
+  }
+  const link=path.join(third,'JS-Slash-Runner');
+  await fs.symlink(outside,link,process.platform==='win32'?'junction':'dir');
+  const visited=[];
+  const io={...fs,async realpath(file){visited.push(file);return fs.realpath(file);},
+    async readdir(file,...args){visited.push(file);return fs.readdir(file,...args);}};
+  assert.deepEqual(await check(io),disabled);
+  assert.ok(!visited.some(file=>file.startsWith(link) || file.startsWith(outside)));
+  await fs.unlink(link);
+  await fs.rmdir(third);
+  await fs.symlink(path.dirname(outside),third,process.platform==='win32'?'junction':'dir');
+  visited.length=0;
+  assert.deepEqual(await check(io),disabled);
+  assert.ok(!visited.some(file=>file.startsWith(third) || file.startsWith(outside)));
+  const denied={...fs,async readdir(file,...args){
+    if(file===extensions)throw Object.assign(Error('no access'),{code:'EACCES'});
+    return fs.readdir(file,...args);
+  }};
+  assert.deepEqual(await check(denied),disabled);
+  assert.equal(await fs.readFile(config,'utf8'),data);
+});
+
 test('credentials supplied by the renderer, stale previews and external edits fail closed before publish',async t=>{
   const {sync,target,name,read}=await profile(t);
   const first=JSON.stringify({...raw(),...device});
@@ -348,6 +427,10 @@ test('credentials supplied by the renderer, stale previews and external edits fa
   payload.preset.temperature=0;
   const tainted=structuredClone(payload);tainted.preset.model='INJECTED';
   assert.equal((await sync.planNativePreset(target,tainted)).code,'invalid-preset');
+  for(const field of ['additional_parameters','custom_provider_state']){
+    const changed=structuredClone(payload);changed.preset[field]={body:'DEVICE_OVERRIDE'};
+    assert.equal((await sync.planNativePreset(target,changed)).code,'invalid-preset');
+  }
   const plan=clean(await sync.planNativePreset(target,payload));
   assert.equal((await sync.applyNativePreset(target,payload,{})).code,'profile-changed');
   const changed=first.replace('DEVICE_KEY','DEVICE_OTHER');
@@ -356,6 +439,171 @@ test('credentials supplied by the renderer, stale previews and external edits fa
   assert.equal((await sync.applyNativePreset(target,payload,plan)).code,'profile-changed');
   assert.equal(await fs.readFile(name,'utf8'),changed);
 });
+
+const globalKey='extensions.regex_scripts:0',secondKey='regex_scripts:0';
+async function deployment(t){
+  const f=await profile(t),config=path.join(f.target,'settings.json');
+  const current={other:'DEVICE_CONFIG',extension_settings:{preset_allowed_regex:{openai:['Exact']},
+    regex:[{id:0,scriptName:'Same',findRegex:'DEVICE_OLD'},{id:'00',scriptName:'Else',findRegex:'old'}]}};
+  const configBytes=Buffer.from('\uFEFF'+JSON.stringify(current,null,2).replaceAll('\n','\r\n')+'\r\n');
+  const originalBytes=Buffer.from('\uFEFF'+JSON.stringify({...raw(),...device})+'\r\n');
+  await fs.writeFile(config,configBytes);await fs.writeFile(f.name,originalBytes);
+  const payload=overwrite(clean(await f.read()));
+  payload.preset.extensions={regex_scripts:[{id:'new',scriptName:'Same',findRegex:'/rain/g',
+    replaceString:'sun',disabled:true,extra:'source-only',stExtras:{vendor:[0]}},{findRegex:1}]};
+  payload.preset.regex_scripts=[{id:'00',scriptName:'Wind',findRegex:'/snow/'}];
+  const plan=async request=>clean(await f.sync.planNativePreset(f.target,request));
+  const apply=async(request,preview,io)=>f.sync.applyNativePreset(f.target,request,preview,io);
+  const unchanged=async()=>{
+    assert.deepEqual(await fs.readFile(f.name),originalBytes);
+    assert.deepEqual(await fs.readFile(config),configBytes);
+  };
+  const readConfig=async()=>JSON.parse((await fs.readFile(config,'utf8')).slice(1));
+  return {...f,current,config,configBytes,originalBytes,payload,plan,apply,unchanged,readConfig};
+}
+
+test('native global copying is opt-in, binds each decision and both snapshots, then rolls both files back together',async t=>{
+  const {sync,target,config,configBytes,current,payload,plan,apply,unchanged,readConfig,read}=await deployment(t);
+  const standard=await plan(payload);
+  assert.deepEqual(standard.globalRegex,[]);assert.equal(standard.settingsChanged,false);
+  const single=clean(await apply(payload,standard));
+  assert.equal(single.count,1);assert.deepEqual(await fs.readFile(config),configBytes);
+  clean(await sync.rollback(target,single.last));await unchanged();
+  payload.readRevision=clean(await read()).revision;
+  const currentStandard=await plan(payload);
+  const select=(...globalRegex)=>({...payload,globalRegex});
+  const first={key:globalKey},same={key:secondKey};
+  for(const rows of [[first,first],[{key:'extensions.regex_scripts:1'}],[{key:secondKey,script:{}}],[{key:'../settings.json'}]]){
+    assert.equal((await sync.planNativePreset(target,select(...rows))).code,'invalid-layout');
+  }
+  const pending=await plan(select(first,same));
+  assert.equal(pending.ready,false);
+  assert.deepEqual(pending.globalRegex.map(i=>i.state),['unresolved','update']);
+  assert.deepEqual(pending.globalRegex[0].dropped,['extra','stExtras','stExtras.vendor']);
+  assert.equal(pending.globalRegex[1].match,1);
+  assert.doesNotMatch(JSON.stringify(pending),/source-only|rain|snow/);
+  assert.equal((await apply(select(first,same),pending)).code,'invalid-layout');
+  const skip=select({...first,action:'skip'}),skipped=await plan(skip);
+  assert.equal(skipped.ready,true);assert.equal(skipped.settingsChanged,false);
+  assert.notEqual(skipped.revision,currentStandard.revision);
+  assert.equal((await apply(payload,skipped)).code,'profile-changed');
+  const skippedWrite=clean(await apply(skip,skipped));
+  assert.deepEqual(await fs.readFile(config),configBytes);
+  clean(await sync.rollback(target,skippedWrite.last));await unchanged();
+  payload.readRevision=clean(await read()).revision;
+  const renamed=select({...first,action:'rename'}),preview=await plan(renamed);
+  const replace=select({...first,action:'overwrite',target:0},same);
+  assert.equal((await apply(replace,preview)).code,'profile-changed');
+  assert.equal((await apply({...renamed,preset:{...payload.preset,temperature:0}},preview)).code,'profile-changed');
+  await fs.appendFile(config,' ');
+  assert.equal((await apply(renamed,preview)).code,'profile-changed');
+  await fs.writeFile(config,configBytes);
+  const fresh=clean(await read());
+  for(const request of [renamed,replace])request.readRevision=fresh.revision;
+  const newCopy=clean(await apply(renamed,await plan(renamed)));
+  const copy=(await readConfig()).extension_settings.regex.at(-1);
+  assert.equal(copy.disabled,true);assert.equal(copy.scriptName,'Same (2)');
+  assert.ok(copy.id && !['new','0','00'].includes(copy.id));
+  clean(await sync.rollback(target,newCopy.last));await unchanged();
+  replace.readRevision=clean(await read()).revision;
+  const approved=await plan(replace);
+  assert.equal(approved.ready,true);assert.equal(approved.settingsChanged,true);
+  const result=clean(await apply(replace,approved));
+  assert.equal(result.count,2);assert.equal(result.last.count,2);
+  const receipt=JSON.parse(await fs.readFile(path.join(target,'.quilvori-st-sync','last-transaction.json'),'utf8'));
+  assert.deepEqual(receipt.files.map(r=>r.file),['OpenAI Settings/'+file,'settings.json']);
+  const ext=(await readConfig()).extension_settings;
+  assert.deepEqual(ext.preset_allowed_regex,current.extension_settings.preset_allowed_regex);
+  assert.deepEqual(ext.regex.map(r=>[r.id,r.scriptName,r.disabled]),[['0','Same',true],['00','Wind',false]]);
+  assert.equal(Object.hasOwn(ext.regex[0],'stExtras'),false);assert.equal(Object.hasOwn(ext.regex[0],'extra'),false);
+  const disk=clean(await read());assert.deepEqual(disk.preset,payload.preset);
+  const repeat={...overwrite(disk),globalRegex:replace.globalRegex};
+  const unchangedWrite=clean(await apply(repeat,await plan(repeat)));
+  assert.equal(unchangedWrite.count,0);assert.deepEqual(unchangedWrite.last,result.last);
+  clean(await sync.rollback(target,result.last));await unchanged();
+});
+
+test('native create with selected rules commits one recoverable pair and removes only the created file on undo',async t=>{
+  const {sync,target,dir,payload,plan,apply,unchanged,readConfig}=await deployment(t);
+  const request={mode:'create',presetFile:'New.json',preset:payload.preset,globalRegex:[{key:secondKey}]};
+  const result=clean(await apply(request,await plan(request)));
+  assert.equal(result.count,2);
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(dir,'New.json'),'utf8')),payload.preset);
+  assert.equal((await readConfig()).extension_settings.regex[1].scriptName,'Wind');
+  clean(await sync.rollback(target,result.last));await unchanged();
+  assert.deepEqual(await fs.readdir(dir),[file]);
+});
+
+test('both aggregate size limits are inclusive and checked before the first publication',async t=>{
+  const {root,target,name,config,payload}=await deployment(t);
+  // Load only the planner with a smaller limit so this boundary test does not
+  // allocate multiple 256 MiB buffers or change the production filesystem cap.
+  const require=createRequire(import.meta.url),fsKey=require.resolve('../electron/st-sync-files'),files=require.cache[fsKey];
+  const key=require.resolve('../electron/st-sync'),cached=require.cache[key],cap=4096;
+  assert.equal(files.exports.limit,256*1024*1024);
+  let api;
+  try{
+    delete require.cache[key];
+    require.cache[fsKey]={...files,exports:{...files.exports,limit:cap}};
+    api=require('../electron/st-sync').createSync(path.join(root,'userData'));
+  }finally{require.cache[fsKey]=files;require.cache[key]=cached;}
+  const before=JSON.stringify(raw());
+  await fs.writeFile(name,before);
+  const request={mode:'overwrite',presetFile:file,preset:raw()};
+  const padded=JSON.stringify({...raw(),padding:'x'.repeat(cap-1000)});
+  await fs.writeFile(name,padded);
+  await fs.writeFile(config,'{}'.padEnd(cap-padded.length));
+  clean(await api.planNativePreset(target,request));
+  await fs.appendFile(config,' ');
+  assert.equal((await api.planNativePreset(target,request)).code,'size');
+  assert.equal((await api.applyNativePreset(target,request,{})).code,'size');
+  assert.equal(await fs.readFile(name,'utf8'),padded);
+  await fs.writeFile(name,before);await fs.writeFile(config,'{}');
+  request.preset=payload.preset;request.globalRegex=[{key:secondKey}];
+  const pattern=request.preset.regex_scripts[0];
+  pattern.findRegex='a'.repeat(1800);
+  assert.ok(JSON.stringify(request.preset,null,4).length<cap);
+  assert.equal((await api.planNativePreset(target,request)).code,'size');
+  assert.equal((await api.applyNativePreset(target,request,{})).code,'size');
+  assert.equal(await fs.readFile(name,'utf8'),before);assert.equal(await fs.readFile(config,'utf8'),'{}');
+  await assert.rejects(fs.access(path.join(target,'.quilvori-st-sync')),{code:'ENOENT'});
+});
+
+for(const step of ['preset','settings','committed']){
+  test('a restart recovers native preset and settings bytes after '+step,async t=>{
+    const {root,name,target,config,configBytes,payload,plan,apply,unchanged}=await deployment(t);
+    payload.globalRegex=[{key:secondKey}];
+    let stopped=false;
+    const io=new Proxy(fs,{get(obj,key){
+      if(typeof obj[key]!=='function')return obj[key];
+      return async(...args)=>{
+        if(stopped)throw Error('interrupted');
+        const stop=key==='unlink' && path.basename(args[0])===({preset:'0.new',settings:'1.new',committed:'in-progress.json'})[step];
+        if(stop && step==='committed'){stopped=true;throw Error('interrupted');}
+        const value=await obj[key](...args);
+        if(stop){stopped=true;throw Error('interrupted');}
+        return value;
+      };
+    }});
+    assert.equal((await apply(payload,await plan(payload),io)).code,'recovery-needed');
+    assert.equal(stopped,true);
+    const after=await fs.readFile(name),settings=await fs.readFile(config);
+    assert.match(after.toString(),/DEVICE_PROVIDER/);assert.match(after.toString(),/snow/);
+    assert.equal(settings.equals(configBytes),step==='preset');
+    const reopened=desktop.createSync(path.join(root,'userData'));
+    const pending=await reopened.inspect(target);
+    assert.equal(pending.code,'recovery-needed');assert.equal(pending.recovery.count,2);
+    assert.equal(pending.recovery.committed,step==='committed');
+    assert.equal((await reopened.planNativePreset(target,payload)).code,'recovery-needed');
+    clean(await reopened.rollback(target,{recover:pending.recovery.revision}));
+    const info=clean(await reopened.inspect(target));
+    if(step==='committed'){
+      assert.deepEqual(await fs.readFile(name),after);assert.deepEqual(await fs.readFile(config),settings);
+      clean(await reopened.rollback(target,info.last));
+    }else assert.equal(info.last,null);
+    await unchanged();
+  });
+}
 
 function privatePreset(){
   const doc=original();

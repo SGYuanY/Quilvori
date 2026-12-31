@@ -2,15 +2,16 @@
 'use strict';
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const {isDeepStrictEqual} = require('node:util');
 const {inspectPath,resolveTarget,busy,sameFile,parse,encodeJson} = require('./st-profile');
-const {profileFiles,history,summary,transact,limit,maxFiles,kind,validSegment,key,story,trustStore,interrupted,fail,digest,fingerprint} = require('./st-sync-files');
+const {profileFiles,history,summary,transact,limit,maxFiles,kind,validSegment,key,story,trustStore,interrupted,fail,digest,fingerprint,checkStoryTarget} = require('./st-sync-files');
 const bundle = require('../js/st-bundle');
 const merge = require('../js/st-sync-merge');
 const {checkReplies} = require('../js/st-pack');
 const settings='settings.json', folder='OpenAI Settings';
 const errors=new Set(['invalid-profile','unsafe-path','unsafe-directory','invalid-settings','invalid-preset',
   'invalid-file','invalid-name','invalid-layout','size','duplicate','unsupported-filesystem','profile-changed',
-  'rollback-conflict','invalid-backup','recovery-needed','target-busy','active-scripts']);
+  'rollback-conflict','invalid-backup','recovery-needed','target-busy','active-scripts','unalignable-device-fields']);
 
 const localStore=trustStore();
 async function access(input,io,action,run,store=localStore,recover) {
@@ -58,9 +59,40 @@ function documentOf(item,code) {
   if (!data || typeof data!=='object' || Array.isArray(data) || JSON.isRawJSON(data)) fail(code,item.file);
   return data;
 }
+const helperId=/^(?:js-slash-runner|tavern[-_]?helper)$/i;
+function listedPresets(ext,files){
+  const list=ext?.preset_allowed_regex?.openai;
+  if(!Array.isArray(list))return [];
+  const names=new Set(list);
+  return files.filter(name=>names.has(name.slice(0,-5)));
+}
+async function probeEnvironment(ctx,ext,presets){
+  const disabled=Array.isArray(ext?.disabledExtensions)?ext.disabledExtensions
+    .filter(id=>typeof id==='string').map(id=>id.replace(/^third-party\//i,'')):[];
+  const info={
+    regex:disabled.some(id=>/^regex$/i.test(id))?'disabled':'unknown',
+    helper:disabled.some(id=>helperId.test(id))?'disabled':'unknown',
+    helperDirectory:'unknown',listed:listedPresets(ext,presets),
+  };
+  // Only report positive evidence from this profile. A global installation,
+  // runtime state or an unreadable directory cannot be inferred from it.
+  for(const parent of ['extensions','extensions/third-party']){
+    try{
+      if(!await ctx.directory(parent))continue;
+      for(const name of await ctx.io.readdir(ctx.absolute(parent))){
+        if(!helperId.test(name))continue;
+        if(await ctx.directory(parent+'/'+name)){
+          info.helperDirectory='found';
+          return info;
+        }
+      }
+    }catch{ /* Optional local evidence is unavailable. */ }
+  }
+  return info;
+}
 function inspect(input,io=fs,store) {
   return access(input,io,'inspect',async(ctx,profile,users,previous)=>{
-    documentOf(await readSettings(ctx,profile),'invalid-settings');
+    const data=documentOf(await readSettings(ctx,profile),'invalid-settings');
     const presets=[];
     if (await ctx.directory(folder)) {
       const entries=await io.readdir(ctx.absolute(folder),{withFileTypes:true});
@@ -72,7 +104,8 @@ function inspect(input,io=fs,store) {
       }
       await ctx.directory(folder);
     }
-    return {ok:true,user:profile.user,users,presets:presets.sort(),last:summary(previous)};
+    const environment=await probeEnvironment(ctx,data.extension_settings,presets);
+    return {ok:true,user:profile.user,users,presets:presets.sort(),environment,last:summary(previous)};
   },store);
 }
 
@@ -245,6 +278,7 @@ function dependencies(patch,files,items,prefix,scope) {
 
 async function scan(ctx,profile,previous,payload,options) {
   const {jobs,request}=await proposal(payload);
+  if (payload.story) await checkStoryTarget(ctx);
   const current=await readSettings(ctx,profile);
   let remaining=limit-current.bytes.length;
   const watched=[current];
@@ -380,7 +414,8 @@ function rollback(input,options,io=fs,store) {
 }
 // OpenAI Settings files can carry local authentication and proxy settings.
 // Pair the original with the decoder's projection only inside the main process.
-const {TAChatPresets:native}=require('../js/chat-presets');
+const {TAChatPresets:native,TAChatPresetAssets:assets}=require('../js/chat-presets');
+require('../js/formats');
 const presetLimit=16*1024*1024;
 function nativePath(name){
   if(typeof name!=='string' || !/^.+\.json$/i.test(name))fail('invalid-preset');
@@ -397,6 +432,11 @@ function nativeData(item){
     return {original,sanitized,stripped};
   }catch{fail('invalid-preset',item.file);}
 }
+function hasDeviceFields(original,clean){
+  if(typeof original==='string')return original!==clean;
+  if(!original || typeof original!=='object' || JSON.isRawJSON(original))return false;
+  return Object.keys(original).some(key=>!Object.hasOwn(clean,key) || hasDeviceFields(original[key],clean[key]));
+}
 function restoreDeviceFields(original,clean,next,location='root'){
   if(JSON.isRawJSON(original))return Object.is(clean,next)?original:next;
   // A private key embedded in a string (including an array element) is
@@ -408,6 +448,10 @@ function restoreDeviceFields(original,clean,next,location='root'){
     const byId=id && Array.isArray(next)?new Map(next.map((row,i)=>[String(row?.[id]),i])):null;
     const repeated=byId && (byId.size!==next.length ||
       new Set(original.map(row=>String(row[id]))).size!==original.length);
+    // Only an unchanged public projection justifies positional restoration.
+    // A vendor array can hide a masked string several levels below a row.
+    if((!id || repeated) && !isDeepStrictEqual(clean,next) && hasDeviceFields(original,clean))
+      fail(id?'invalid-preset':'unalignable-device-fields');
     for(const [i,row] of original.entries()){
       // Repeated references have no unique identity beyond their position.
       // Refuse ambiguous reorders when local settings are attached.
@@ -438,45 +482,79 @@ function restoreDeviceFields(original,clean,next,location='root'){
 }
 async function nativeFile(ctx,profile,previous,name,discover=false){
   const file=nativePath(name),config=await readSettings(ctx,profile);
-  documentOf(config,'invalid-settings');
   const before=await ctx.read(file,presetLimit,discover);
   const revision=digest(JSON.stringify([ctx.identity,ctx.identities(),previous?.info.hash,
     fingerprint(config),fingerprint(before)]));
-  return {before,revision,watched:[config,before]};
+  return {before,revision,config,watched:[config,before]};
 }
 function readPreset(input,presetFile,io=fs,store){
   return access(input,io,'read',async(ctx,profile,users,previous)=>{
-    const {before,revision}=await nativeFile(ctx,profile,previous,presetFile);
+    const {before,revision,config}=await nativeFile(ctx,profile,previous,presetFile);
+    documentOf(config,'invalid-settings');
     if(!before.stat)fail('invalid-preset');
     const {sanitized,stripped}=nativeData(before);
     return {ok:true,preset:sanitized,stripped,hash:before.hash,revision};
   },store);
+}
+function selectedRegex(output,choices){
+  if(!Array.isArray(choices))fail('invalid-layout');
+  if(choices.length>maxFiles)fail('size');
+  if(!choices.length)return [];
+  const items=new Map(assets.inventory(output).items.map(item=>[item.key,item]));
+  return choices.map(choice=>{
+    const {key,action,target}=choice ?? {},item=items.get(key);
+    if(!item?.script || Object.keys(choice).some(k=>!['key','action','target'].includes(k)) ||
+      ![undefined,'skip','rename','overwrite'].includes(action) ||
+      (action==='overwrite'? !Number.isSafeInteger(target) || target<0 : target!==undefined))fail('invalid-layout');
+    items.delete(key);
+    // Use the same decoder as the asset panel, but keep source field names
+    // for the loss report. No script body is accepted from a selection.
+    const original=(item.path==='regex_scripts'?output:output.extensions).regex_scripts[item.index];
+    const [script]=globalThis.TAFormats.regexToExport([item.script]);
+    return {key,action,target,script:{...original,...script}};
+  });
 }
 async function nativeWrite(ctx,profile,previous,payload,options){
   const {mode,presetFile,preset,expectedHash,readRevision}=payload ?? {};
   if(!['create','overwrite'].includes(mode))fail('invalid-layout');
   // Resolve case aliases only for a new-file preview. Applying the plan
   // and reading or overwriting an existing file still require the exact path.
-  const {before,revision:source,watched}=await nativeFile(ctx,profile,previous,presetFile,mode==='create' && !options);
+  const {before,revision:source,config,watched}=await nativeFile(ctx,profile,previous,presetFile,mode==='create' && !options);
+  if(config.bytes.length+(before.bytes?.length ?? 0)>limit)fail('size');
+  const data=documentOf(config,'invalid-settings');
   if(mode==='create' && before.stat)fail(options?'profile-changed':'duplicate');
-  if(mode==='overwrite' && (!before.stat || expectedHash!==undefined && before.hash!==expectedHash ||
-      readRevision!==undefined && source!==readRevision))fail('profile-changed');
+  if(readRevision!==undefined && source!==readRevision)fail('profile-changed');
+  if(mode==='overwrite' && (!before.stat || expectedHash!==undefined && before.hash!==expectedHash))fail('profile-changed');
   let output;
   try{
     const doc=native.valid(preset)?preset:native.importNativePreset(preset).preset;
     if(native.hasSensitiveData(preset))fail('invalid-preset');
     output=native.exportNativePreset(doc);
   }catch{fail('invalid-preset');}
+  // Resolve only addresses in the public export, before restoring any device
+  // secrets. Bind the full decision list even when two choices write no bytes.
+  const choices=payload.globalRegex ?? [];
+  const selected=selectedRegex(output,choices);
+  const globals=selected.length?merge.presetRegex(data,selected,
+    key=>'quilvori-'+digest(JSON.stringify([source,key]))):{data,items:[]};
   if(before.stat){
     const {original,sanitized}=nativeData(before);
     output=restoreDeviceFields(original,sanitized,output);
   }
   const bytes=encodeJson(output,before.bytes);
-  if(bytes.length>presetLimit)fail('size');
-  const hash=digest(bytes),revision=digest(JSON.stringify([source,mode,hash]));
-  if(!options)return {ok:true,presetFile,mode,revision,hash:before.hash,last:summary(previous)};
+  const settingsBytes=globals.data===data?config.bytes:encodeJson(globals.data,config.bytes);
+  if(bytes.length>presetLimit || bytes.length+settingsBytes.length>limit)fail('size');
+  const hash=digest(bytes),settingsHash=settingsBytes===config.bytes?config.hash:digest(settingsBytes);
+  const revision=digest(JSON.stringify([source,mode,hash,choices,settingsHash]));
+  const ready=globals.items.every(item=>item.state!=='unresolved');
+  if(!options)return {ok:true,presetFile,mode,revision,sourceRevision:source,hash:before.hash,last:summary(previous),
+    permission:before.stat && listedPresets(data.extension_settings,[presetFile]).length?'listed':'unknown',
+    globalRegex:globals.items,ready,settingsChanged:config.hash!==settingsHash};
   if(options.revision!==revision)fail('profile-changed');
+  if(!ready)fail('invalid-layout');
   const changes=before.hash===hash?[]:[{before,bytes}];
+  if(config.hash!==settingsHash)changes.push({before:config,bytes:settingsBytes});
+  if(!changes.length)return {ok:true,count:0,last:summary(previous),hash};
   return {...await transact(ctx,previous,changes,watched),hash};
 }
 function planNativePreset(input,payload,io=fs,store){

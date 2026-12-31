@@ -12,7 +12,7 @@ const storyFiles = require('./story-files');
 const limit = 256 * 1024 * 1024, maxFiles = 4096;
 const vault = '.quilvori-st-sync', receipt = vault+'/last-transaction.json';
 const progress = vault+'/in-progress.json', maxJournal = 8*1024*1024;
-const story = new Map(storyFiles.map(file=>['extensions/quilvori-story/'+path.basename(file),file]));
+const story = new Map(storyFiles.flatten().map(([dest,file])=>['extensions/'+dest,file]));
 const digest = bytes=>createHash('sha256').update(bytes).digest('hex');
 const fail = (code,file='')=>{ throw Object.assign(new Error(code),{code,file}); };
 const fingerprint = ({file,stat,hash})=>[file,stat && [String(stat.dev),String(stat.ino),String(stat.size),String(stat.mtimeNs),hash]];
@@ -40,6 +40,17 @@ function kind(file) {
   if (parts[0]==='characters' && (parts.length===2 && /\.png$/i.test(parts[1]) ||
       parts.length===3 && /\.(png|jpe?g|gif|webp|avif)$/i.test(parts[2]))) return 'asset';
   fail('invalid-layout');
+}
+
+async function checkStoryTarget(ctx) {
+  for (const dir of ['extensions','extensions/quilvori-story']) {
+    if (!await ctx.directory(dir)) return;
+    const file=dir+'/.git';
+    // Never follow a repository marker, even a dangling link or a worktree file.
+    try { await ctx.io.lstat(ctx.absolute(file)); }
+    catch (error) { if (error.code==='ENOENT') continue; throw error; }
+    fail('unsafe-path',file);
+  }
 }
 
 function profileFiles(io,profile,store) {
@@ -396,9 +407,11 @@ async function transact(ctx,previous,changes,watched,undo=false) {
     if (!await ctx.directory(dir) || !await ctx.directory(parent(file))) fail('unsafe-directory',file);
     const next=await ctx.read(source);
     if (!matches(next,after) || !matches(await ctx.read(file),before)) fail('profile-changed',file);
+    if (!undo && story.has(file)) await checkStoryTarget(ctx);
     if (before) {
       await claim(ctx,file,saved,before);
       await mark('moved');
+      if (!undo && story.has(file)) await checkStoryTarget(ctx);
     }
     if (after) {
       await exclusiveLink(io,absolute(source),absolute(file));
@@ -505,4 +518,4 @@ async function transact(ctx,previous,changes,watched,undo=false) {
   return {ok:true,count:changes.length,last,cleanup:false};
 }
 module.exports={profileFiles,history,summary,transact,limit,maxFiles,kind,validSegment,key,story,
-  fail,digest,fingerprint,trustStore,interrupted};
+  fail,digest,fingerprint,trustStore,interrupted,checkStoryTarget};

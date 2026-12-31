@@ -864,6 +864,81 @@ globalThis.TAStPack = (function (globalThis, module) {
       if (index === undefined) output.push(next);
       else output[index] = next;
     }
+    return finishRegex(settings,extensions,current,output,written,items);
+  }
+
+  // A native preset is an independent source. A shared name is never
+  // permission to replace a global rule. Target indices refer to the
+  // immutable settings snapshot, not to rows appended by this proposal.
+  function presetRegex(settings, selections, makeId) {
+    const extensions=settings?.extension_settings ?? {}, current=extensions.regex ?? [];
+    if (!object(settings) || !object(extensions) || !Array.isArray(current)) fail('invalid-settings');
+    const byId=lookup(current,row=>idKey(row?.id)), byName=new Map();
+    current.forEach((row,i)=>{
+      if (!text(row?.scriptName)) return;
+      if (!byName.has(row.scriptName)) byName.set(row.scriptName,[]);
+      byName.get(row.scriptName).push(i);
+    });
+    const names=new Set(byName.keys()), ids=new Set(current.map(row=>idKey(row?.id)));
+    for (const {script} of selections) {
+      names.add(script.scriptName);
+      ids.add(idKey(script.id));
+    }
+    const output=current.slice(), written=new Set(), targets=new Set(), added=new Set(), items=[];
+    for (const {key,script,action,target} of selections) {
+      const fields={}, dropped=[];
+      for (const [field,value] of Object.entries(script)) {
+        if (!Object.hasOwn(regexFields,field)) {
+          dropped.push(field);
+          if (field==='stExtras' && object(value)) for (const k of Object.keys(value)) dropped.push('stExtras.'+k);
+        } else if (regexFields[field](value)) fields[field]=value;
+        else fail('invalid-file');
+      }
+      if (!fields.scriptName?.trim() || !fields.findRegex?.trim()) fail('invalid-file');
+      const id=idKey(fields.id), match=byId(id), name=fields.scriptName;
+      const collisions=(byName.get(name) ?? []).filter(i=>i!==match);
+      const conflict=collisions.length>0 || added.has(name);
+      const candidates=conflict && match!==undefined ? [match,...collisions] : collisions;
+      const item={key,name,dropped,disabled:fields.disabled===true,match,conflict,candidates};
+      items.push(item);
+      let index=match;
+      if (conflict) {
+        if (action==='skip') { item.state='skip'; continue; }
+        if (action==='rename') {
+          let n=2;
+          while (names.has(name+' ('+n+')')) n++;
+          fields.scriptName=name+' ('+n+')';
+          names.add(fields.scriptName);
+          item.renamed=fields.scriptName;
+          index=undefined;
+        } else if (action==='overwrite' && candidates.includes(target)) index=target;
+        else { item.state='unresolved'; continue; }
+      } else if (action!==undefined) fail('profile-changed');
+      const before=current[index];
+      let nativeId=idKey(before?.id) ?? (match===undefined ? id : undefined);
+      if (action==='rename' || nativeId===undefined) {
+        const base=makeId(key);
+        nativeId=base;
+        for (let n=2;ids.has(nativeId);n++) nativeId=base+'-'+n;
+        ids.add(nativeId);
+      }
+      // Preserve target-only compatibility fields and native references.
+      // Imported extras never enter the global settings.
+      if (written.has(nativeId) || (index!==undefined && targets.has(index))) fail('duplicate');
+      if (idKey(before?.id)!==undefined) byId(nativeId); // Reject duplicate native IDs even on explicit name matches.
+      const next={...before,...fields,id:nativeId};
+      written.add(nativeId);
+      if (index!==undefined) targets.add(index);
+      added.add(next.scriptName);
+      if (index===undefined) output.push(next);
+      else output[index]=next;
+      item.state=state(before,next);
+      item.target=index;
+    }
+    return finishRegex(settings,extensions,current,output,written,items);
+  }
+
+  function finishRegex(settings,extensions,current,output,written,items) {
     if (sameValue(current,output)) return {data:settings,items};
     const updated = {...extensions,regex:output};
     // ST applies preset.global with strict equality. Change only references to
@@ -1308,7 +1383,7 @@ globalThis.TAStPack = (function (globalThis, module) {
   }
 
   const api = {portraitBytes:bytes=>root.TAPng.portraitBytes(bytes),mergeCard,mergeStickerScripts,stickerParts,scopeStickers,checkStickerScope,activeStickerPaths,stickerKey,
-    regex,preset,markerIds,ST_DEFAULT_EXPRESSIONS,expressionLabel,deriveCustomExpressions,
+    regex,presetRegex,preset,markerIds,ST_DEFAULT_EXPRESSIONS,expressionLabel,deriveCustomExpressions,
     expressions,quickReplyBindings,settings,checkSettingsTargets};
   if (commonJS) module.exports = api;
   else root.TAStSyncMerge = api;

@@ -444,6 +444,54 @@ test('the bundled kit installs eleven trusted inputs, prunes an older snapshot a
   assert.deepEqual(await fs.readdir(vault),[]);
 });
 
+test('story deployment refuses .git markers during scan and immediately before publication, without revoking rollback',async t=>{
+  const payload={story:true};
+  for(const type of ['file','dir','link','parent']){
+    const {root,profile,file,plan,apply}=await fixture(t);
+    const dir=file('extensions/quilvori-story'),entry=path.join(dir,'index.js');
+    await fs.mkdir(dir,{recursive:true});
+    await fs.writeFile(entry,'prior');
+    const installed=await apply(payload);
+    const marker=path.join(type==='parent'?path.dirname(dir):dir,'.git');
+    const create=async()=>{
+      if(type==='file')return fs.writeFile(marker,'gitdir: elsewhere');
+      if(type==='link')return fs.symlink(file('characters'),marker,process.platform==='win32'?'junction':'dir');
+      await fs.mkdir(marker);
+    };
+    await create();
+    assert.equal((await sync.plan(profile,payload)).code,'unsafe-path',type);
+    expectOK(await sync.rollback(profile,installed.last));
+    assert.equal(await fs.readFile(entry,'utf8'),'prior');
+    if(type==='dir' || type==='parent')await fs.rmdir(marker);
+    else await fs.unlink(marker);
+    const preview=await plan(payload);
+    let inserted=false;
+    const io={...fs,async open(name,...args){
+      const handle=await fs.open(name,...args);
+      if(!inserted && name.endsWith('0.new')){await create();inserted=true;}
+      return handle;
+    }};
+    assert.equal((await sync.apply(profile,payload,preview,io)).code,'unsafe-path',type);
+    assert.ok(inserted);assert.equal(await fs.readFile(entry,'utf8'),'prior');
+    assert.equal(await exists(path.join(dir,'manifest.json')),false);
+  }
+});
+
+test('a .git file appearing after the existing story file is moved prevents installing its replacement',async t=>{
+  const {profile,file,plan,apply}=await fixture(t),payload={story:true};
+  await apply(payload);
+  const entry=file('extensions/quilvori-story/index.js'),marker=file('extensions/quilvori-story/.git');
+  await fs.writeFile(entry,'old');
+  const preview=await plan(payload);
+  const io={...fs,async rename(from,to){
+    await fs.rename(from,to);
+    if(from===entry)await fs.writeFile(marker,'gitdir: elsewhere');
+  }};
+  assert.equal((await sync.apply(profile,payload,preview,io)).code,'unsafe-path');
+  assert.equal(await fs.readFile(entry,'utf8'),'old');
+  assert.equal(await fs.readFile(marker,'utf8'),'gitdir: elsewhere');
+});
+
 test('unknown numeric fields preserve native JSON precision when rewriting a document',async t=>{
   const {file,apply}=await fixture(t);
   const opaque='"external":[9007199254740993,0.123456789123456789,1e400]';

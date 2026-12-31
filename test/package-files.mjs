@@ -7,6 +7,14 @@ import test from 'node:test';
 import storyFiles from '../electron/story-files.js';
 import {publicFiles} from '../scripts/package-files.mjs';
 
+test('desktop and ZIP share a collision-free portable companion manifest',()=>{
+  assert.deepEqual(storyFiles.flatten(),storyFiles.map(file=>['quilvori-story/'+path.basename(file),file]));
+  for(const pair of [['a/LICENSE','license'],['a/é.js','b/E\u0301.JS'],['a/index.js','index.js']])
+    assert.throws(()=>storyFiles.flatten(pair),/Duplicate companion filename/);
+  for(const source of ['a/.git','.GIT/HEAD','a/../b','/absolute.js','a//x','file.','NUL.txt','a\\b','a:b','\uD800','é'.repeat(128)])
+    assert.throws(()=>storyFiles.flatten([source]),undefined,source);
+});
+
 test('both distributions emit identical bytes from LF and CRLF checkouts without altering binary artwork',async t=>{
   const base=await realpath(os.tmpdir()),root=await mkdtemp(path.join(base,'quilvori-package-inputs-'));
   t.after(async()=>{

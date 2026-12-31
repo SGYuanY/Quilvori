@@ -843,6 +843,38 @@ test('v7 stores sanitized rows and work state atomically, prunes per-owner limit
 });
 
 const cloudKeys=['vertexai_region','vertexai_express_project_id','azure_deployment_name','workers_ai_account_id'];
+test('ST 1.20.2 request overrides never travel with presets, while the token limit selector round-trips',()=>{
+  const {TAStore:store,TAFormats:formats}=runtime();
+  for(const mode of ['auto','max_tokens','max_completion_tokens']){
+    const raw={prompts:[],openai_token_limit_parameter:mode,additional_parameters:{
+      openai:{include_body:secret,exclude_body:[secret],include_headers:{Authorization:secret}}},
+      custom_provider_state:{vendor:secret},extensions:{customProviderState:secret,additionalParameters:{x:secret},keep:0}};
+    const {preset,stripped}=presets.importNativePreset(raw);
+    assert.deepEqual(stripped.map(r=>r.path),['$.additional_parameters','$.custom_provider_state',
+      '$.extensions.customProviderState','$.extensions.additionalParameters']);
+    assert.deepEqual(presets.exportNativePreset(preset),{prompts:[],prompt_order:[],openai_token_limit_parameter:mode,extensions:{keep:0}});
+    clean([preset,stripped]);
+  }
+  for(const key of ['additional_parameters','custom_provider_state']){
+    const old=doc();
+    old.rawParams[key]={providers:[{include_body:secret,exclude_body:[secret]}]};
+    const packet={atelier:'tavern-atelier',backupVersion:2,library:{chatPresets:[old]},
+      workState:withHistory({...snapshot(doc()),value:old})};
+    assert.ok(presets.hasSensitiveData(old));
+    assert.throws(()=>store.verify(packet.library));
+    assert.throws(()=>presets.exportNativePreset(old));
+    assert.throws(()=>snapshot(old));
+    assert.ok(!Object.hasOwn(presets.stripLegacyCloudFields(old).rawParams,key));
+    clean([store.parseSaved(JSON.stringify(packet.library)),formats.readBackup(packet)]);
+    for(const poison of [{api_key:secret},{include_headers:secret},{reverse_proxy:secret},'-----BEGIN PRIVATE KEY-----'+secret]){
+      old.rawParams[key]={custom_provider_state:[{body:poison}]};
+      assert.throws(()=>presets.stripLegacyCloudFields(old));
+      assert.throws(()=>store.parseSaved(JSON.stringify(packet.library)));
+      assert.throws(()=>formats.readBackup(packet));
+    }
+  }
+});
+
 function legacyDoc(){
   const value=doc();
   value.rawParams.vertexai_region=secret;
@@ -889,6 +921,8 @@ test('v7 reads old library, history and device-only baseline without allowing a 
   const control=prefix=>[...tables.library].find(([key])=>JSON.parse(key)[0]===prefix)[1];
   control('chatPresetHistory').value=legacyDoc();
   control('chatPresetSync').value.base=legacyDoc();
+  control('chatPresetHistory').value.rawParams.additional_parameters={include_body:secret};
+  control('chatPresetSync').value.base.rawParams.custom_provider_state={vendor:secret};
   const stored=[...tables.libraryRecords.values()].find(row=>row.value?.schemaVersion===1 && row.value.prompts);
   stored.value=legacyDoc();
   const live=await open();

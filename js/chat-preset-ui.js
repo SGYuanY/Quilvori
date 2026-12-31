@@ -3,6 +3,26 @@
   if(!root.TAI18n)return;
   const languages=['zh','en','ja','ru','ko','th'];
   const phrases={
+    '只读环境检查':["只读环境检查","Read-only environment check","環境の確認（読み取り専用）","Проверка среды без записи","환경 확인 전용","ตรวจสอบสภาพแวดล้อมแบบอ่านอย่างเดียว"],
+    '正则扩展':["正则扩展","Regex extension","正規表現拡張","Расширение Regex","정규식 확장","ส่วนขยาย Regex"],
+    '酒馆助手':["酒馆助手","Tavern Helper","Tavern Helper","Tavern Helper","Tavern Helper","Tavern Helper"],
+    '状态未知':["状态未知","Status unknown","状態不明","Состояние неизвестно","상태 알 수 없음","ไม่ทราบสถานะ"],
+    '找到本地助手目录':["找到本地助手目录","Local helper folder found","ローカルにヘルパーのフォルダーあり","Найдена локальная папка помощника","로컬 도우미 폴더 확인됨","พบโฟลเดอร์ผู้ช่วยในเครื่อง"],
+    '本地助手目录未知':["本地助手目录未知","Local helper folder unconfirmed","ローカルのヘルパーフォルダーは未確認","Локальная папка помощника не подтверждена","로컬 도우미 폴더 확인 불가","ยังยืนยันโฟลเดอร์ผู้ช่วยในเครื่องไม่ได้"],
+    '此预设名在正则许可列表中':["此预设名在正则许可列表中","Preset name on the regex allowlist","プリセット名が正規表現の許可リストにあります","Имя пресета есть в списке разрешений Regex","정규식 허용 목록에 이 프리셋 이름이 있음","ชื่อพรีเซ็ตนี้อยู่ในรายการอนุญาตของ Regex"],
+    '此预设的正则权限未知':["此预设的正则权限未知","Regex permission unknown for this preset","このプリセットの正規表現の権限は不明です","Разрешение Regex для пресета неизвестно","프리셋의 정규식 권한을 알 수 없음","ไม่ทราบสิทธิ์ Regex ของพรีเซ็ตนี้"],
+    '仅检查当前资料目录和同名预设的许可记录。无法确认全局安装或运行状态。':["仅检查当前资料目录和同名预设的许可记录。无法确认全局安装或运行状态。","Only this profile and exact preset name are checked. Global installations and runtime status are unknown.","このプロファイルと同名のプリセットの許可記録だけを確認します。グローバルなインストールや動作状況は確認できません。","Проверяются только этот профиль и точное имя пресета. Глобальная установка и состояние во время работы неизвестны.","현재 프로필과 이름이 정확히 일치하는 프리셋의 허용 기록만 확인합니다. 전역 설치 및 실행 상태는 확인할 수 없습니다.","ตรวจเฉพาะโปรไฟล์นี้และสิทธิ์ของพรีเซ็ตที่ชื่อตรงกันทุกตัว ไม่สามารถยืนยันการติดตั้งส่วนกลางหรือสถานะการทำงานได้"],
+    '数组内容已变，无法安全匹配本机连接字段。已停止覆盖，请用新文件名另存。':["数组内容已变，无法安全匹配本机连接字段。已停止覆盖，请用新文件名另存。","Array changes prevent safe matching of local connection fields. Overwrite is blocked. Save under a new filename.","配列が変更され、ローカルの接続項目を安全に対応付けられません。上書きを停止しました。別名で保存してください。","Массив изменён, и локальные поля подключения нельзя надёжно сопоставить. Перезапись заблокирована. Сохраните файл под другим именем.","배열이 변경되어 로컬 연결 필드를 안전하게 연결할 수 없습니다. 덮어쓰기가 차단되었습니다. 새 파일 이름으로 저장하세요.","อาร์เรย์เปลี่ยนไปจึงจับคู่ข้อมูลการเชื่อมต่อในเครื่องได้ไม่ปลอดภัย ระบบหยุดการเขียนทับแล้ว โปรดบันทึกด้วยชื่อไฟล์ใหม่"],
+    '同步配套正则为酒馆全局正则':["同步配套正则为酒馆全局正则","Copy preset rules to SillyTavern global regex","付属の正規表現を SillyTavern のグローバルルールにコピー","Скопировать правила пресета в глобальные регулярные выражения SillyTavern","프리셋 규칙을 SillyTavern 전역 정규식으로 복사","คัดลอกกฎของพรีเซ็ตเป็น Regex ส่วนกลางของ SillyTavern"],
+    '仅复制勾选的规则，保留禁用状态，不更改预设许可。':["仅复制勾选的规则，保留禁用状态，不更改预设许可。","Only checked rules are copied. Disabled rules stay disabled. Preset permissions stay unchanged.","選んだルールだけをコピーします。無効なルールは無効のままで、プリセットの権限は変更しません。","Копируются только отмеченные правила. Отключённые правила останутся отключёнными. Разрешения пресета сохранятся.","선택한 규칙만 복사합니다. 비활성화 상태와 프리셋 권한은 그대로 유지됩니다.","คัดลอกเฉพาะกฎที่เลือก กฎที่ปิดไว้จะยังปิดอยู่และสิทธิ์ของพรีเซ็ตจะไม่เปลี่ยน"],
+    '全局副本将忽略这些字段':["全局副本将忽略这些字段","Fields omitted from the global copy","グローバルコピーから除外する項目","Поля, исключённые из глобальной копии","전역 사본에서 제외되는 필드","ฟิลด์ที่จะไม่คัดลอกไปยังส่วนกลาง"],
+    '新增全局规则':["新增全局规则","Add a global rule","グローバルルールを追加","Добавить глобальное правило","전역 규칙 추가","เพิ่มกฎส่วนกลาง"],
+    '改名另存并分配新 ID':["改名另存并分配新 ID","Save with a new name and ID","名前と ID を変えて新規保存","Сохранить с новым именем и ID","새 이름과 ID로 저장","บันทึกด้วยชื่อและ ID ใหม่"],
+    '同名规则的 ID 不同，请选择处理方式':["同名规则的 ID 不同，请选择处理方式","Same name, different ID. Choose an action.","同名のルールで ID が異なります。処理を選んでください。","У одноимённых правил разные ID. Выберите действие.","이름이 같고 ID가 다릅니다. 처리 방법을 선택하세요.","กฎชื่อเดียวกันมี ID ต่างกัน โปรดเลือกวิธีจัดการ"],
+    '请逐条处理同名冲突，再重新预览。':["请逐条处理同名冲突，再重新预览。","Resolve each name conflict, then preview again.","同名の競合を一つずつ解決して、再度プレビューしてください。","Разрешите каждый конфликт имён и повторите предпросмотр.","이름 충돌을 각각 해결한 후 다시 미리 보세요.","โปรดจัดการชื่อที่ซ้ำกันทีละรายการแล้วดูตัวอย่างอีกครั้ง"],
+    '预设和全局正则将一并写入，也可一起回滚。':["预设和全局正则将一并写入，也可一起回滚。","The preset and global rules are saved together and can be rolled back together.","プリセットとグローバルルールはまとめて保存し、一緒に元に戻せます。","Пресет и глобальные правила сохраняются вместе. Откатить их можно одним действием.","프리셋과 전역 규칙은 함께 저장되며 한 번에 되돌릴 수 있습니다.","พรีเซ็ตและกฎส่วนกลางจะถูกบันทึกพร้อมกันและย้อนกลับได้ในครั้งเดียว"],
+    'chatPreset.globalId':["全局第 {index} 条规则的 ID 相同","ID matches global rule {index}","グローバルルール {index} と ID が一致","ID совпадает с глобальным правилом № {index}","전역 규칙 {index}번과 ID 일치","ID ตรงกับกฎส่วนกลางลำดับที่ {index}"],
+    'chatPreset.overwriteGlobal':["覆盖全局第 {index} 条规则","Overwrite global rule {index}","グローバルルール {index} を上書き","Перезаписать глобальное правило № {index}","전역 규칙 {index}번 덮어쓰기","เขียนทับกฎส่วนกลางลำดับที่ {index}"],
     'AI 缝合顾问':["AI 缝合顾问","AI stitching advisor","AI 結合アドバイザー","ИИ-помощник по сборке","AI 조합 도우미","AI ช่วยจัดบล็อก"],
     'AI 建议落位':["AI 建议落位","Suggest placements with AI","AI に配置を相談","Предложить размещение с ИИ","AI 배치 추천","ให้ AI แนะนำตำแหน่ง"],
     '请先取消勾选不送模的源块。':["请先取消勾选不送模的源块。","Deselect source blocks marked private before continuing.","送信不可の元ブロックを選択から外してください。","Снимите выделение с закрытых исходных блоков.","모델 전송 제외로 표시한 원본 블록을 선택 해제하세요.","ยกเลิกการเลือกบล็อกต้นทางที่ห้ามส่งให้โมเดลก่อน"],
@@ -2289,6 +2309,7 @@
 
   const errors={
     'invalid-profile':'themeST.invalidProfile','unknown-user':'themeST.unknownUser',
+    'unalignable-device-fields':'数组内容已变，无法安全匹配本机连接字段。已停止覆盖，请用新文件名另存。',
     'unsafe-path':'路径包含链接或不安全的文件。请选择实际的本地目录。','unsafe-directory':'目标目录包含链接或已经变更',
     'invalid-settings':'themeST.invalidSettings','invalid-preset':'无法安全合并这份预设，请检查提示词块和顺序。',
     'invalid-name':'文件名不能用于酒馆目录','size':'chatPreset.size','duplicate':'文件名或条目标识重复，请检查所选项目。',
@@ -2478,6 +2499,82 @@
       group(selectSource('old','旧原件'),selectSource('current','新原件')),
       el('div','cp-dialog-foot',preview),work);
   }
+  function permissionBadge(listed){
+    return badge(t(listed?'此预设名在正则许可列表中':'此预设的正则权限未知'),listed?'soft':'warn');
+  }
+  function environmentPanel(environment,files){
+    const state=value=>badge(t(value==='disabled'?'已禁用':'状态未知'),value==='disabled'?'warn':'soft');
+    const permission=el('div','row cp-actions');
+    function update(){
+      permission.replaceChildren(raw('code',files.value),permissionBadge(environment?.listed.includes(files.value)));
+    }
+    update();
+    const panel=el('section','cp-source stack',el('strong',null,t('只读环境检查')),
+      row(el('span',null,t('正则扩展')),state(environment?.regex),
+        el('span',null,t('酒馆助手')),state(environment?.helper),
+        badge(t(environment?.helperDirectory==='found'?'找到本地助手目录':'本地助手目录未知'),'soft')),
+      permission,info('仅检查当前资料目录和同名预设的许可记录。无法确认全局安装或运行状态。'));
+    panel.dataset.cpEnvironment='';
+    return {panel,update};
+  }
+  function globalCopyPanel(preset,invalidate){
+    const rows=new Map(),panel=el('section','cp-source stack');
+    const items=inventory.inventory(preset).items.filter(item=>item.script);
+    const list=el('div','cp-asset-list'),details=el('div','stack',
+      el('p','cp-double-warning',t('保留预设内原件并同步为酒馆全局正则时，同一规则会执行两次。')),
+      info('仅复制勾选的规则，保留禁用状态，不更改预设许可。'),list);
+    details.hidden=true;panel.hidden=!items.length;
+    function resetDecisions(){
+      for(const item of rows.values()){
+        item.policy=null;item.hints.replaceChildren();
+      }
+      invalidate();
+    }
+    panel.append(check('global-copy','同步配套正则为酒馆全局正则',false,on=>{
+      details.hidden=!on;
+      if(!on)for(const {control} of rows.values())control.checked=false;
+      resetDecisions();
+    }),details);
+    for(const {key,script} of items){
+      const control=input('global-select','','checkbox'),hints=el('div','stack');
+      control.dataset.asset=key;control.onchange=resetDecisions;
+      const card=el('article','cp-source stack',row(el('label','check',control,raw('strong',script.scriptName)),
+        badge(t(script.disabled?'已禁用':'已启用'),script.disabled?'soft':'ok'),
+        raw('code',key),script.stId!=null?raw('code','ID '+script.stId):null),hints);
+      card.dataset.cpAsset=key;list.append(card);
+      rows.set(key,{control,hints});
+    }
+    function choices(){
+      const result=[];
+      if(!details.hidden)for(const [key,{control,policy}] of rows){
+        if(!control.checked)continue;
+        const value=policy?.value,choice={key};
+        if(value?.startsWith('overwrite:')){
+          choice.action='overwrite';choice.target=Number(value.split(':')[1]);
+        }else if(value)choice.action=value;
+        result.push(choice);
+      }
+      return result;
+    }
+    function review(items){
+      for(const {key,match,conflict,candidates,dropped,renamed,state} of items){
+        const entry=rows.get(key),{hints,policy}=entry;
+        hints.replaceChildren();
+        if(dropped.length)hints.append(row(badge(t('全局副本将忽略这些字段'),'warn'),raw('code',dropped.join(', '))));
+        if(match!=null)hints.append(info('chatPreset.globalId',{index:match+1}));
+        if(!conflict){
+          if(state==='create')hints.append(info('新增全局规则'));
+          continue;
+        }
+        entry.policy=menu('global-policy',[['',t('请选择')],['skip',t('跳过')],['rename',t('改名另存并分配新 ID')],
+          ...candidates.map(index=>['overwrite:'+index,t('chatPreset.overwriteGlobal',{index:index+1})])],policy?.value);
+        entry.policy.onchange=invalidate;
+        hints.append(label('同名规则的 ID 不同，请选择处理方式',entry.policy));
+        if(renamed)hints.append(raw('strong',renamed));
+      }
+    }
+    return {panel,choices,review};
+  }
   async function sync(ctx){
     const {doc,identity}=ctx,db=root.TALibraryDB,bridge=root.nijanDesktop;
     let binding=db.database()?await db.readChatPresetSync(doc.id):null;
@@ -2519,7 +2616,9 @@
     const path=input('path',remembered.path || ''),users=menu('user',[]),files=menu('file',[]);
     const filename=input('filename',ui().safeName(doc.name)+'.json');
     const operations=el('div','stack');
-    let target;
+    let target,overwrite,environment;
+    const saveAsOnly=new Set();
+    const mayOverwrite=()=>!saveAsOnly.has(files.value);
     function reset(){target=null;operations.replaceChildren();work.replaceChildren();}
     const matches=()=>binding?.target && sameValue(binding.target,target);
     async function inspect(user){
@@ -2532,11 +2631,14 @@
         operations.append(label('themeST.profile',users));return;
       }
       users.value=result.user;target={path:location,user:result.user};
+      saveAsOnly.clear();
       files.replaceChildren(...result.presets.map(name=>new Option(name,name)));
       if(matches() && result.presets.includes(binding.file))files.value=binding.file;
+      environment=environmentPanel(result.environment,files);
       const create=box.button('plan-create','另存到酒馆',()=>planWrite('create'));
       operations.append(row(label('themeST.profile',users),label('新文件名',filename),create));
       if(result.presets.length){
+        overwrite=box.button('plan-overwrite','预览覆盖',()=>planWrite('overwrite'),false,mayOverwrite);
         operations.append(row(label('酒馆预设文件',files),box.button('pull','读取并比对',async()=>{
           const file=files.value,read=checked(await bridge.stSyncReadPreset(target,file));
           const disk=core.importNativePreset(read.preset,{id:doc.id}).preset;
@@ -2546,8 +2648,9 @@
             if(current.revision!==read.revision)throw Error(errors['profile-changed']);
             return {target,file,...compare.binding(next,read.preset,prior ?? {}),rollback:prior?.rollback ?? null};
           },prior);
-        }),box.button('plan-overwrite','预览覆盖',()=>planWrite('overwrite'))));
+        }),overwrite));
       }
+      operations.append(environment.panel);
       if(matches() && binding.rollback && binding.rollback===result.last?.revision){
         operations.append(box.button('rollback','回滚上次写入',()=>{
           work.replaceChildren(raw('strong',binding.file),info('回滚会恢复本次写入前的磁盘文件。'),
@@ -2561,40 +2664,79 @@
     async function planWrite(mode){
       ctx.guard();work.replaceChildren();
       const location=target,file=mode==='create'?filename.value.trim():files.value;
-      const preview=el('div','stack');
-      const controls=exportControls(doc,()=>preview.replaceChildren(box.button('replan','重新预览写入',refresh,true)));
-      work.append(raw('strong',location.user+' / OpenAI Settings / '+file),controls.panel,preview);
+      if(mode==='overwrite' && !mayOverwrite())throw Error(errors['unalignable-device-fields']);
+      const preview=el('div','stack'),rules=el('div','stack');
+      let copy,source,read;
+      function invalidate(){preview.replaceChildren(box.button('replan','重新预览写入',refresh,true));}
+      function clearChoices(){copy=null;rules.replaceChildren();invalidate();}
+      function verify(result){
+        if(result?.code==='profile-changed'){
+          read=source=null;
+          clearChoices();
+        }
+        return checked(result);
+      }
+      const controls=exportControls(doc,clearChoices);
+      work.append(raw('strong',location.user+' / OpenAI Settings / '+file),controls.panel,rules,preview);
+      function saveAs(){
+        saveAsOnly.add(file);overwrite.disabled=true;
+        let n=2;
+        do{filename.value=file.slice(0,-5)+' ('+(n++)+').json';}
+        while([...files.options].some(option=>option.value===filename.value));
+        box.notice(t(errors['unalignable-device-fields']));
+        return planWrite('create');
+      }
       async function refresh(){
         ctx.guard();
         const options=controls.options(),preset=core.exportNativePreset(doc,options);
-        const read=mode==='overwrite'?checked(await bridge.stSyncReadPreset(location,file)):null;
-        const payload={presetFile:file,mode,preset,...(read && {expectedHash:read.hash,readRevision:read.revision})};
-        const plan=checked(await bridge.stSyncPlanNativePreset(location,payload));
+        if(!copy){
+          copy=globalCopyPanel(preset,invalidate);
+          rules.replaceChildren(copy.panel);
+        }
+        if(mode==='overwrite' && !read)read=checked(await bridge.stSyncReadPreset(location,file));
+        // Conflict targets are indices in this exact settings snapshot.
+        // Replanning a choice must never silently retarget it after a disk edit.
+        const payload={presetFile:file,mode,preset,globalRegex:copy.choices(),
+          expectedHash:read?.hash,readRevision:read?.revision ?? source};
+        const plan=await bridge.stSyncPlanNativePreset(location,payload);
         box.signal.throwIfAborted();
-        preview.replaceChildren(info('仅写入此预设，覆盖时保留酒馆本机连接设置。'),report(read?.stripped || []),
+        if(plan?.code==='unalignable-device-fields' && mode==='overwrite')return saveAs();
+        verify(plan);source=plan.sourceRevision;
+        copy.review(plan.globalRegex);
+        preview.replaceChildren(permissionBadge(plan.permission==='listed'),
+          info(plan.settingsChanged?'预设和全局正则将一并写入，也可一起回滚。':'仅写入此预设，覆盖时保留酒馆本机连接设置。'),report(read?.stripped || []),
           diff(read?.preset,preset,{native:true,downloads:[
             ()=>download(protectedCopy(core.importNativePreset(read.preset).preset,doc),ctx.guard),
             ()=>{ctx.guard();ui().downloadJson(file,preset);},
-          ]}),el('div','cp-dialog-foot',box.button('write','确认写入酒馆',async()=>{
-            ctx.guard();
-            if(!preview.isConnected || target!==location || !sameValue(controls.options(),options))throw Error('chatPreset.stale');
-            const result=checked(await bridge.stSyncApplyNativePreset(location,payload,{revision:plan.revision}));
-            const rollback=result.count?result.last.revision:matches() && binding.file===file?binding.rollback:null;
-            preview.replaceChildren();
-            const current=await bridge.stSyncReadPreset(location,file).catch(()=>null);
-            if(!current?.ok || current.hash!==result.hash){
-              box.notice(t('已写入，但未能核实磁盘内容。请重新读取，勿重复写入。'));
-              return;
-            }
-            await remember({target:location,file,...compare.binding(doc,current.preset,options),rollback});
-            box.notice(t('stSync.synced',{count:result.count}));
-            await inspect(location.user);
-          },true)));
+          ]}));
+        if(!plan.ready){preview.prepend(info('请逐条处理同名冲突，再重新预览。'));return;}
+        const write=box.button('write','确认写入酒馆',async()=>{
+          ctx.guard();
+          if(!write.isConnected || target!==location || !sameValue(controls.options(),options) ||
+            !sameValue(copy.choices(),payload.globalRegex))throw Error('chatPreset.stale');
+          const result=await bridge.stSyncApplyNativePreset(location,payload,{revision:plan.revision});
+          if(result?.code==='unalignable-device-fields' && mode==='overwrite')return saveAs();
+          verify(result);
+          const rollback=result.count?result.last.revision:matches() && binding.file===file?binding.rollback:null;
+          preview.replaceChildren();
+          const current=await bridge.stSyncReadPreset(location,file).catch(()=>null);
+          if(!current?.ok || current.hash!==result.hash){
+            box.notice(t('已写入，但未能核实磁盘内容。请重新读取，勿重复写入。'));
+            return;
+          }
+          await remember({target:location,file,...compare.binding(doc,current.preset,options),rollback});
+          box.notice(t('stSync.synced',{count:result.count}));
+          await inspect(location.user);
+        },true);
+        preview.append(el('div','cp-dialog-foot',write));
       }
       await refresh();
     }
     path.oninput=reset;
-    files.onchange=filename.oninput=()=>work.replaceChildren();
+    files.onchange=()=>{
+      work.replaceChildren();environment.update();overwrite.disabled=!mayOverwrite();
+    };
+    filename.oninput=()=>work.replaceChildren();
     users.onchange=()=>{inspect(users.value).catch(error=>box.notice(t(error.message)));};
     desktop.className='cp-source stack';
     desktop.append(el('h3',null,t('酒馆安全同步')),row(label('酒馆目录',path),

@@ -640,10 +640,138 @@ app.whenReady().then(async()=>{
   console.log('Verified keyset paging, one-body expansion, bounded previews, full downloads, extension diffs and six languages.');
   await presetGroups({api,run,wait,open,button,field,act,click,edit,finish,current,saved,present,sample});
   await migrateAndExtract({api,run,wait,open,button,field,act,click,edit,finish,current,present,dialogIdle,setFile});
+  await safeDeployment({api,run,wait,open,button,field,act,click,edit,finish,present,dialogIdle,sample});
   api.detach();
   assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
   console.log('Native preset UI passed. External requests 0, console and CSP errors 0.');
 }).then(()=>app.exit(0),error=>{console.error(error.stack || error);app.exit(1);});
+
+async function safeDeployment({api,run,wait,open,button,field,act,click,edit,finish,present,dialogIdle,sample}){
+  const profile=path.join(sandbox,'deployment','data','reader'),folder=path.join(profile,'OpenAI Settings');
+  const config=path.join(profile,'settings.json'),file=path.join(folder,'Aurora.full.json');
+  const source={prompts:[{identifier:0,content:'Local'}],prompt_order:[],vendor:[{key:2},{key:1}],
+    extensions:{regex_scripts:[{id:'in',scriptName:'Color',findRegex:'/sky/g',replaceString:'blue',disabled:true,
+      stExtras:{future:true},['extra'.repeat(30)]:1},{findRegex:false}]},
+    regex_scripts:[{id:'00',scriptName:'Tag',findRegex:'/tag/g'}]};
+  const settings={extension_settings:{regex:[{id:0,scriptName:'Color',findRegex:'DEVICE_OLD'},
+    {id:'00',scriptName:'Earlier',findRegex:'earlier'}],disabledExtensions:['regex','third-party/JS-Slash-Runner'],
+    preset_allowed_regex:{openai:['Aurora.full','Aurora.full (2)','DEVICE_OTHER']}}};
+  const configBytes=Buffer.from('\uFEFF'+JSON.stringify(settings,null,2)+'\r\n');
+  await fs.mkdir(folder,{recursive:true});await fs.mkdir(path.join(profile,'characters'));
+  await fs.mkdir(path.join(profile,'extensions','third-party','JS-Slash-Runner'),{recursive:true});
+  await fs.writeFile(config,configBytes);
+  const disk={prompts:[],additional_parameters:{include_body:'DEVICE_BODY'},custom_provider_state:'DEVICE_STATE'};
+  const unsafe=Buffer.from(JSON.stringify({...disk,vendor:[{key:1,token:'DEVICE_TOKEN'},{key:2}]}));
+  await fs.writeFile(file,unsafe);
+  dialog.showOpenDialog=async()=>({canceled:false,filePaths:[profile]});
+  await run(async source=>{
+    TAI18n.save({lang:'zh'});
+    const lib=TAStore.emptyLibrary();
+    lib.chatPresets=[TAChatPresets.importNativePreset(source,{id:'deploy',name:'Aurora'}).preset];
+    await TAUI.commitLibrary(TAStore.verify(lib),[],true);
+  },source);
+  await open();await click('[data-cp-open="deploy"]');
+  const action=async key=>{await act(key);await dialogIdle();};
+  const dialogText=()=>run(()=>document.querySelector('.cp-dialog').textContent);
+  const begin=async()=>{
+    await act('sync');await present(button('browse'));await action('browse');
+    await present('[data-cp-environment]');await action('plan-overwrite');
+  };
+  const hasWrite=()=>run(()=>!!document.querySelector('[data-cp=write]'));
+  await begin();
+  assert.match(await dialogText(),/无法安全匹配本机连接字段/);
+  assert.match(await dialogText(),/此预设的正则权限未知/);
+  assert.doesNotMatch(await dialogText(),/DEVICE_/);
+  assert.ok(await run(()=>document.querySelector('[data-cp=plan-overwrite]').disabled));
+  assert.equal(await run(()=>document.querySelector('[data-cp-field=filename]').value),'Aurora.full (2).json');
+  assert.ok(await hasWrite());
+  await action('write');
+  const copy=path.join(folder,'Aurora.full (2).json');
+  assert.deepEqual(JSON.parse(await fs.readFile(copy,'utf8')),source);
+  assert.deepEqual(await fs.readFile(file),unsafe);assert.deepEqual(await fs.readFile(config),configBytes);
+  await action('rollback');await finish('confirm-rollback');
+  await assert.rejects(fs.access(copy),{code:'ENOENT'});
+  const original=Buffer.from('\uFEFF'+JSON.stringify(disk,null,2)+'\r\n');
+  await fs.writeFile(file,original);
+  const status=new Set(),rules=new Set();
+  for(const width of [390,1440]){
+    await api.sendCommand('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});
+    await wait(w=>innerWidth===w,'deployment viewport',width);
+    for(const scheme of ['light','dark'])for(const lang of ['en','ja','ru','ko','th','zh']){
+      const tag=[width,scheme,lang].join('-');
+      assert.equal(await run((lang,scheme)=>{
+        TAI18n.save({lang});TAI18n.apply();
+        const theme=TAUI.ensureTheme();theme.useRoomPalette=false;
+        Object.assign(theme.vars,TARoomTheme.presets.find(p=>p.id===(scheme==='light'?'ivory-frost':'noir-couture')).vars);
+        TAUI.applyTheme();TAUI.renderStage();return document.body.dataset.pageScheme;
+      },lang,scheme),scheme);
+      await begin();
+      const env=await run(()=>document.querySelector('[data-cp-environment]').textContent);
+      status.add(env);
+      if(lang==='zh')assert.match(env,/正则扩展已禁用.*酒馆助手已禁用.*找到本地助手目录.*此预设名在正则许可列表中/);
+      assert.ok(await run(()=>!document.querySelector('[data-cp-field=global-copy]').checked));
+      assert.ok(await hasWrite());
+      await click(field('global-copy'));
+      assert.equal(await hasWrite(),false);
+      assert.equal(await run(()=>document.querySelectorAll('[data-cp-field=global-select]').length),2);
+      assert.equal(await run(()=>document.querySelectorAll('[data-cp-field=global-select]:checked').length),0);
+      await click('[data-asset="extensions.regex_scripts:0"]');await click('[data-asset="regex_scripts:0"]');
+      await action('replan');
+      assert.equal(await hasWrite(),false);
+      assert.equal(await run(()=>document.querySelector('[data-cp-field=global-policy]').value),'');
+      const warning=await run(()=>document.querySelector('.cp-double-warning').innerText);
+      rules.add(warning);
+      const text=await dialogText();
+      assert.doesNotMatch(text,/DEVICE_/);assert.match(text,/stExtras\.future/);
+      if(lang==='zh'){
+        assert.match(warning,/同一规则会执行两次/);
+        assert.match(text,/全局第 2 条规则的 ID 相同/);
+      }
+      await edit(field('global-policy'),'overwrite:0');await action('replan');
+      assert.ok(await hasWrite(),tag+' '+await dialogText());
+      const overflow=await run(async()=>{
+        await document.fonts.ready;
+        return [...document.querySelectorAll('html,.cp-dialog,.cp-body,.cp-grid,.cp-asset-list,.cp-source,.cp-actions,.cp-diff,.cp-double-warning')]
+          .filter(n=>n.clientWidth && n.scrollWidth>n.clientWidth+1).map(n=>[n.className,n.scrollWidth,n.clientWidth]);
+      });
+      assert.deepEqual(overflow,[],tag+' '+JSON.stringify(overflow));
+      if(lang==='zh'){
+        await run(()=>document.querySelector('[data-cp-field=global-copy]').scrollIntoView({block:'start'}));
+        await sample('deployment-'+tag);
+      }
+      if(tag!=='1440-dark-zh'){await finish('close');continue;}
+      await fs.appendFile(config,' ');
+      await action('write');
+      assert.equal(await hasWrite(),false);assert.match(await dialogText(),/酒馆文件已更改/);
+      assert.deepEqual(await fs.readFile(file),original);
+      assert.deepEqual(await fs.readFile(config),Buffer.concat([configBytes,Buffer.from(' ')]));
+      await fs.writeFile(config,configBytes);
+      await action('replan');
+      assert.ok(await run(()=>!document.querySelector('[data-cp-field=global-copy]').checked));
+      await click(field('global-copy'));
+      await click('[data-asset="extensions.regex_scripts:0"]');await click('[data-asset="regex_scripts:0"]');
+      await action('replan');
+      await edit(field('global-policy'),'skip');assert.equal(await hasWrite(),false);
+      await edit(field('global-policy'),'rename');await action('replan');
+      assert.match(await dialogText(),/Color \(2\)/);
+      await edit(field('global-policy'),'overwrite:0');await action('replan');
+      await action('write');await present(button('rollback'));
+      const receipt=JSON.parse(await fs.readFile(path.join(profile,'.quilvori-st-sync','last-transaction.json'),'utf8'));
+      assert.deepEqual(receipt.files.map(item=>item.file),['OpenAI Settings/Aurora.full.json','settings.json']);
+      const written=JSON.parse((await fs.readFile(file,'utf8')).slice(1));
+      assert.deepEqual(written,{...disk,...source});
+      const global=JSON.parse((await fs.readFile(config,'utf8')).slice(1)).extension_settings;
+      assert.deepEqual(global.preset_allowed_regex,settings.extension_settings.preset_allowed_regex);
+      assert.deepEqual(global.disabledExtensions,settings.extension_settings.disabledExtensions);
+      assert.deepEqual(global.regex.map(r=>[r.id,r.scriptName,r.disabled]),[['0','Color',true],['00','Tag',false]]);
+      assert.doesNotMatch(JSON.stringify(global),/stExtras|extraextra/);
+      await action('rollback');await finish('confirm-rollback');
+      assert.deepEqual(await fs.readFile(file),original);assert.deepEqual(await fs.readFile(config),configBytes);
+    }
+  }
+  assert.equal(status.size,6);assert.equal(rules.size,6);
+  console.log('Verified read-only probes, forced save-as, reviewed global regex copies and byte-exact rollback in 24 layouts.');
+}
 
 // Exercise the shipped controls with a large external preset and no model calls.
 async function presetGroups({api,run,wait,open,button,field,act,click,edit,finish,current,saved,present,sample}){

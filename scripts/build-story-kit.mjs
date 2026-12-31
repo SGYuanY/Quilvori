@@ -9,11 +9,11 @@ import {writeChecksum} from './package-files.mjs';
 // desktop file:// renderer and offline Web without reading arbitrary local files.
 async function storyKitArchive(root) {
   const entries={};
-  for(const file of storyFiles){
+  for(const [destination,file] of storyFiles.flatten()){
     const bytes=await readFile(path.join(root,file));
     if(path.basename(file)==='text-analysis.js' && !bytes.equals(await readFile(path.join(root,'js/text-analysis.js'))))
       throw new Error('The companion and studio must ship identical text analysis scripts.');
-    entries['quilvori-story/'+path.basename(file)]=Buffer.from(bytes.toString().replaceAll('\r\n','\n'));
+    entries[destination]=Buffer.from(bytes.toString().replaceAll('\r\n','\n'));
   }
   return Buffer.from(zipSync(entries,{level:6,mtime:new Date(1980,0,1)}));
 }

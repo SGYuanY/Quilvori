@@ -29,7 +29,10 @@ var TAChatPresets;
     }
     const pem = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
     const unsafe = new Set(['__proto__', 'constructor', 'prototype']);
-    const cloudFields = new Set(['vertexai_region', 'vertexai_express_project_id', 'azure_deployment_name', 'workers_ai_account_id']);
+    // ST 1.20 stores request overrides as a single per-provider object. Never
+    // export any of its body, header or provider-specific children separately.
+    const cloudFields = new Set(['vertexai_region', 'vertexai_express_project_id', 'azure_deployment_name', 'workers_ai_account_id',
+        'additional_parameters', 'custom_provider_state']);
     // Normalize only for classification. All retained keys keep their spelling.
     function privateField(key) {
         if (unsafe.has(key))
