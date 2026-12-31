@@ -3,6 +3,57 @@
   if(!root.TAI18n)return;
   const languages=['zh','en','ja','ru','ko','th'];
   const phrases={
+    '搜索规则名、标识或分组':["搜索规则名、标识或分组","Search by rule, ID or group","ルール名・ID・グループで検索","Поиск по правилу, ID или группе","규칙 이름, ID, 그룹 검색","ค้นหาชื่อกฎ รหัส หรือกลุ่ม"],
+    '仅看已启用':["仅看已启用","Enabled only","有効なもののみ","Только включённые","활성 항목만","เฉพาะที่เปิดใช้"],
+    '互斥':["互斥","One at a time","排他設定","Только одно","하나만 활성화","เปิดได้ทีละข้อ"],
+    '重复引用':["重复引用","Repeated reference","重複参照","Повторная ссылка","중복 참조","อ้างอิงซ้ำ"],
+    '没有匹配的规则':["没有匹配的规则","No matching rules","一致するルールがありません","Нет подходящих правил","일치하는 규칙이 없습니다","ไม่พบกฎที่ตรงกัน"],
+    '全部展开':["全部展开","Expand all","すべて展開","Развернуть всё","모두 펼치기","ขยายทั้งหมด"],
+    '全部折叠':["全部折叠","Collapse all","すべて折りたたむ","Свернуть всё","모두 접기","ยุบทั้งหมด"],
+    '分组与档位配置':["分组与档位配置","Groups and modes","グループとモードの設定","Группы и режимы","그룹 및 모드 설정","ตั้งค่ากลุ่มและโหมด"],
+    '分组配置来自其他版本，已按只读保留。':["分组配置来自其他版本，已按只读保留。","Group settings from a different version are read-only.","別バージョンのグループ設定を読み取り専用で保持しています。","Настройки групп другой версии доступны только для чтения.","다른 버전의 그룹 설정은 읽기 전용으로 유지됩니다.","เก็บการตั้งค่ากลุ่มจากรุ่นอื่นไว้แบบอ่านอย่างเดียว"],
+    '分组配置格式有误，已保留原始数据并暂停快捷切换。':["分组配置格式有误，已保留原始数据并暂停快捷切换。","Invalid group settings. Original data is intact and shortcuts are disabled.","グループ設定の形式が不正です。元のデータを保持し、切り替えを停止しました。","Ошибка в настройках групп. Исходные данные сохранены, быстрое переключение отключено.","그룹 설정 형식이 잘못되어 원본을 유지하고 빠른 전환을 중지했습니다.","รูปแบบการตั้งค่ากลุ่มไม่ถูกต้อง เก็บข้อมูลเดิมไว้และปิดการสลับด่วนแล้ว"],
+    '快捷档位':["快捷档位","Quick modes","モード切り替え","Быстрые режимы","빠른 모드 전환","โหมดด่วน"],
+    '搜索规则名或标识':["搜索规则名或标识","Search by rule or ID","ルール名・IDで検索","Поиск по правилу или ID","규칙 이름 또는 ID 검색","ค้นหาชื่อกฎหรือรหัส"],
+    '新建分组':["新建分组","Add group","グループを追加","Добавить группу","그룹 추가","เพิ่มกลุ่ม"],
+    '分组名称':["分组名称","Group name","グループ名","Название группы","그룹 이름","ชื่อกลุ่ม"],
+    '删除分组':["删除分组","Delete group","グループを削除","Удалить группу","그룹 삭제","ลบกลุ่ม"],
+    '新建档位':["新建档位","Add mode","モードを追加","Добавить режим","모드 추가","เพิ่มโหมด"],
+    '档位':["档位","Mode","モード","Режим","모드","โหมด"],
+    '正在配置的档位':["正在配置的档位","Mode to edit","編集するモード","Редактируемый режим","편집할 모드","โหมดที่แก้ไข"],
+    '档位名称':["档位名称","Mode name","モード名","Название режима","모드 이름","ชื่อโหมด"],
+    '删除档位':["删除档位","Delete mode","モードを削除","Удалить режим","모드 삭제","ลบโหมด"],
+    '移除引用':["移除引用","Remove reference","参照を削除","Удалить ссылку","참조 삭제","นำการอ้างอิงออก"],
+    '允许快捷切换':["允许快捷切换","Allow quick toggles","切り替えを許可","Разрешить быстрое переключение","빠른 전환 허용","อนุญาตให้สลับด่วน"],
+    '未分组':["未分组","Ungrouped","グループなし","Без группы","그룹 없음","ไม่จัดกลุ่ม"],
+    '保持原状':["保持原状","Keep as is","変更しない","Не менять","그대로 유지","คงค่าเดิม"],
+    '禁用':["禁用","Disable","無効にする","Отключить","끄기","ปิดใช้"],
+    '勾选可快捷切换的规则。取消勾选会从所有档位移除该规则。':["勾选可快捷切换的规则。取消勾选会从所有档位移除该规则。","Check rules to allow quick toggles. Unchecking removes a rule from every mode.","切り替えを許可するルールを選択します。チェックを外すと全モードから除外されます。","Выберите правила для быстрого переключения. Снятие отметки удалит правило из всех режимов.","빠르게 전환할 규칙을 선택하세요. 선택을 해제하면 모든 모드에서 해당 규칙이 빠집니다.","เลือกกฎที่สลับด่วนได้ เมื่อยกเลิกการเลือก กฎนั้นจะถูกนำออกจากทุกโหมด"],
+    '移除本作用域配置':["移除本作用域配置","Remove settings for this scope","この範囲の設定を削除","Удалить настройки этой области","이 범위의 설정 삭제","ลบการตั้งค่าของขอบเขตนี้"],
+    '互斥组内开启一条会关闭其余规则。确认后请保存预设。':["互斥组内开启一条会关闭其余规则。确认后请保存预设。","Enabling one rule in an exclusive group turns the others off. Save the preset after confirming.","排他グループでは一つを有効にすると他は無効になります。確定後にプリセットを保存してください。","Во взаимоисключающей группе включение правила отключит остальные. После подтверждения сохраните пресет.","하나만 켤 수 있는 그룹에서는 규칙 하나를 켜면 나머지가 꺼집니다. 확인 후 프리셋을 저장하세요.","ในกลุ่มที่เปิดได้ทีละข้อ เมื่อเปิดกฎหนึ่ง ข้ออื่นจะปิด โปรดบันทึกพรีเซ็ตหลังยืนยัน"],
+    '确认配置':["确认配置","Confirm settings","設定を確定","Подтвердить настройки","설정 확인","ยืนยันการตั้งค่า"],
+    '仅看可选':["仅看可选","Selectable only","選択できるもののみ","Только доступные","선택 가능한 항목만","เฉพาะที่เลือกได้"],
+    '分隔条':["分隔条","Dividers","区切り線","Разделители","구분선","เส้นแบ่ง"],
+    '有效发送':["有效发送","Sent in this scenario","この場面で送信","Отправляется в этом сценарии","이 상황에서 전송","ส่งในสถานการณ์นี้"],
+    '全部已定义块':["全部已定义块","All defined blocks","定義済みの全ブロック","Все заданные блоки","정의된 모든 블록","บล็อกที่กำหนดไว้ทั้งหมด"],
+    '未知占位块':["未知占位块","Unknown marker","不明なマーカー","Неизвестный маркер","알 수 없는 마커","ตัวระบุตำแหน่งที่ไม่รู้จัก"],
+    '正文为空':["正文为空","Empty text","本文なし","Нет текста","본문 없음","ไม่มีเนื้อหา"],
+    '找不到块定义':["找不到块定义","Missing block definition","ブロック定義なし","Блок не найден","블록 정의 없음","ไม่พบคำจำกัดความของบล็อก"],
+    '当前场景没有可发送的预设正文。':["当前场景没有可发送的预设正文。","No preset text to send in this scenario.","この場面で送信するプリセット本文はありません。","В этом сценарии нет текста пресета для отправки.","이 상황에서 보낼 프리셋 본문이 없습니다.","ไม่มีเนื้อหาพรีเซ็ตที่จะส่งในสถานการณ์นี้"],
+    '触发场景':["触发场景","Trigger","発動場面","Условие запуска","실행 상황","สถานการณ์ที่เรียกใช้"],
+    '查看范围':["查看范围","View","表示範囲","Показывать","표시 범위","มุมมอง"],
+    'chatPreset.matchCount':["匹配 {count} 项","{count} matches","{count} 件一致","Найдено · {count}","일치 항목 {count}개","ตรงกัน {count} รายการ"],
+    'chatPreset.dangling':["有规则不在当前序列中。请检查分组与档位配置。","Some rules are missing from this scope. Check groups and modes.","この範囲にないルールがあります。グループとモードの設定を確認してください。","В этой области не хватает правил. Проверьте группы и режимы.","현재 순서에 없는 규칙이 있습니다. 그룹 및 모드 설정을 확인하세요.","ไม่พบกฎบางข้อในขอบเขตนี้ โปรดตรวจสอบกลุ่มและโหมด"],
+    'chatPreset.badConfig':["请填写名称，为每组分配规则，并为每档设置至少一个开关。","Name each group and mode. Assign rules to every group and at least one switch to every mode.","名前を入力し、各グループにルールを、各モードに一つ以上の切り替えを設定してください。","Укажите названия, добавьте правила в каждую группу и настройте хотя бы один переключатель в каждом режиме.","이름을 입력하고 각 그룹에 규칙을, 각 모드에 하나 이상의 전환을 지정하세요.","ตั้งชื่อและกำหนดกฎให้แต่ละกลุ่ม พร้อมตั้งสวิตช์อย่างน้อยหนึ่งตัวในแต่ละโหมด"],
+    'chatPreset.fixedBlock':["占位块和分隔条不参与快捷切换。","Markers and dividers cannot be toggled here.","マーカーと区切り線は切り替えられません。","Маркеры и разделители нельзя переключать.","마커와 구분선은 빠르게 전환할 수 없습니다.","สลับตัวระบุตำแหน่งและเส้นแบ่งแบบด่วนไม่ได้"],
+    'chatPreset.notAllowed':["此规则未开放快捷切换","Quick toggles unavailable for this rule","切り替え対象外のルールです","Быстрое переключение недоступно","빠른 전환이 허용되지 않은 규칙","กฎนี้ไม่อนุญาตให้สลับด่วน"],
+    'chatPreset.exclusiveConflict':["同一档位不能同时开启互斥组的多条规则。","A mode can enable only one rule per exclusive group.","同じモードで排他グループのルールを複数有効にすることはできません。","В одном режиме можно включить только одно правило взаимоисключающей группы.","한 모드에서 같은 배타 그룹의 규칙을 여러 개 켤 수 없습니다.","แต่ละโหมดเปิดได้เพียงกฎเดียวต่อกลุ่มที่จำกัดการเลือก"],
+    'chatPreset.smallItems':["其余小项（{count} 项 · {share}%）","Other small blocks ({count} · {share}%)","その他の小項目（{count} 件 · {share}%）","Малые блоки ({count} · {share}%)","나머지 작은 항목({count}개 · {share}%)","รายการย่อยอื่น ๆ ({count} รายการ · {share}%)"],
+    'chatPreset.effective':["生效 {count} 条","{count} active rules","有効なルール {count} 件","Активных правил · {count}","활성 규칙 {count}개","กฎที่มีผล {count} ข้อ"],
+    'chatPreset.estimated':["本地估算 {tokens} Token · {share}%","Local estimate · {tokens} tokens · {share}%","ローカル推定 {tokens} トークン · {share}%","Локальная оценка · {tokens} токенов · {share}%","로컬 추정 {tokens}토큰 · {share}%","ประมาณในเครื่อง {tokens} โทเคน · {share}%"],
+    'chatPreset.breaks':["分隔条 {count} 条","{count} dividers","区切り線 {count} 本","Разделителей · {count}","구분선 {count}개","เส้นแบ่ง {count} เส้น"],
+    'chatPreset.skipped':["未发送 {count} 项","{count} skipped","未送信 {count} 件","Пропущено · {count}","미전송 {count}개","ไม่ได้ส่ง {count} รายการ"],
+    'chatPreset.reported':["接口实报 {tokens} Token","Reported usage · {tokens} tokens","API 報告値 {tokens} トークン","По данным API · {tokens} токенов","API 보고 {tokens}토큰","API รายงาน {tokens} โทเคน"],
     '加载更多':['加载更多','Load more','さらに読み込む','Загрузить ещё','더 불러오기','โหลดเพิ่ม'],
     '正在读取快照…':['正在读取快照…','Loading snapshot…','スナップショットを読み込んでいます…','Загрузка снимка…','스냅샷 불러오는 중…','กำลังโหลดสแนปช็อต…'],
     '扩展字段':['扩展字段','Extension fields','拡張フィールド','Поля расширений','확장 필드','ช่องส่วนขยาย'],
@@ -293,6 +344,7 @@
 (function(root){
   'use strict';
   const core=root.TAChatPresets,history=root.TAChatPresetHistory,stitch=root.TAChatPresetStitch;
+  const metadata=root.TAChatPresetUIMeta;
   const ui=()=>root.TAUI,lib=()=>ui().state.lib,t=(key,vars)=>ui().t(key,vars);
   const owner=()=>root.TALibraryDB.identity(),same=core.sameId;
   const find=(rows,id)=>root.TAStore.byId(rows,id);
@@ -731,12 +783,21 @@
     return {label:'细腻长文',kind:''};
   }
   function docStats(doc){
-    const custom=doc.prompts.filter(p=>!stitch.isMarker(p));
+    const custom=doc.prompts.filter(p=>!stitch.isMarker(p) && !stitch.isSeparator(p));
     const depth=custom.filter(p=>p.injection_position===1).length;
     const priv=doc.meta.noSendIdentifiers.length;
     const locked=doc.meta.lockedIdentifiers.length;
     const temp=doc.rawParams?.temperature;
-    const excerpt=custom.find(p=>p.content?.trim() && !has(doc.meta.noSendIdentifiers,p.identifier))?.content?.trim() || '';
+    const byId=new Map(custom.map(p=>[String(p.identifier),p])),seen=new Set();
+    let excerpt='';
+    for(const ref of scope(doc)?.order ?? []){
+      const key=String(ref.identifier),p=byId.get(key);
+      if(!p || seen.has(key))continue;
+      seen.add(key);
+      if((ref.enabled ?? p.enabled ?? true) && p.content?.trim() && !has(doc.meta.noSendIdentifiers,p.identifier)){
+        excerpt=p.content.trim().slice(0,320);break;
+      }
+    }
     return {rules:custom.length,depth,priv,locked,temp:temp!=null?String(temp):'—',excerpt};
   }
   function parameters(doc,changed){
@@ -813,28 +874,191 @@
     }
     return mode==='pro'?roleText(p.role):t('按顺序生效');
   }
+  // Filtering and folds live on the draft, never in a native preset. Keep
+  // the real order even when an explicit group spans non-adjacent rows.
+  function sequenceList(draft,items,active,controls,changed,paint,host){
+    const doc=draft.value,current=scope(doc),order=current?.order;
+    if(!draft.filter || !same(draft.filter.scopeId,current?.character_id))
+      draft.filter={scopeId:current?.character_id,query:'',enabled:false,folded:new Set(),matches:new Set()};
+    const filter=draft.filter,config=controls?.scope;
+    const list=el('div','cp-sequence'),search=input('block-search',filter.query,'search');
+    search.placeholder=t('搜索规则名、标识或分组');search.setAttribute('aria-label',search.placeholder);
+    const count=badge('','soft');count.setAttribute('role','status');
+    const only=check('only-enabled','仅看已启用',filter.enabled,on=>{filter.enabled=on;refresh();});
+    search.oninput=()=>{filter.query=search.value;filter.matches.clear();refresh();};
+    const heads=[],lines=[],moves=[],groups=new Map();
+    const rules=doc.prompts.filter(p=>!stitch.isMarker(p) && !stitch.isSeparator(p)).length;
+    const section=(id,name,exclusive=false)=>({id,name,exclusive,total:0,on:0});
+    for(const g of config?.groups ?? []){
+      const heading=section('group:'+g.id,g.name,g.exclusive);
+      for(const id of g.members)groups.set(String(id),heading);
+    }
+    const folds=()=>filter.query.trim()?filter.matches:filter.folded;
+    function foldButton(text,close){
+      const btn=el('button','cp-link',t(text));
+      btn.type='button';btn.dataset.cp=close?'collapse-all':'expand-all';
+      btn.onclick=()=>{
+        folds().clear();
+        if(close)for(const {heading} of heads)folds().add(heading.id);
+        refresh();
+      };
+      return btn;
+    }
+    function addHeading(heading,divider){
+      const chevron=raw('span','▾','cp-caret'),amount=el('small');
+      const btn=el('button','cp-group-head',chevron,raw('strong',heading.name),
+        heading.exclusive?badge(t('互斥'),'warn'):null,amount);
+      btn.type='button';btn.dataset.cpGroup=heading.id;
+      btn.onclick=()=>{
+        if(!folds().delete(heading.id))folds().add(heading.id);
+        refresh();
+      };
+      const line=el('div','cp-line cp-heading',btn);
+      heads.push({heading,line,btn,amount,chevron,divider,members:[]});list.append(line);
+      return line;
+    }
+    function addMoves(line,i,ref,locked){
+      const pair=el('div','cp-move-group');
+      for(const by of [-1,1]){
+        const title=t(by<0?'上移':'下移'),btn=el('button','btn cp-move-btn',by<0?'↑':'↓');
+        btn.type='button';btn.dataset.cp=by<0?'up':'down';
+        btn.title=title;btn.setAttribute('aria-label',title);
+        const blocked=locked || !order[i+by] || has(doc.meta.lockedIdentifiers,order[i+by].identifier);
+        moves.push({btn,blocked});
+        btn.onclick=()=>{
+          if(btn.disabled)return;
+          order.splice(i,1);order.splice(i+by,0,ref);draft.focus=ref.identifier;
+          changed();paint();listFocus(host,draft.focus);
+        };
+        pair.append(btn);
+      }
+      line.append(pair);
+    }
+    let heading;
+    const seen=new Set();
+    for(const [i,item] of items.entries()){
+      const {p,row:ref}=item;
+      if(!p){
+        const line=raw('span','? '+ref.identifier);
+        if(config)heading=undefined;
+        const entry={line,heading,match:[ref.identifier,heading?.name].join(' ').toLocaleLowerCase(),enabled:false};
+        if(heading)heads.at(-1).members.push(entry);
+        lines.push(entry);list.append(line);continue;
+      }
+      const id=p.identifier,key=String(id),marker=stitch.isMarker(p),divider=stitch.isSeparator(p);
+      const locked=has(doc.meta.lockedIdentifiers,id),noSend=has(doc.meta.noSendIdentifiers,id);
+      const duplicate=seen.has(key),enabled=!!ref && !duplicate && (ref.enabled ?? p.enabled ?? true);
+      seen.add(key);
+      const select=()=>{draft.focus=id;paint();listFocus(host,id);};
+      if(!config && divider && ref){
+        heading=section('line:'+i,p.name);
+        const line=addHeading(heading,true),edit=el('button','cp-link',t('编辑'));
+        edit.type='button';edit.dataset.cpBlock=key;edit.onclick=select;
+        edit.setAttribute('aria-pressed',String(item===active));
+        line.append(edit);addMoves(line,i,ref,locked);
+        continue;
+      }
+      const next=ref?(config?groups.get(key):heading):undefined;
+      if(next && next!==heading)addHeading(next,false);
+      heading=next;
+      const dotKind=marker || divider?'mute':noSend?'danger':locked?'warn':!enabled?'mute':'';
+      const title=marker?(mode==='easy'?t('酒馆自动填入')+' · '+markerName(p):markerName(p)):(p.name || key);
+      const titleRow=el('div','cp-select-row',raw('strong',title),marker?null:el('span','cp-dot'+(dotKind?' is-'+dotKind:'')));
+      const metas=[divider?t('分隔条'):posSummary(p,marker)];
+      if(mode==='pro' && p.injection_position===1)metas.push('@D'+(p.injection_depth ?? 4));
+      if(!ref)metas.push(t('未编入'));
+      else if(duplicate)metas.push(t('重复引用'));
+      else if(!enabled)metas.push(t('已禁用'));
+      if(locked)metas.push(t('已锁定'));
+      if(noSend)metas.push(t('不送模'));
+      const btn=el('button','cp-select'+(!enabled && !marker?' is-off':''),titleRow,
+        marker && mode==='easy'?null:raw('small',metas.filter(Boolean).join(' · '),'cp-select-meta'));
+      btn.type='button';btn.dataset.cpBlock=key;btn.dataset.marker=String(marker);
+      btn.setAttribute('aria-pressed',String(item===active));btn.onclick=select;
+      const line=el('div','cp-line',btn);
+      if(marker)line.dataset.markerLine='true';
+      if(ref && !marker && !divider){
+        const control=input('inline-enabled',id,'checkbox'),reason=duplicate?'重复引用':controls.toggleReason(id);
+        control.dataset.cpToggle=key;control.checked=enabled;control.disabled=!!reason;
+        const caption=t(reason || '启用')+' · '+title;
+        control.setAttribute('aria-label',caption);
+        const wrap=el('label','cp-inline',control);
+        wrap.title=caption;line.prepend(wrap);
+        if(reason && !locked && !duplicate)btn.append(el('small','cp-select-meta',t(reason)));
+        control.onchange=()=>{
+          try{
+            doc.prompt_order=controls.toggle(id,control.checked).prompt_order;
+            changed();paint();
+            const follow=[...host.querySelectorAll('[data-cp-toggle]')].find(n=>same(n.dataset.cpToggle,id));
+            (follow?.getClientRects().length?follow:host.querySelector('[data-cp-field=only-enabled]')).focus({preventScroll:true});
+          }catch(error){control.checked=enabled;warn(error);}
+        };
+      }
+      if(ref)addMoves(line,i,ref,locked);
+      const entry={line,heading,enabled,match:[title,p.name,key,heading?.name].join(' ').toLocaleLowerCase()};
+      if(heading){
+        heads.at(-1).members.push(entry);
+        if(!duplicate && !marker && !divider){heading.total++;if(enabled)heading.on++;}
+      }
+      lines.push(entry);list.append(line);
+    }
+    const empty=info('没有匹配的规则');list.append(empty);
+    function refresh(){
+      const query=filter.query.trim().toLocaleLowerCase(),folded=folds();
+      let found=0;
+      for(const entry of lines){
+        entry.hit=(!filter.enabled || entry.enabled) && entry.match.includes(query);
+        if(entry.hit)found++;
+        entry.line.hidden=!entry.hit || !!entry.heading && folded.has(entry.heading.id);
+      }
+      for(const {line,btn,heading,divider,members,amount,chevron} of heads){
+        line.hidden=!members.some(m=>m.hit) && !(divider && !filter.enabled && heading.name.toLocaleLowerCase().includes(query));
+        const open=!folded.has(heading.id);
+        btn.setAttribute('aria-expanded',String(open));chevron.textContent=open?'▾':'▸';
+        amount.textContent=heading.on+' / '+heading.total;
+      }
+      const partial=!!query || filter.enabled || heads.some(h=>folded.has(h.heading.id));
+      for(const {btn,blocked} of moves)btn.disabled=partial || blocked;
+      empty.hidden=!!found || heads.some(h=>!h.line.hidden);
+      count.textContent=partial?t('chatPreset.matchCount',{count:found}):
+        t('chatPreset.ruleCount',{count:rules});
+    }
+    refresh();
+    return el('div','cp-seq-col',
+      el('div','cp-seq-head',el('strong',null,t('发送给 AI 的规则顺序')),count),search,
+      row(only,heads.length?foldButton('全部展开',false):null,heads.length?foldButton('全部折叠',true):null),list);
+  }
   function editor(host,draft,changed){
-    const doc=draft.value,order=scope(doc)?.order;
-    const ordered=order?.map(r=>({row:r,p:prompt(doc,r.identifier)})) ?? [];
-    const unlisted=doc.prompts.filter(p=>!ordered.some(r=>r.p===p));
-    const list=el('div','cp-sequence'),form=el('div','stack cp-block-editor');
-    const items=[...ordered,...unlisted.map(p=>({p}))];
-    const active=items.find(r=>same(r.p?.identifier,draft.focus)) ?? items.find(r=>r.p && !stitch.isMarker(r.p)) ?? items.find(r=>r.p);
+    const doc=draft.value,current=scope(doc),order=current?.order;
+    const controls=current?metadata.controls(doc,current.character_id):null;
+    const definitions=new Map(doc.prompts.map(p=>[String(p.identifier),p]));
+    const ordered=order?.map(row=>({row,p:definitions.get(String(row.identifier))})) ?? [];
+    const included=new Set(ordered.map(item=>item.p));
+    const form=el('div','stack cp-block-editor');
+    const items=[...ordered,...doc.prompts.filter(p=>!included.has(p)).map(p=>({p}))];
+    const active=items.find(r=>same(r.p?.identifier,draft.focus)) ??
+      items.find(r=>r.p && !stitch.isMarker(r.p) && !stitch.isSeparator(r.p)) ?? items.find(r=>r.p);
     draft.focus=active?.p.identifier;
-    const paint=()=>editor(host,draft,changed);
+    const paint=()=>{
+      const scroll=host.querySelector('.cp-sequence')?.scrollTop ?? 0;
+      editor(host,draft,changed);
+      host.querySelector('.cp-sequence').scrollTop=scroll;
+    };
     const put=(p,ref)=>{
       if(!order)return;
       if(ref)order.splice(order.indexOf(ref),1);
-      else order.push({identifier:p.identifier,enabled:true});
-      changed();paint();
+      else order.push({identifier:p.identifier,enabled:controls.status==='absent' || controls.status==='valid' && !controls.scope});
+      changed();paint();listFocus(host,p.identifier);
     };
     const add=action('add','添加提示块',()=>{
       const p={identifier:core.uid('prompt'),name:t('新提示块'),role:'system',content:'',marker:false,injection_position:0};
-      doc.prompts.push(p);order?.push({identifier:p.identifier,enabled:true});draft.focus=p.identifier;changed();paint();
+      doc.prompts.push(p);order?.push({identifier:p.identifier,enabled:true});draft.focus=p.identifier;draft.filter=null;
+      changed();paint();host.querySelector('[data-cp-field=block-name]')?.focus();
     },true);
     const choices=menu('scope',doc.prompt_order.map(s=>[s.character_id,scopeLabel(s.character_id)]),doc.meta.activeScopeId);
     choices.onchange=()=>{
       doc.meta.activeScopeId=stitch.scopeOf(doc,choices.value).character_id;changed();paint();
+      host.querySelector('[data-cp-field=scope]').focus();
     };
     const addScope=action('new-scope','添加作用域',()=>{
       const box=modal('添加作用域','scope'),id=input('character_id');
@@ -847,66 +1071,79 @@
     });
     const scopeField=label('执行作用域',choices);
     scopeField.classList.add('cp-pro-only');addScope.classList.add('cp-pro-only');
-    const easyScopePill=mode==='easy'?badge(scopeLabel(doc.meta.activeScopeId ?? '100001'),'soft',true):null;
-    const scopeBar=el('div','cp-scope-bar',
-      row(easyScopePill,scopeField,addScope),
-      add);
-    const customCount=doc.prompts.filter(p=>!stitch.isMarker(p)).length;
-    const seqCol=el('div','cp-seq-col',
-      el('div','cp-seq-head',el('strong',null,t('发送给 AI 的规则顺序')),badge(t('chatPreset.ruleCount',{count:customCount}),'soft')),
-      list);
-    const layout=el('div','cp-editor',seqCol,form);
+    const easyScopePill=mode==='easy'?badge(scopeLabel(current?.character_id ?? '100001'),'soft',true):null;
+    const configure=action('configure','分组与档位配置',()=>{
+      const signal=root.TAChatPresetTools.configure(doc,next=>{
+        if(!host.isConnected || draft.value!==doc)throw Error('chatPreset.stale');
+        if(next===doc)return;
+        doc.rawParams=next.rawParams;
+        draft.filter=null;changed();paint();
+      });
+      // The original button may have been replaced, and the dialog's close
+      // event may be deferred past removal. Restore focus after dismiss().
+      signal.addEventListener('abort',()=>queueMicrotask(()=>host.querySelector('[data-cp=configure]')?.focus()),{once:true});
+    });
+    const status=controls?.status ?? metadata.read(doc).status;
+    configure.disabled=!current || status==='unsupported' || status==='invalid';
+    const scopeBar=el('div','cp-scope-bar',row(easyScopePill,scopeField,addScope),row(configure,add));
+    const modes=row(),config=controls?.scope;
+    if(status==='unsupported')modes.append(info('分组配置来自其他版本，已按只读保留。'));
+    if(status==='invalid')modes.append(info('分组配置格式有误，已保留原始数据并暂停快捷切换。'));
+    if(config){
+      const refs=[...config.toggleableIdentifiers,...config.groups.flatMap(g=>g.members),
+        ...config.presets.flatMap(p=>[...p.enable,...p.disable])];
+      if(refs.some(id=>!controls.resolve(id)))modes.append(info('chatPreset.dangling'));
+      if(config.presets.length)modes.append(el('strong',null,t('快捷档位')));
+      for(const preset of config.presets){
+        const btn=raw('button',preset.name,'cp-tone-btn'),reason=controls.presetReason(preset.id);
+        btn.type='button';btn.dataset.cpPreset=String(preset.id);
+        if(reason){btn.disabled=true;btn.title=t(reason);}
+        const matches=preset.enable.every(id=>controls.enabled(id)) &&
+          preset.disable.every(id=>controls.resolve(id) && !controls.enabled(id)) &&
+          config.groups.every(g=>!g.exclusive || !g.members.some(id=>has(preset.enable,id)) ||
+            g.members.filter(id=>controls.enabled(id)).length===1);
+        btn.setAttribute('aria-pressed',String(!reason && matches));
+        btn.onclick=()=>{
+          try{
+            const next=controls.applyPreset(preset.id);
+            if(sameValue(doc.prompt_order,next.prompt_order))return;
+            doc.prompt_order=next.prompt_order;changed();paint();
+            [...host.querySelectorAll('[data-cp-preset]')].find(b=>same(b.dataset.cpPreset,preset.id))?.focus();
+          }catch(error){warn(error);}
+        };
+        modes.append(btn);
+      }
+    }
+    modes.hidden=!modes.childElementCount;
+    const sequence=()=>sequenceList(draft,items,active,controls,changed,paint,host);
+    const layout=el('div','cp-editor',sequence(),form);
     const proHint=info('主序列按作用域排列。深度内的排序权重由 injection_order 决定。');
     proHint.classList.add('cp-pro-only');
-    host.replaceChildren(scopeBar,proHint,layout);
-    for(const [i,item] of items.entries()){
-      const {p,row:ref}=item;
-      if(!p){list.append(raw('span','? '+ref.identifier));continue;}
-      const marker=stitch.isMarker(p),locked=has(doc.meta.lockedIdentifiers,p.identifier);
-      const noSend=has(doc.meta.noSendIdentifiers,p.identifier);
-      const isOff=!ref || (ref.enabled ?? p.enabled)===false;
-      const dotKind=marker?'mute':noSend?'danger':locked?'warn':isOff?'mute':'';
-      const titleRow=el('div','cp-select-row',
-        raw('strong',marker?(mode==='easy'?t('酒馆自动填入')+' · '+markerName(p):markerName(p)):(p.name || p.identifier)),
-        marker?null:el('span','cp-dot'+(dotKind?' is-'+dotKind:'')));
-      const metas=[posSummary(p,marker)];
-      if(mode==='pro' && p.injection_position===1)metas.push('@D'+(p.injection_depth ?? 4));
-      if(!ref)metas.push(t('未编入'));
-      else if((ref.enabled ?? p.enabled)===false)metas.push(t('已禁用'));
-      if(locked)metas.push(t('已锁定'));
-      if(noSend)metas.push(t('不送模'));
-      const btn=el('button','cp-select'+(isOff && !marker?' is-off':''),titleRow,
-        marker && mode==='easy'?null:raw('small',metas.filter(Boolean).join(' · '),'cp-select-meta'));
-      btn.type='button';btn.dataset.cpBlock=String(p.identifier);btn.dataset.marker=String(marker);
-      btn.setAttribute('aria-pressed',String(item===active));
-      btn.onclick=()=>{draft.focus=p.identifier;paint();listFocus(host,draft.focus);};
-      const line=el('div','cp-line',btn);
-      if(marker)line.dataset.markerLine='true';
-      if(ref){
-        const moves=el('div','cp-move-group');
-        for(const by of [-1,1]){
-          const title=t(by<0?'上移':'下移');
-          const move=el('button','btn cp-move-btn',by<0?'↑':'↓');
-          move.type='button';move.dataset.cp=by<0?'up':'down';
-          move.title=title;move.setAttribute('aria-label',title);
-          move.disabled=locked || !order[i+by] || has(doc.meta.lockedIdentifiers,order[i+by].identifier);
-          move.onclick=()=>{
-            order.splice(i,1);order.splice(i+by,0,ref);draft.focus=p.identifier;changed();paint();listFocus(host,draft.focus);
-          };
-          moves.append(move);
-        }
-        line.append(moves);
-      }
-      list.append(line);
-    }
+    host.replaceChildren(scopeBar,modes,proHint,layout);
     if(!active)return;
     const {p,row:ref}=active,id=p.identifier,marker=stitch.isMarker(p),locked=has(doc.meta.lockedIdentifiers,id);
-    const enabled=check('enabled','启用',!!ref && (ref.enabled ?? p.enabled ?? true),on=>{ref.enabled=on;changed();paint();});
-    enabled.querySelector('input').disabled=!ref || locked;
+    // Preserve the native order editor for unconfigured placeholders. They
+    // never participate in inline switches, exclusive groups or modes.
+    const manual=()=>!config && (status==='absent' || status==='valid') && (marker || stitch.isSeparator(p));
+    const enabled=check('enabled','启用',!!ref && controls.enabled(id),on=>{
+      try{
+        if(manual() && ref && !locked)ref.enabled=on;
+        else doc.prompt_order=controls.toggle(id,on).prompt_order;
+        changed();paint();
+        host.querySelector('[data-cp-field=enabled]').focus();
+      }catch(error){enabled.querySelector('input').checked=!on;warn(error);}
+    });
+    function updateEnabled(){
+      const reason=!ref?'未编入':manual() && !locked?'':controls.toggleReason(id);
+      enabled.querySelector('input').disabled=!!reason;
+      enabled.title=reason?t(reason):'';
+    }
+    updateEnabled();
     const tools=el('div','cp-block-toggles',enabled);
     for(const [key,title] of [['lockedIdentifiers','锁定提示块'],['noSendIdentifiers','不送模']]){
       tools.append(check(key,title,has(doc.meta[key],id),on=>{
         doc.meta[key]=toggle(doc.meta[key],id,on);changed();paint();
+        host.querySelector('[data-cp-field="'+key+'"]').focus();
       }));
     }
     if(!marker && order){
@@ -925,8 +1162,17 @@
     const role=menu('role',[...new Set([p.role ?? 'system',...roles.keys()])].map(r=>[r,roleText(r)]),p.role);
     const position=menu('position',[[0,t('主序列')],[1,t('绝对深度')]],p.injection_position===1?1:0);
     content.rows=9;fields.disabled=locked;
-    name.oninput=()=>{p.name=name.value;changed();};
-    content.oninput=()=>{p.content=content.value;changed();};
+    const refreshList=()=>{
+      const scroll=layout.querySelector('.cp-sequence').scrollTop;
+      layout.firstChild.replaceWith(sequence());layout.querySelector('.cp-sequence').scrollTop=scroll;
+      updateEnabled();
+    };
+    name.oninput=()=>{p.name=name.value;changed();refreshList();};
+    content.oninput=()=>{
+      const divider=stitch.isSeparator(p);
+      p.content=content.value;changed();
+      if(divider!==stitch.isSeparator(p))refreshList();
+    };
     role.onchange=()=>{p.role=role.value;changed();};
     position.onchange=()=>{p.injection_position=Number(position.value);changed();paint();};
     fields.append(group(label('提示块名称',name),label('角色',role)),label('提示块正文',content));
@@ -1044,7 +1290,7 @@
       doc,identity,
       guard(){if(!pane.isConnected)throw Error('chatPreset.stale');return guard(doc,identity);},
       commit(next,reason){return save(next,doc,reason,identity);},
-      locate(id){selected=doc.id;view='editor';const d=drafts.get(String(doc.id));if(d)d.focus=id;render(pane);listFocus(pane,id);},
+      locate(id){selected=doc.id;view='editor';render(pane,id);listFocus(pane,id);},
       target(targetId,block){selected=targetId;queued=block;view='editor';render(pane);},
     });
     // Continue-editing banner
@@ -1118,7 +1364,7 @@
     searchInput.oninput=()=>{shelfQuery=searchInput.value;paintCards();};
     paintCards();
   }
-  function render(pane){
+  function render(pane,locateId){
     reset();
     const identity=owner(),docs=lib().chatPresets,doc=find(docs,selected) ?? docs[0];
     selected=doc?.id;
@@ -1135,11 +1381,12 @@
       draft={base:structuredClone(doc),value:structuredClone(doc),focus:draft?.focus};
       drafts.set(key,draft);
     }
+    if(core.isId(locateId)){draft.focus=locateId;draft.filter=null;}
     const ctx={doc:draft.base,identity,
       guard(){if(!pane.isConnected || draft.dirty)throw Error(draft.dirty?'请先保存或放弃编辑。':'chatPreset.stale');
         return guard(draft.base,identity);},
       commit(next,reason){ctx.guard();return save(next,draft.base,reason,identity);},
-      locate(id){draft.focus=id;view='editor';render(pane);listFocus(pane,id);},
+      locate(id){view='editor';render(pane,id);listFocus(pane,id);},
       target(targetId,block){
         const other=drafts.get(String(targetId));
         if(other?.dirty)throw Error('请先保存或放弃编辑。');
@@ -1213,12 +1460,12 @@
     }else if(queued)pane.append(info('请先保存或放弃编辑。'));
   }
   root.TAChatPresetPanel={render,fromFragment,helpers:{el,raw,row,group,label,input,menu,check,info,badge,action,modal,pick,report,diff,
-    t,ui,lib,owner,has,toggle,prompt,scope,find,download,protectedCopy,exportControls,sameValue,roleText,scopeLabel,markerName}};
+    t,ui,lib,owner,has,toggle,prompt,scope,find,download,protectedCopy,exportControls,sameValue,roleText,scopeLabel,markerName,triggerChoices}};
 })(globalThis);
 (function(root){
   'use strict';
   const core=root.TAChatPresets,ops=root.TAChatPresetStitch,compare=root.TAChatPresetSync;
-  const {el,raw,row,group,label,input,menu,info,badge,modal,pick,report,diff,t,ui,lib,has,toggle,prompt,scope,download,protectedCopy,exportControls,sameValue,roleText,scopeLabel,markerName}=
+  const {el,raw,row,group,label,input,menu,check,info,badge,modal,pick,report,diff,t,ui,lib,has,toggle,prompt,scope,download,protectedCopy,exportControls,sameValue,roleText,scopeLabel,markerName,triggerChoices}=
     root.TAChatPresetPanel.helpers;
   const titleOf=p=>ops.isMarker(p)?markerName(p):(p.name || String(p.identifier));
   const titleId=p=>titleOf(p)+' · '+p.identifier;
@@ -1330,6 +1577,134 @@
     invalidate();
   }
 
+  // Work on the configuration alone until the author confirms. Ordinary
+  // edits, cancel and implicit headings never write the extension.
+  function configure(doc,accept){
+    const api=root.TAChatPresetUIMeta,target=scope(doc),scopeId=target.character_id;
+    const bound=api.controls(doc,scopeId);
+    if(!['absent','valid'].includes(bound.status))throw Error('chatPreset.badConfig');
+    const settings=structuredClone(bound.scope ?? {scopeId,groups:[],presets:[],toggleableIdentifiers:[]});
+    const box=modal('分组与档位配置','configure',scopeLabel(scopeId));
+    const panel=el('div','stack'),groups=el('section','stack cp-source'),modes=el('section','stack cp-source');
+    const table=el('div','cp-config-rows'),search=input('config-search','','search');
+    search.placeholder=t('搜索规则名或标识');search.setAttribute('aria-label',search.placeholder);
+    let selected=settings.presets[0],remove=false;
+    function button(key,title,fn){
+      const btn=el('button','btn btn-small',t(title));btn.type='button';btn.dataset.cp=key;
+      btn.onclick=fn;return btn;
+    }
+    function paintNames(){
+      const addGroup=button('add-group','新建分组',()=>{
+        settings.groups.push({id:core.uid('group'),name:'',members:[],exclusive:false});
+        paintNames();paintRows();groups.querySelectorAll('input[type=text]').item(settings.groups.length-1).focus();
+      });
+      groups.replaceChildren(row(el('strong',null,t('分组')),addGroup));
+      for(const g of settings.groups){
+        const name=input('group-name',g.name);
+        name.oninput=()=>{
+          g.name=name.value;
+          for(const select of table.querySelectorAll('[data-cp-field=assign-group]'))
+            select.options[settings.groups.indexOf(g)+1].text=g.name || t('新建分组');
+        };
+        groups.append(row(label('分组名称',name),check('exclusive','互斥',!!g.exclusive,on=>{g.exclusive=on;}),
+          button('delete-group','删除分组',()=>{
+            settings.groups.splice(settings.groups.indexOf(g),1);
+            paintNames();paintRows();groups.querySelector('button').focus();
+          })));
+      }
+      const addMode=button('add-mode','新建档位',()=>{
+        selected={id:core.uid('mode'),name:'',enable:[],disable:[]};
+        settings.presets.push(selected);paintNames();paintRows();modes.querySelector('input').focus();
+      });
+      modes.replaceChildren(row(el('strong',null,t('档位')),addMode));
+      if(!selected)return;
+      const choose=menu('edit-mode',settings.presets.map(p=>[p.id,p.name || t('新建档位')]),selected.id);
+      choose.onchange=()=>{
+        selected=settings.presets.find(p=>core.sameId(p.id,choose.value));paintNames();paintRows();
+        modes.querySelector('select').focus();
+      };
+      const name=input('mode-name',selected.name);
+      name.oninput=()=>{selected.name=name.value;choose.selectedOptions[0].text=selected.name || t('新建档位');};
+      modes.append(row(label('正在配置的档位',choose),label('档位名称',name),button('delete-mode','删除档位',()=>{
+        settings.presets.splice(settings.presets.indexOf(selected),1);selected=settings.presets[0];
+        paintNames();paintRows();modes.querySelector('button').focus();
+      })));
+    }
+    function filter(){
+      const query=search.value.trim().toLocaleLowerCase();
+      for(const line of table.children)line.hidden=!line.dataset.match.includes(query);
+    }
+    function paintRows(){
+      const scroll=table.scrollTop;
+      table.replaceChildren();
+      const ids=new Set(),references=[...settings.toggleableIdentifiers,...settings.groups.flatMap(g=>g.members),
+        ...settings.presets.flatMap(p=>[...p.enable,...p.disable])];
+      for(const id of [...target.order.map(r=>r.identifier),...references]){
+        if(ids.has(String(id)))continue;
+        ids.add(String(id));
+        const p=bound.resolve(id)?.prompt,fixed=!p || ops.isMarker(p) || ops.isSeparator(p);
+        if(fixed && !has(references,id))continue;
+        const title=p?titleId(p):String(id),line=el('div','cp-config-line');
+        line.dataset.match=title.toLocaleLowerCase();line.dataset.cpConfigRow=String(id);
+        table.append(line);
+        if(fixed){
+          line.append(raw('strong',title),info(p?'chatPreset.fixedBlock':'chatPreset.dangling'),
+            button('forget-reference','移除引用',()=>{
+              settings.toggleableIdentifiers=toggle(settings.toggleableIdentifiers,id,false);
+              for(const g of settings.groups)g.members=toggle(g.members,id,false);
+              for(const mode of settings.presets)for(const key of ['enable','disable'])mode[key]=toggle(mode[key],id,false);
+              paintRows();search.focus();
+            }));
+          continue;
+        }
+        const allowed=input('allow-toggle',id,'checkbox');
+        allowed.checked=has(settings.toggleableIdentifiers,id);
+        const locked=has(doc.meta.lockedIdentifiers,id);
+        allowed.disabled=locked && !allowed.checked;
+        const access=el('label','check',allowed,raw('span',title),locked?badge(t('已锁定'),'warn'):null);
+        allowed.setAttribute('aria-label',t('允许快捷切换')+' · '+title);
+        line.append(access);
+        const group=menu('assign-group',[['',t('未分组')],...settings.groups.map(g=>[g.id,g.name || t('新建分组')])],
+          settings.groups.find(g=>has(g.members,id))?.id ?? '');
+        group.setAttribute('aria-label',t('分组')+' · '+title);
+        group.onchange=()=>{
+          for(const g of settings.groups)g.members=toggle(g.members,id,core.sameId(g.id,group.value));
+        };
+        const mode=menu('mode-action',[['',t('保持原状')],['enable',t('启用')],['disable',t('禁用')]],
+          !selected?'':has(selected.enable,id)?'enable':has(selected.disable,id)?'disable':'');
+        mode.setAttribute('aria-label',t('档位')+' · '+title);
+        mode.disabled=!selected || !allowed.checked || locked;
+        mode.onchange=()=>{
+          for(const key of ['enable','disable'])selected[key]=toggle(selected[key],id,mode.value===key);
+        };
+        allowed.onchange=()=>{
+          settings.toggleableIdentifiers=toggle(settings.toggleableIdentifiers,id,allowed.checked);
+          if(!allowed.checked){
+            for(const preset of settings.presets)for(const key of ['enable','disable'])
+              preset[key]=toggle(preset[key],id,false);
+            mode.value='';allowed.disabled=locked;
+          }
+          mode.disabled=!selected || !allowed.checked || locked;
+        };
+        line.append(group,mode);
+      }
+      filter();table.scrollTop=scroll;
+    }
+    search.oninput=filter;
+    paintNames();paintRows();
+    panel.append(group(groups,modes),info('勾选可快捷切换的规则。取消勾选会从所有档位移除该规则。'),
+      search,table);
+    const clear=check('clear-config','移除本作用域配置',false,on=>{remove=on;panel.hidden=on;});
+    clear.hidden=!bound.scope;
+    box.body.append(info('互斥组内开启一条会关闭其余规则。确认后请保存预设。'),panel,
+      el('div','cp-dialog-foot',clear,box.button('save-config','确认配置',()=>{
+        const empty=!bound.scope && !settings.groups.length && !settings.presets.length && !settings.toggleableIdentifiers.length;
+        const next=api.configure(doc,scopeId,remove || empty?null:settings);
+        accept(next);box.close();
+      },true)));
+    return box.signal;
+  }
+
   function connection(){
     let profileId='';
     const picker=root.TAProfilePicker.create({onChange:id=>{profileId=id;}});
@@ -1339,16 +1714,35 @@
     const {doc}=ctx,box=modal('AI 局部改稿','revise',doc.name),model=connection(),choices=new Set();
     if(!doc.prompt_order.length){box.body.append(info('请先添加作用域。'));return;}
     const list=el('div','cp-sources'),instruction=input('instruction','','textarea'),preview=el('section','stack');
+    const search=input('revise-search','','search'),amount=badge('','soft'),rows=[];
+    const bound=root.TAChatPresetUIMeta.controls(doc);
+    search.placeholder=t('搜索规则名或标识');search.setAttribute('aria-label',search.placeholder);
+    amount.setAttribute('role','status');
+    let enabled=false,selectable=false;
+    const onlyOn=check('revise-enabled','仅看已启用',false,on=>{enabled=on;filter();});
+    const onlyFree=check('revise-selectable','仅看可选',false,on=>{selectable=on;filter();});
+    const empty=info('没有匹配的规则');
+    function filter(){
+      const text=search.value.trim().toLocaleLowerCase();
+      for(const row of rows)row.item.hidden=!row.match.includes(text) || enabled && !row.on || selectable && row.disabled;
+      empty.hidden=rows.some(row=>!row.item.hidden);
+      amount.textContent=t('chatPreset.chosen',{count:choices.size});
+    }
+    search.oninput=filter;
     instruction.rows=4;
     for(const p of doc.prompts){
       const id=p.identifier;
       const field=input('revise-id',id,'checkbox');
-      field.onchange=()=>{if(field.checked)choices.add(id);else choices.delete(id);preview.replaceChildren();};
-      const reasons=[ops.isMarker(p) && '系统占位块',has(doc.meta.lockedIdentifiers,id) && '已锁定',
+      field.onchange=()=>{if(field.checked)choices.add(id);else choices.delete(id);preview.replaceChildren();filter();};
+      const reasons=[ops.isMarker(p) && '系统占位块',ops.isSeparator(p) && '分隔条',has(doc.meta.lockedIdentifiers,id) && '已锁定',
         has(doc.meta.noSendIdentifiers,id) && '不送模'].filter(Boolean);
       field.disabled=!!reasons.length;
-      list.append(el('label','check',field,raw('span',titleOf(p)),...reasons.map(key=>badge(t(key),key==='不送模'?'danger':key==='已锁定'?'warn':'soft'))));
+      const item=el('label','check',field,raw('span',titleId(p)),
+        ...reasons.map(key=>badge(t(key),key==='不送模'?'danger':key==='已锁定'?'warn':'soft')));
+      rows.push({item,on:bound.enabled(id),disabled:field.disabled,match:[titleId(p),p.name].join(' ').toLocaleLowerCase()});
+      list.append(item);
     }
+    list.append(empty);filter();
     instruction.oninput=()=>preview.replaceChildren();
     const send=box.button('request-revise','生成修改预览',async()=>{
       ctx.guard();preview.replaceChildren();
@@ -1370,7 +1764,7 @@
     box.body.append(
       stepHead(1,'勾选要改的规则'),
       info('只改勾选块。模型可见其余可送模块和当前顺序。'),
-      list,
+      search,row(onlyOn,onlyFree,amount),list,
       stepHead(2,'写下修改方向'),
       label('修改要求',instruction),
       el('div','cp-dialog-foot',model.picker,send),
@@ -1384,23 +1778,42 @@
   function structure(ctx){
     const {doc}=ctx,box=modal('结构拆解','structure',doc.name+' · '+scopeLabel(scope(doc)?.character_id ?? '100001')),model=connection();
     if(!doc.prompt_order.length){box.body.append(info('请先添加作用域。'));return;}
-    const analysis=ops.analyzePresetStructure(doc),nodes=[],segById=new Map();
-    const details=el('section','cp-detail stack'),explanation=el('section');
-    const labels={conditional:'条件触发',disabled:'当前作用域已禁用',omitted:'未编入当前序列'};
-    const detailTitle=el('h3',null,t('提示块详情'));
-    function inspect(node,item){
-      for(const btn of nodes)btn.setAttribute('aria-pressed',String(node===btn));
-      for(const [id,seg] of segById)seg.setAttribute('aria-pressed',String(core.sameId(id,item.identifier)));
+    const trigger=menu('structure-trigger',triggerChoices.map(([k,v])=>[k,t(v)]),'normal');
+    const view=menu('structure-view',[['effective',t('有效发送')],['all',t('全部已定义块')]],'effective');
+    const summary=el('div','cp-actions'),flow=el('div','cp-flow-wrap'),channels=el('div','cp-channels');
+    const details=el('section','cp-detail stack'),explanation=el('section'),detailTitle=el('h3',null,t('提示块详情'));
+    const labels={trigger:'条件触发',disabled:'当前作用域已禁用',omitted:'未编入当前序列',private:'不送模',
+      duplicate:'重复引用','unknown-marker':'未知占位块',empty:'正文为空',missing:'找不到块定义'};
+    const nodes=new Map(),segments=[],chips=new Map();
+    let selection,analysis,arrows=[];
+    const move=(e,items,current)=>{
+      const step={ArrowRight:1,ArrowDown:1,ArrowLeft:-1,ArrowUp:-1}[e.key];
+      if(!step || !items.length)return;
+      e.preventDefault();
+      const next=items[(items.indexOf(current)+step+items.length)%items.length];
+      next.focus();next.click();
+    };
+    function inspect(item){
+      selection=item;
+      for(const [entry,btn] of nodes)btn.setAttribute('aria-pressed',String(entry===item));
+      for(const [entry,btn] of chips)btn.setAttribute('aria-pressed',String(entry===item));
+      for(const {segment,btn} of segments)btn.setAttribute('aria-pressed',String(segment.items.includes(item)));
       const p=prompt(doc,item.identifier);
+      if(!p){details.replaceChildren(detailTitle,raw('strong',item.identifier),info('找不到块定义'));return;}
       const badgeWrap=el('div','cp-actions');
       if(item.locked)badgeWrap.append(badge(t('已锁定'),'warn'));
       if(item.noSend)badgeWrap.append(badge(t('不送模'),'danger'));
-      for(const r of item.reasons)badgeWrap.append(badge(t(labels[r]),'soft'));
+      if(ops.isSeparator(p))badgeWrap.append(badge(t('分隔条'),'soft'));
+      for(const r of item.reasons)if(r!=='private')badgeWrap.append(badge(t(labels[r]),'soft'));
       const tools=row();
       const flag=(key,current,title)=>box.button(key,title,async()=>{
         const next=structuredClone(doc);next.meta[key]=toggle(next.meta[key],p.identifier,!current);
         await ctx.commit(next,title);box.close();
         document.querySelector('[data-cp="structure"]')?.click();
+        for(const field of [trigger,view]){
+          const restored=document.querySelector('dialog[open] [data-cp-field="'+field.dataset.cpField+'"]');
+          if(restored && restored.value!==field.value){restored.value=field.value;restored.onchange();}
+        }
         const active=[...document.querySelectorAll('dialog[open] [data-cp-node]')]
           .find(btn=>core.sameId(btn.dataset.cpNode,item.identifier));
         active?.click();active?.focus();
@@ -1411,7 +1824,7 @@
       const meta=[roleText(item.role),item.index<0?'—':'#'+(item.index+1),
         item.position===1?'@D'+item.depth+' · '+item.order:'',item.triggers.join(' / ')].filter(Boolean).join(' · ');
       details.replaceChildren(...[detailTitle,raw('strong',titleOf(p)),badgeWrap.childElementCount?badgeWrap:null,
-        info('chatPreset.sizeShare',{chars:item.chars,tokens:item.tokens,share:item.share}),
+        info('chatPreset.sizeShare',{chars:item.chars,tokens:item.tokens,share:item.share.toFixed(1)}),
         raw('small',meta),raw('pre',p.content),tools].filter(Boolean));
       if(!item.marker){
         const targets=lib().chatPresets.filter(other=>!core.sameId(other.id,doc.id));
@@ -1426,55 +1839,110 @@
       }
     }
     function node(item){
-      const meta=item.marker?t('酒馆自动填入'):[
-        item.position===1?(item.depth===0?t('紧贴最新一句'):t('chatPreset.depthAgo',{depth:item.depth})):roleText(item.role),
+      const meta=[item.marker?t('酒馆自动填入'):item.position===1?
+        (item.depth===0?t('紧贴最新一句'):t('chatPreset.depthAgo',{depth:item.depth})):roleText(item.role),
         ...item.reasons.map(key=>t(labels[key])),item.triggers.join(', '),item.locked?t('已锁定'):'',
-        item.noSend?t('不送模'):'',item.tokens+' Token · '+item.share+'%'].filter(Boolean).join(' · ');
-      const display=item.marker?markerName({identifier:item.identifier,name:item.name}):item.name;
+        item.tokens?item.tokens+' Token · '+item.share.toFixed(1)+'%':''].filter(Boolean).join(' · ');
+      const display=item.marker?markerName(item):item.name;
       const btn=el('button','cp-node',raw('strong',display),raw('small',meta));
       btn.type='button';btn.dataset.cpNode=String(item.identifier);btn.dataset.marker=String(item.marker);
-      btn.onclick=()=>inspect(btn,item);
-      btn.onkeydown=e=>{
-        const step={ArrowRight:1,ArrowDown:1,ArrowLeft:-1,ArrowUp:-1}[e.key];
-        if(!step)return;
-        e.preventDefault();const next=nodes[(nodes.indexOf(btn)+step+nodes.length)%nodes.length];
-        next.focus();next.click();
-      };
-      nodes.push(btn);return btn;
+      btn.dataset.reason=item.reasons[0] ?? '';
+      btn.onclick=()=>inspect(item);
+      btn.onkeydown=e=>move(e,arrows,btn);
+      nodes.set(item,btn);
+      return btn;
     }
-    // Interactive token-share flow bar across active custom blocks
-    const palette=['#c2a2ff','#7ea8ff','#72e0bf','#f3ca7c','#f29ac9','#72d2ec'];
-    const activeBlocks=[...analysis.leading,...analysis.lanes.flatMap(l=>l.blocks),...analysis.depth].filter(item=>item.tokens>0);
-    const flowWrap=el('div','cp-flow-wrap',el('small',null,t('发给 AI 的占比一览（点击色块定位）')));
-    const flowBar=el('div','cp-flow-bar');
-    activeBlocks.forEach((item,i)=>{
-      const seg=el('button','cp-flow-seg',item.name);
-      seg.type='button';seg.style.flexGrow=String(Math.max(item.tokens,4));
-      seg.style.setProperty('--cp-seg',item.noSend?'#e589a3':palette[i%palette.length]);
-      seg.title=item.name+' · '+item.tokens+' Token ('+item.share+'%)';
-      seg.onclick=()=>{
-        const target=nodes.find(btn=>core.sameId(btn.dataset.cpNode,item.identifier));
-        if(target){target.click();target.scrollIntoView({block:'nearest'});}
+    function drawFlow(){
+      const palette=['#c2a2ff','#7ea8ff','#72e0bf','#f3ca7c','#f29ac9','#72d2ec'];
+      flow.replaceChildren();segments.length=0;chips.clear();
+      if(!analysis.totalTokens){flow.append(info('当前场景没有可发送的预设正文。'));return;}
+      const bar=el('div','cp-flow-bar'),more=el('div','cp-flow-items'),legend=el('div','cp-flow-legend');
+      legend.append(el('small',null,t('发给 AI 的占比一览（点击色块定位）')));
+      more.hidden=true;
+      const locate=item=>{
+        inspect(item);
+        nodes.get(item)?.scrollIntoView({block:'nearest'});
       };
-      segById.set(item.identifier,seg);flowBar.append(seg);
-    });
-    flowWrap.append(flowBar);
-
-    const main=el('section','cp-lanes',
-      el('h3',null,t('主序列'),el('span','cp-lanes-sub',t('按从上到下的顺序发给 AI'))),
-      ...analysis.leading.map(node));
-    for(const lane of analysis.lanes)main.append(el('div','cp-lane',node(lane.marker),
-      ...lane.blocks.map(item=>el('div','cp-connected',connector(),node(item)))));
-    const depth=el('section','cp-lanes',
-      el('h3',null,t('绝对深度'),el('span','cp-lanes-sub',t('固定插在最近几轮对话中'))));
-    let last;
-    for(const item of analysis.depth){
-      if(last!==item.depth)depth.append(raw('strong','@D'+item.depth,'cp-depth'));
-      last=item.depth;depth.append(el('div','cp-connected',connector(),node(item)));
+      analysis.segments.forEach((segment,i)=>{
+        const item=segment.items[0],pct=segment.share.toFixed(1);
+        const title=segment.small?t('chatPreset.smallItems',{count:segment.items.length,share:pct}):item.name+' · '+pct+'%';
+        const btn=raw('button',title,'cp-flow-seg');
+        btn.type='button';btn.style.flexGrow=String(segment.units);
+        btn.style.setProperty('--cp-seg',palette[i%palette.length]);
+        btn.title=title;btn.setAttribute('aria-label',title);btn.dataset.units=String(segment.units);
+        btn.onkeydown=e=>move(e,segments.map(entry=>entry.btn),btn);
+        if(segment.small){
+          const disclosure=el('button','cp-link',title);
+          disclosure.type='button';disclosure.dataset.cp='small-summary';legend.append(disclosure);
+          btn.dataset.cp='small-items';
+          for(const control of [btn,disclosure])control.setAttribute('aria-expanded','false');
+          btn.onclick=disclosure.onclick=()=>{
+            more.hidden=!more.hidden;
+            for(const control of [btn,disclosure])control.setAttribute('aria-expanded',String(!more.hidden));
+            if(!more.hidden)inspect(item);
+          };
+          for(const entry of segment.items){
+            const chip=raw('button',entry.name+' · '+entry.share.toFixed(1)+'%','cp-trigger-pill');
+            chip.type='button';chip.dataset.cpSmall=String(entry.identifier);
+            chip.onclick=()=>locate(entry);chip.onkeydown=e=>move(e,[...chips.values()],chip);
+            chips.set(entry,chip);more.append(chip);
+          }
+        }else{
+          btn.dataset.cpSegment=String(item.identifier);btn.onclick=()=>locate(item);
+        }
+        segments.push({segment,btn});bar.append(btn);
+      });
+      flow.append(legend,bar,more);
     }
-    const bypass=el('section','cp-lanes',
-      el('h3',null,t('旁路块'),el('span','cp-lanes-sub',t('暂未启用或未编入当前顺序'))),
-      ...analysis.bypass.map(node));
+    function paint(){
+      const {effective,leading,lanes,depth,bypass,separators,actualUsage,totalTokens}=analysis;
+      const all=view.value==='all';
+      summary.replaceChildren(badge(t('chatPreset.effective',{count:effective.length}),'ok'),
+        badge(t('chatPreset.estimated',{tokens:totalTokens,share:analysis.totalShare.toFixed(1)}),'soft'),
+        badge(t('chatPreset.breaks',{count:separators.length}),'soft'),badge(t('chatPreset.skipped',{count:bypass.length}),'soft'));
+      const actual=typeof actualUsage==='number'?actualUsage:actualUsage?.totalTokens ?? actualUsage?.inputTokens;
+      if(Number.isFinite(actual))summary.append(badge(t('chatPreset.reported',{tokens:actual}),'warn'));
+      nodes.clear();channels.replaceChildren();details.replaceChildren();
+      const definitions=new Map([...effective,...lanes.map(l=>l.marker),...separators,...bypass]
+        .filter(item=>!item.reasons.includes('duplicate')).map(item=>[String(item.identifier),item]));
+      if(all){
+        const section=el('section','cp-lanes',el('h3',null,t('全部已定义块'),badge(String(doc.prompts.length),'soft')));
+        for(const p of doc.prompts)section.append(node(definitions.get(String(p.identifier))));
+        channels.append(section);
+        arrows=[...nodes.values()];
+      }else{
+        const main=el('section','cp-lanes',
+          el('h3',null,t('主序列'),el('span','cp-lanes-sub',t('按从上到下的顺序发给 AI'))),
+          ...leading.map(node));
+        for(const lane of lanes)main.append(el('div','cp-lane',node(lane.marker),
+          ...lane.blocks.map(item=>el('div','cp-connected',connector(),node(item)))));
+        const steps=el('section','cp-lanes',
+          el('h3',null,t('绝对深度'),el('span','cp-lanes-sub',t('固定插在最近几轮对话中'))));
+        let last;
+        for(const item of depth){
+          if(last!==item.depth)steps.append(raw('strong','@D'+item.depth,'cp-depth'));
+          last=item.depth;steps.append(el('div','cp-connected',connector(),node(item)));
+        }
+        channels.append(main,steps);
+        if(bypass.length)channels.append(el('section','cp-lanes cp-bypass',el('h3',null,t('旁路块')),...bypass.map(node)));
+        if(separators.length)channels.append(el('section','cp-lanes cp-separators',el('h3',null,t('分隔条')),...separators.map(node)));
+        // Keep keyboard traversal in authored scope order even when a rule
+        // moves into the bypass section. Depth instructions follow as a unit.
+        const stepped=new Set(depth);
+        const position=item=>item.index<0?Infinity:item.index;
+        arrows=[...[...nodes.keys()].filter(p=>!stepped.has(p)).sort((a,b)=>position(a)-position(b)),...depth].map(p=>nodes.get(p));
+      }
+      drawFlow();
+      const current=selection && definitions.get(String(selection.identifier));
+      const first=current ?? effective[0] ?? nodes.keys().next().value;
+      if(first)inspect(first);
+    }
+    trigger.onchange=()=>{
+      analysis=root.TAChatPresetAssembly.analyzeEffectiveStructure(doc,{trigger:trigger.value,
+        card:ctx.card,tokenProfile:ctx.tokenProfile,actualUsage:ctx.actualUsage});
+      paint();
+    };
+    view.onchange=paint;trigger.onchange();
     const explain=box.button('explain','AI 分组解说',async()=>{
       ctx.guard();box.notice(t('正在生成…'));
       const context=ops.sanitizeForModel(doc);
@@ -1482,15 +1950,13 @@
       ctx.guard();box.signal.throwIfAborted();box.notice(t('AI 分组解说'));
       explanation.replaceChildren(raw('pre',reply.explanation));explanation.scrollIntoView({block:'nearest'});
     });
-    box.body.append(...[
-      info('本地拆解不调用模型。使用方向键切换节点。'),
-      activeBlocks.length?flowWrap:null,
-      el('div','cp-structure-split',el('div','cp-channels',main,depth,bypass),details),
+    box.body.append(
+      group(label('触发场景',trigger),label('查看范围',view)),summary,
+      info('本地拆解不调用模型。使用方向键切换节点。'),flow,
+      el('div','cp-structure-split',channels,details),
       info('解说只发送可送模块和当前顺序。'),
       el('div','cp-dialog-foot',model.picker,explain),
-      explanation].filter(Boolean));
-    if(analysis.missing.length)main.append(info('请核对以下未匹配或保留字段'),raw('small',analysis.missing.join(', ')));
-    (nodes.find(n=>n.dataset.marker==='false') ?? nodes[0])?.click();
+      explanation);
   }
 
   const errors={
@@ -1687,5 +2153,5 @@
         path.value=folder;await inspect('');
       }),box.button('connect','读取目录',()=>inspect(remembered.path===path.value?remembered.user:''))),operations);
   }
-  root.TAChatPresetTools={stitch,structure,revise,sync};
+  root.TAChatPresetTools={stitch,structure,revise,sync,configure};
 })(globalThis);

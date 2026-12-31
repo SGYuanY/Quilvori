@@ -340,7 +340,7 @@ var TAChatPresets;
                     if (!array && copies(key))
                         return 'private_copy';
                     const linked = group && (array ? reference :
-                        ['identifiers', 'identifier', 'members', 'enable', 'disable', 'promptIds'].includes(key));
+                        ['identifiers', 'identifier', 'members', 'enable', 'disable', 'promptIds', 'toggleableIdentifiers'].includes(key));
                     const reason = risk(item, group || key === 'quilvori_preset_ui', budget, depth + 1, linked);
                     if (reason)
                         return reason;
@@ -804,6 +804,9 @@ var TAChatPresetStitch;
             throw Object.assign(Error(code), { code });
     }
     TAChatPresetStitch.isMarker = (p) => p.marker === true || TAChatPresets.SYSTEM_MARKER_IDS.some(id => sameId(id, p.identifier));
+    // A decorated title is only a visual divider when it has no authored body.
+    TAChatPresetStitch.isSeparator = (p) => !TAChatPresetStitch.isMarker(p) && !(p.content ?? '').trim() &&
+        /(?:[━═─]{2,}|={3,}|-{3,}|\*{3,})/.test(p.name ?? '');
     const includes = (ids, id) => ids.some(value => sameId(value, id));
     function scopeOf(doc, id = doc.meta.activeScopeId) {
         const scope = doc.prompt_order.find(row => sameId(row.character_id, id ?? doc.prompt_order[0]?.character_id));
@@ -1055,6 +1058,220 @@ var TAChatPresetStitch;
     }
     TAChatPresetStitch.validateResponse = validateResponse;
 })(TAChatPresetStitch || (TAChatPresetStitch = {}));
+"use strict";
+// Optional author-defined shortcuts. Reading an external preset never materializes defaults.
+var TAChatPresetUIMeta;
+(function (TAChatPresetUIMeta) {
+    const { isId, sameId } = TAChatPresets;
+    const { isMarker, isSeparator, scopeOf } = TAChatPresetStitch;
+    const key = 'quilvori_preset_ui';
+    const object = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+    const has = (list, id) => list.some(other => sameId(other, id));
+    function unique(ids) {
+        if (!Array.isArray(ids))
+            return false;
+        const seen = new Map();
+        for (const id of ids) {
+            if (!isId(id) || sameId(seen.get(String(id)), id))
+                return false;
+            seen.set(String(id), id);
+        }
+        return true;
+    }
+    function named(rows) {
+        return Array.isArray(rows) && rows.every(r => object(r) && typeof r.name === 'string' && r.name.trim()) &&
+            unique(rows.map(r => r.id));
+    }
+    function validScope(value) {
+        if (!object(value) || !isId(value.scopeId) || !unique(value.toggleableIdentifiers) ||
+            !named(value.groups) || !named(value.presets))
+            return false;
+        const members = [];
+        for (const group of value.groups) {
+            if (!unique(group.members) || !group.members.length ||
+                (group.exclusive !== undefined && typeof group.exclusive !== 'boolean'))
+                return false;
+            for (const id of group.members)
+                members.push(id);
+        }
+        // A block has a single group in its scope. Modes may reuse those blocks.
+        return unique(members) && value.presets.every(p => unique(p.enable) && unique(p.disable) &&
+            p.enable.length + p.disable.length > 0 && unique([...p.enable, ...p.disable]));
+    }
+    function read(doc, id = doc.meta.activeScopeId) {
+        const ext = doc.rawParams.extensions;
+        if (ext === undefined)
+            return { status: 'absent' };
+        if (!object(ext))
+            return { status: 'invalid' };
+        if (!Object.hasOwn(ext, key))
+            return { status: 'absent' };
+        const value = ext[key];
+        if (!object(value) || !Object.hasOwn(value, 'version'))
+            return { status: 'invalid' };
+        if (value.version !== 1)
+            return { status: 'unsupported' };
+        if (!Array.isArray(value.scopes) || !value.scopes.every(validScope) ||
+            !unique(value.scopes.map(s => s.scopeId)))
+            return { status: 'invalid' };
+        const config = value;
+        return { status: 'valid', config, scope: config.scopes.find(s => sameId(s.scopeId, id ?? doc.prompt_order[0]?.character_id)) };
+    }
+    TAChatPresetUIMeta.read = read;
+    function fail(code = 'chatPreset.badConfig') {
+        throw Object.assign(Error(code), { code });
+    }
+    // Bind IDs to their first order row, exactly as the prompt sequence does.
+    // The editor can keep stale references visible for explicit removal.
+    function controls(doc, id = doc.meta.activeScopeId) {
+        const target = scopeOf(doc, id), { status, scope } = read(doc, target.character_id);
+        const definitions = new Map(doc.prompts.map(p => [String(p.identifier), p]));
+        const rows = new Map();
+        for (const row of target.order)
+            if (!rows.has(String(row.identifier)))
+                rows.set(String(row.identifier), row);
+        function resolve(id) {
+            const prompt = definitions.get(String(id)), row = rows.get(String(id));
+            if (prompt && row && sameId(prompt.identifier, id) && sameId(row.identifier, id))
+                return { prompt, row };
+        }
+        function enabled(id) {
+            const match = resolve(id);
+            return !!match && (match.row.enabled ?? match.prompt.enabled ?? true);
+        }
+        function reason(id) {
+            const p = resolve(id)?.prompt;
+            if (!p)
+                return 'chatPreset.dangling';
+            if (isMarker(p) || isSeparator(p))
+                return 'chatPreset.fixedBlock';
+            if (has(doc.meta.lockedIdentifiers, id))
+                return 'chatPreset.locked';
+            if (status === 'invalid' || status === 'unsupported' || scope && !has(scope.toggleableIdentifiers, id))
+                return 'chatPreset.notAllowed';
+            return '';
+        }
+        function plan(enable, disable) {
+            const changes = new Map();
+            function set(id, on) {
+                const error = reason(id);
+                if (error)
+                    fail(error);
+                changes.set(String(id), on);
+            }
+            for (const id of enable)
+                set(id, true);
+            for (const id of disable)
+                set(id, false);
+            for (const group of scope?.groups ?? []) {
+                if (!group.exclusive)
+                    continue;
+                const chosen = group.members.filter(id => changes.get(String(id)));
+                if (!chosen.length)
+                    continue;
+                if (chosen.length > 1)
+                    fail('chatPreset.exclusiveConflict');
+                for (const id of group.members) {
+                    if (!resolve(id))
+                        fail('chatPreset.dangling');
+                    if (!sameId(id, chosen[0]) && enabled(id))
+                        set(id, false);
+                }
+            }
+            return changes;
+        }
+        // Validate the entire operation before producing a new scope. Never clone
+        // the heavy vendor payload or change shared prompt defaults.
+        function apply(changes) {
+            const order = target.order.map(row => {
+                const name = String(row.identifier), on = changes.get(name);
+                return on === undefined || rows.get(name) !== row ? row : { ...row, enabled: on };
+            });
+            return { ...doc, prompt_order: doc.prompt_order.map(s => s === target ? { ...s, order } : s) };
+        }
+        function toggle(id, on) {
+            if (typeof on !== 'boolean')
+                fail();
+            return apply(plan(on ? [id] : [], on ? [] : [id]));
+        }
+        function presetPlan(id) {
+            const preset = scope?.presets.find(p => sameId(p.id, id));
+            if (!preset)
+                fail();
+            return plan(preset.enable, preset.disable);
+        }
+        // The UI preflights the same operation that is checked again on click.
+        function blocked(test) {
+            try {
+                test();
+                return '';
+            }
+            catch (error) {
+                if (error instanceof Error && 'code' in error && typeof error.code === 'string')
+                    return error.code;
+                throw error;
+            }
+        }
+        function toggleReason(id) {
+            const direct = reason(id);
+            return direct || (enabled(id) ? '' : blocked(() => plan([id], [])));
+        }
+        return { status, scope, resolve, enabled, toggle, toggleReason,
+            presetReason: (id) => blocked(() => presetPlan(id)), applyPreset: (id) => apply(presetPlan(id)) };
+    }
+    TAChatPresetUIMeta.controls = controls;
+    // Only the explicit configuration dialog calls this path. Keep unknown
+    // fields and other scopes intact, including the native spelling of IDs.
+    function configure(doc, id, settings) {
+        const { character_id } = scopeOf(doc, id), { status, config, scope } = read(doc, id);
+        if (status === 'unsupported' || status === 'invalid')
+            fail();
+        if (settings === null && !scope)
+            return doc;
+        const scopes = config?.scopes.slice() ?? [];
+        if (settings === null)
+            scopes.splice(scopes.indexOf(scope), 1);
+        else {
+            if (!validScope(settings) || !sameId(settings.scopeId, character_id) || TAChatPresets.hasSensitiveData(settings))
+                fail();
+            const copy = structuredClone(settings);
+            if (scope)
+                scopes[scopes.indexOf(scope)] = copy;
+            else
+                scopes.push(copy);
+        }
+        const extensions = { ...doc.rawParams.extensions };
+        if (scopes.length)
+            extensions[key] = { ...config, version: 1, scopes };
+        else
+            delete extensions[key];
+        const next = { ...doc, rawParams: { ...doc.rawParams, extensions } };
+        if (settings) {
+            const bound = controls(next, id);
+            for (const group of settings.groups)
+                for (const member of group.members)
+                    if (!bound.resolve(member))
+                        fail('chatPreset.dangling');
+            for (const member of settings.toggleableIdentifiers) {
+                const p = bound.resolve(member)?.prompt;
+                if (!p)
+                    fail('chatPreset.dangling');
+                if (isMarker(p) || isSeparator(p))
+                    fail('chatPreset.fixedBlock');
+            }
+            for (const p of settings.presets) {
+                for (const member of [...p.enable, ...p.disable])
+                    if (!has(settings.toggleableIdentifiers, member))
+                        fail('chatPreset.notAllowed');
+                for (const group of settings.groups)
+                    if (group.exclusive && group.members.filter(i => has(p.enable, i)).length > 1)
+                        fail('chatPreset.exclusiveConflict');
+            }
+        }
+        return next;
+    }
+    TAChatPresetUIMeta.configure = configure;
+})(TAChatPresetUIMeta || (TAChatPresetUIMeta = {}));
 "use strict";
 // Three-way comparison operates exclusively on portable preset documents.
 // The caller owns the device-specific file binding and revision.
@@ -1391,7 +1608,7 @@ var TAChatPresetSync;
     }
     TAChatPresetSync.merge = merge;
 })(TAChatPresetSync || (TAChatPresetSync = {}));
-  const api = {TAChatPresets,TAChatPresetHistory,TAChatPresetStitch,TAChatPresetSync};
+  const api = {TAChatPresets,TAChatPresetHistory,TAChatPresetStitch,TAChatPresetUIMeta,TAChatPresetSync};
   Object.assign(globalThis,api);
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })();

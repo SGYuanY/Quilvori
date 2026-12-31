@@ -138,6 +138,105 @@ test('a 100-block map follows actual marker order, exact @D precedence and condi
   assert.doesNotMatch(read('src/formats/chat-preset-stitch.ts'),/https?:|mermaid|\bfetch\(|\bdocument\./i);
 });
 
+const meta=native.TAChatPresetUIMeta;
+const settings=()=>({scopeId:'00',groups:[{id:0,name:'Voice',exclusive:true,members:['0','00'],vendor:2}],
+  presets:[{id:'0',name:'First',enable:[0],disable:[]},{id:'00',name:'Second',enable:['00'],disable:['0']}],
+  toggleableIdentifiers:['0','00'],extra:'untouched'});
+
+test('decorated blank headings are visual only. Editing an unconfigured preset never writes the namespace',()=>{
+  for(const line of ['━━','══','──','===','---','***']){
+    const header=block(0,'  ',{name:line+' Weather '+line});
+    assert.ok(ops.isSeparator(header));
+    assert.ok(!ops.isSeparator({...header,content:' x '}));
+    assert.ok(!ops.isSeparator({...header,marker:true}));
+    assert.ok(!ops.isSeparator({...header,identifier:'chatHistory'}));
+  }
+  assert.ok(!ops.isSeparator(block(0,'',{name:'Blank'})));
+  const doc=atZero(),before=structuredClone(doc);
+  assert.equal(meta.read(doc).status,'absent');
+  assert.equal(meta.configure(doc,0,null),doc);
+  const edited=meta.controls(doc,'0').toggle(0,false);
+  assert.equal(edited.prompt_order[0].order[0].enabled,false);
+  assert.ok(!Object.hasOwn(core.exportNativePreset(edited),'extensions'));
+  assert.deepEqual(doc,before);
+});
+
+test('shortcut IDs match native scope and block IDs. Changing modes leaves shared definitions and other scopes untouched',()=>{
+  const doc=atZero(),config=settings();
+  doc.rawParams.extensions={vendor:[42]};
+  const first=meta.configure(doc,'00',config);
+  const zero={scopeId:0,groups:[],presets:[],toggleableIdentifiers:[]};
+  const second=meta.configure(first,'0',zero);
+  assert.equal(meta.read(second,'0').scope.scopeId,0);
+  assert.deepEqual(meta.read(second,'00').scope,config);
+  const before=structuredClone(second),actions=meta.controls(second,'00');
+  const byHand=actions.toggle('0',true),mode=actions.applyPreset(0);
+  assert.deepEqual(byHand,mode);
+  assert.deepEqual(mode.prompt_order[1].order,[{identifier:0,enabled:true},{identifier:'00',weight:2,enabled:false}]);
+  assert.deepEqual(mode.prompt_order[0],second.prompt_order[0]);
+  assert.deepEqual(mode.prompts,second.prompts);
+  assert.equal(mode.rawParams,second.rawParams);
+  const other=meta.controls(mode,'00').applyPreset('00');
+  assert.deepEqual(other.prompt_order[1].order.map(r=>r.enabled),[false,true]);
+  assert.deepEqual(second,before);
+  assert.throws(()=>meta.controls(second,0).toggle(0,false),{code:'chatPreset.notAllowed'});
+  assert.throws(()=>actions.applyPreset('missing'));
+  const ext=second.rawParams.extensions.quilvori_preset_ui;
+  ext.custom={arbitrary:1};
+  const changed=structuredClone(config);changed.groups[0].name='New';
+  const renamed=meta.configure(second,'00',changed),stored=meta.read(renamed).config;
+  assert.deepEqual(stored.custom,{arbitrary:1});assert.deepEqual(stored.scopes,[changed,zero]);
+  const removed=meta.configure(renamed,'0',null);
+  assert.deepEqual(meta.read(removed).config.scopes,[changed]);
+  assert.deepEqual(meta.configure(removed,'00',null).rawParams.extensions,{vendor:[42]});
+});
+
+test('an exclusive peer or a preset target cannot escape locks, the allowlist, missing definitions or marker guards',()=>{
+  const original=meta.configure(atZero(),'00',settings());
+  for(const [code,mutate] of [
+    ['chatPreset.locked',(doc)=>doc.meta.lockedIdentifiers=['00']],
+    ['chatPreset.notAllowed',(_,s)=>s.toggleableIdentifiers=[0]],
+    ['chatPreset.fixedBlock',doc=>doc.prompts[1].marker=true],
+    ['chatPreset.dangling',doc=>doc.prompt_order[1].order.pop()],
+    ['chatPreset.dangling',doc=>doc.prompts.splice(1,1)],
+  ]){
+    const doc=structuredClone(original);
+    mutate(doc,meta.read(doc,'00').scope);
+    const before=structuredClone(doc),controls=meta.controls(doc,'00');
+    assert.equal(controls.toggleReason(0),code);
+    assert.equal(controls.presetReason('0'),code);
+    assert.throws(()=>controls.toggle('0',true),{code});
+    assert.throws(()=>controls.applyPreset(0),{code});
+    assert.deepEqual(doc,before);
+  }
+  const conflict=structuredClone(original);
+  meta.read(conflict,'00').scope.presets[0].enable.push('00');
+  assert.throws(()=>meta.controls(conflict,'00').applyPreset('0'),{code:'chatPreset.exclusiveConflict'});
+  assert.throws(()=>meta.controls(atZero(),0).toggle('chatHistory',false),{code:'chatPreset.fixedBlock'});
+  assert.throws(()=>meta.configure(atZero(),'00',{...settings(),toggleableIdentifiers:['deleted']}));
+});
+
+test('invalid v1 and future shortcut versions are non-destructive across ordinary edits',()=>{
+  const scope=settings();
+  for(const entry of [
+    {version:2,scopes:[scope],custom:[42]},null,{version:1,scopes:[scope,scope]},
+    {version:1,scopes:[{...scope,scopeId:0},{...scope,scopeId:'0'}]},
+    ...[{groups:[...scope.groups,{id:'0',name:'Alias',members:[1]}]},
+      {presets:[...scope.presets,{id:0,name:'Alias',enable:[1],disable:[]}]},
+      {toggleableIdentifiers:[0,'0']},{groups:[{id:0,name:'Ambiguous',members:[0,'0']}]},
+      {presets:[{id:0,name:'Both',enable:[0],disable:['0']}]},{groups:null}].map(fields=>({version:1,scopes:[{...scope,...fields}]})),
+  ]){
+    const serialized=JSON.stringify(entry);
+    const raw=core.exportNativePreset(atZero());raw.extensions={quilvori_preset_ui:entry};
+    const doc=core.importNativePreset(raw).preset;
+    assert.equal(meta.read(doc).status,entry?.version===2?'unsupported':'invalid');
+    assert.throws(()=>meta.configure(doc,'00',settings()));
+    assert.throws(()=>meta.configure(doc,'00',null));
+    doc.prompts[0].content='Edited';doc.rawParams.temperature=0;
+    assert.equal(JSON.stringify(core.exportNativePreset(doc).extensions.quilvori_preset_ui),serialized);
+  }
+});
+
 // Run the shipped model and shell scripts. No renderer or model server is needed.
 function fixture(protocol='chat'){
   const config={protocol,providerId:'custom',baseUrl:'https://fixture.invalid/v1',model:'writer',

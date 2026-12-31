@@ -286,7 +286,7 @@ namespace TAChatPresets {
         for(const [key,item] of Object.entries(value)){
           if(!array && copies(key))return 'private_copy';
           const linked=group && (array?reference:
-            ['identifiers','identifier','members','enable','disable','promptIds'].includes(key));
+            ['identifiers','identifier','members','enable','disable','promptIds','toggleableIdentifiers'].includes(key));
           const reason=risk(item,group || key==='quilvori_preset_ui',budget,depth+1,linked);
           if(reason)return reason;
         }

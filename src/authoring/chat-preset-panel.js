@@ -3,6 +3,7 @@
 (function(root){
   'use strict';
   const core=root.TAChatPresets,history=root.TAChatPresetHistory,stitch=root.TAChatPresetStitch;
+  const metadata=root.TAChatPresetUIMeta;
   const ui=()=>root.TAUI,lib=()=>ui().state.lib,t=(key,vars)=>ui().t(key,vars);
   const owner=()=>root.TALibraryDB.identity(),same=core.sameId;
   const find=(rows,id)=>root.TAStore.byId(rows,id);
@@ -441,12 +442,21 @@
     return {label:'细腻长文',kind:''};
   }
   function docStats(doc){
-    const custom=doc.prompts.filter(p=>!stitch.isMarker(p));
+    const custom=doc.prompts.filter(p=>!stitch.isMarker(p) && !stitch.isSeparator(p));
     const depth=custom.filter(p=>p.injection_position===1).length;
     const priv=doc.meta.noSendIdentifiers.length;
     const locked=doc.meta.lockedIdentifiers.length;
     const temp=doc.rawParams?.temperature;
-    const excerpt=custom.find(p=>p.content?.trim() && !has(doc.meta.noSendIdentifiers,p.identifier))?.content?.trim() || '';
+    const byId=new Map(custom.map(p=>[String(p.identifier),p])),seen=new Set();
+    let excerpt='';
+    for(const ref of scope(doc)?.order ?? []){
+      const key=String(ref.identifier),p=byId.get(key);
+      if(!p || seen.has(key))continue;
+      seen.add(key);
+      if((ref.enabled ?? p.enabled ?? true) && p.content?.trim() && !has(doc.meta.noSendIdentifiers,p.identifier)){
+        excerpt=p.content.trim().slice(0,320);break;
+      }
+    }
     return {rules:custom.length,depth,priv,locked,temp:temp!=null?String(temp):'—',excerpt};
   }
   function parameters(doc,changed){
@@ -523,28 +533,191 @@
     }
     return mode==='pro'?roleText(p.role):t('按顺序生效');
   }
+  // Filtering and folds live on the draft, never in a native preset. Keep
+  // the real order even when an explicit group spans non-adjacent rows.
+  function sequenceList(draft,items,active,controls,changed,paint,host){
+    const doc=draft.value,current=scope(doc),order=current?.order;
+    if(!draft.filter || !same(draft.filter.scopeId,current?.character_id))
+      draft.filter={scopeId:current?.character_id,query:'',enabled:false,folded:new Set(),matches:new Set()};
+    const filter=draft.filter,config=controls?.scope;
+    const list=el('div','cp-sequence'),search=input('block-search',filter.query,'search');
+    search.placeholder=t('搜索规则名、标识或分组');search.setAttribute('aria-label',search.placeholder);
+    const count=badge('','soft');count.setAttribute('role','status');
+    const only=check('only-enabled','仅看已启用',filter.enabled,on=>{filter.enabled=on;refresh();});
+    search.oninput=()=>{filter.query=search.value;filter.matches.clear();refresh();};
+    const heads=[],lines=[],moves=[],groups=new Map();
+    const rules=doc.prompts.filter(p=>!stitch.isMarker(p) && !stitch.isSeparator(p)).length;
+    const section=(id,name,exclusive=false)=>({id,name,exclusive,total:0,on:0});
+    for(const g of config?.groups ?? []){
+      const heading=section('group:'+g.id,g.name,g.exclusive);
+      for(const id of g.members)groups.set(String(id),heading);
+    }
+    const folds=()=>filter.query.trim()?filter.matches:filter.folded;
+    function foldButton(text,close){
+      const btn=el('button','cp-link',t(text));
+      btn.type='button';btn.dataset.cp=close?'collapse-all':'expand-all';
+      btn.onclick=()=>{
+        folds().clear();
+        if(close)for(const {heading} of heads)folds().add(heading.id);
+        refresh();
+      };
+      return btn;
+    }
+    function addHeading(heading,divider){
+      const chevron=raw('span','▾','cp-caret'),amount=el('small');
+      const btn=el('button','cp-group-head',chevron,raw('strong',heading.name),
+        heading.exclusive?badge(t('互斥'),'warn'):null,amount);
+      btn.type='button';btn.dataset.cpGroup=heading.id;
+      btn.onclick=()=>{
+        if(!folds().delete(heading.id))folds().add(heading.id);
+        refresh();
+      };
+      const line=el('div','cp-line cp-heading',btn);
+      heads.push({heading,line,btn,amount,chevron,divider,members:[]});list.append(line);
+      return line;
+    }
+    function addMoves(line,i,ref,locked){
+      const pair=el('div','cp-move-group');
+      for(const by of [-1,1]){
+        const title=t(by<0?'上移':'下移'),btn=el('button','btn cp-move-btn',by<0?'↑':'↓');
+        btn.type='button';btn.dataset.cp=by<0?'up':'down';
+        btn.title=title;btn.setAttribute('aria-label',title);
+        const blocked=locked || !order[i+by] || has(doc.meta.lockedIdentifiers,order[i+by].identifier);
+        moves.push({btn,blocked});
+        btn.onclick=()=>{
+          if(btn.disabled)return;
+          order.splice(i,1);order.splice(i+by,0,ref);draft.focus=ref.identifier;
+          changed();paint();listFocus(host,draft.focus);
+        };
+        pair.append(btn);
+      }
+      line.append(pair);
+    }
+    let heading;
+    const seen=new Set();
+    for(const [i,item] of items.entries()){
+      const {p,row:ref}=item;
+      if(!p){
+        const line=raw('span','? '+ref.identifier);
+        if(config)heading=undefined;
+        const entry={line,heading,match:[ref.identifier,heading?.name].join(' ').toLocaleLowerCase(),enabled:false};
+        if(heading)heads.at(-1).members.push(entry);
+        lines.push(entry);list.append(line);continue;
+      }
+      const id=p.identifier,key=String(id),marker=stitch.isMarker(p),divider=stitch.isSeparator(p);
+      const locked=has(doc.meta.lockedIdentifiers,id),noSend=has(doc.meta.noSendIdentifiers,id);
+      const duplicate=seen.has(key),enabled=!!ref && !duplicate && (ref.enabled ?? p.enabled ?? true);
+      seen.add(key);
+      const select=()=>{draft.focus=id;paint();listFocus(host,id);};
+      if(!config && divider && ref){
+        heading=section('line:'+i,p.name);
+        const line=addHeading(heading,true),edit=el('button','cp-link',t('编辑'));
+        edit.type='button';edit.dataset.cpBlock=key;edit.onclick=select;
+        edit.setAttribute('aria-pressed',String(item===active));
+        line.append(edit);addMoves(line,i,ref,locked);
+        continue;
+      }
+      const next=ref?(config?groups.get(key):heading):undefined;
+      if(next && next!==heading)addHeading(next,false);
+      heading=next;
+      const dotKind=marker || divider?'mute':noSend?'danger':locked?'warn':!enabled?'mute':'';
+      const title=marker?(mode==='easy'?t('酒馆自动填入')+' · '+markerName(p):markerName(p)):(p.name || key);
+      const titleRow=el('div','cp-select-row',raw('strong',title),marker?null:el('span','cp-dot'+(dotKind?' is-'+dotKind:'')));
+      const metas=[divider?t('分隔条'):posSummary(p,marker)];
+      if(mode==='pro' && p.injection_position===1)metas.push('@D'+(p.injection_depth ?? 4));
+      if(!ref)metas.push(t('未编入'));
+      else if(duplicate)metas.push(t('重复引用'));
+      else if(!enabled)metas.push(t('已禁用'));
+      if(locked)metas.push(t('已锁定'));
+      if(noSend)metas.push(t('不送模'));
+      const btn=el('button','cp-select'+(!enabled && !marker?' is-off':''),titleRow,
+        marker && mode==='easy'?null:raw('small',metas.filter(Boolean).join(' · '),'cp-select-meta'));
+      btn.type='button';btn.dataset.cpBlock=key;btn.dataset.marker=String(marker);
+      btn.setAttribute('aria-pressed',String(item===active));btn.onclick=select;
+      const line=el('div','cp-line',btn);
+      if(marker)line.dataset.markerLine='true';
+      if(ref && !marker && !divider){
+        const control=input('inline-enabled',id,'checkbox'),reason=duplicate?'重复引用':controls.toggleReason(id);
+        control.dataset.cpToggle=key;control.checked=enabled;control.disabled=!!reason;
+        const caption=t(reason || '启用')+' · '+title;
+        control.setAttribute('aria-label',caption);
+        const wrap=el('label','cp-inline',control);
+        wrap.title=caption;line.prepend(wrap);
+        if(reason && !locked && !duplicate)btn.append(el('small','cp-select-meta',t(reason)));
+        control.onchange=()=>{
+          try{
+            doc.prompt_order=controls.toggle(id,control.checked).prompt_order;
+            changed();paint();
+            const follow=[...host.querySelectorAll('[data-cp-toggle]')].find(n=>same(n.dataset.cpToggle,id));
+            (follow?.getClientRects().length?follow:host.querySelector('[data-cp-field=only-enabled]')).focus({preventScroll:true});
+          }catch(error){control.checked=enabled;warn(error);}
+        };
+      }
+      if(ref)addMoves(line,i,ref,locked);
+      const entry={line,heading,enabled,match:[title,p.name,key,heading?.name].join(' ').toLocaleLowerCase()};
+      if(heading){
+        heads.at(-1).members.push(entry);
+        if(!duplicate && !marker && !divider){heading.total++;if(enabled)heading.on++;}
+      }
+      lines.push(entry);list.append(line);
+    }
+    const empty=info('没有匹配的规则');list.append(empty);
+    function refresh(){
+      const query=filter.query.trim().toLocaleLowerCase(),folded=folds();
+      let found=0;
+      for(const entry of lines){
+        entry.hit=(!filter.enabled || entry.enabled) && entry.match.includes(query);
+        if(entry.hit)found++;
+        entry.line.hidden=!entry.hit || !!entry.heading && folded.has(entry.heading.id);
+      }
+      for(const {line,btn,heading,divider,members,amount,chevron} of heads){
+        line.hidden=!members.some(m=>m.hit) && !(divider && !filter.enabled && heading.name.toLocaleLowerCase().includes(query));
+        const open=!folded.has(heading.id);
+        btn.setAttribute('aria-expanded',String(open));chevron.textContent=open?'▾':'▸';
+        amount.textContent=heading.on+' / '+heading.total;
+      }
+      const partial=!!query || filter.enabled || heads.some(h=>folded.has(h.heading.id));
+      for(const {btn,blocked} of moves)btn.disabled=partial || blocked;
+      empty.hidden=!!found || heads.some(h=>!h.line.hidden);
+      count.textContent=partial?t('chatPreset.matchCount',{count:found}):
+        t('chatPreset.ruleCount',{count:rules});
+    }
+    refresh();
+    return el('div','cp-seq-col',
+      el('div','cp-seq-head',el('strong',null,t('发送给 AI 的规则顺序')),count),search,
+      row(only,heads.length?foldButton('全部展开',false):null,heads.length?foldButton('全部折叠',true):null),list);
+  }
   function editor(host,draft,changed){
-    const doc=draft.value,order=scope(doc)?.order;
-    const ordered=order?.map(r=>({row:r,p:prompt(doc,r.identifier)})) ?? [];
-    const unlisted=doc.prompts.filter(p=>!ordered.some(r=>r.p===p));
-    const list=el('div','cp-sequence'),form=el('div','stack cp-block-editor');
-    const items=[...ordered,...unlisted.map(p=>({p}))];
-    const active=items.find(r=>same(r.p?.identifier,draft.focus)) ?? items.find(r=>r.p && !stitch.isMarker(r.p)) ?? items.find(r=>r.p);
+    const doc=draft.value,current=scope(doc),order=current?.order;
+    const controls=current?metadata.controls(doc,current.character_id):null;
+    const definitions=new Map(doc.prompts.map(p=>[String(p.identifier),p]));
+    const ordered=order?.map(row=>({row,p:definitions.get(String(row.identifier))})) ?? [];
+    const included=new Set(ordered.map(item=>item.p));
+    const form=el('div','stack cp-block-editor');
+    const items=[...ordered,...doc.prompts.filter(p=>!included.has(p)).map(p=>({p}))];
+    const active=items.find(r=>same(r.p?.identifier,draft.focus)) ??
+      items.find(r=>r.p && !stitch.isMarker(r.p) && !stitch.isSeparator(r.p)) ?? items.find(r=>r.p);
     draft.focus=active?.p.identifier;
-    const paint=()=>editor(host,draft,changed);
+    const paint=()=>{
+      const scroll=host.querySelector('.cp-sequence')?.scrollTop ?? 0;
+      editor(host,draft,changed);
+      host.querySelector('.cp-sequence').scrollTop=scroll;
+    };
     const put=(p,ref)=>{
       if(!order)return;
       if(ref)order.splice(order.indexOf(ref),1);
-      else order.push({identifier:p.identifier,enabled:true});
-      changed();paint();
+      else order.push({identifier:p.identifier,enabled:controls.status==='absent' || controls.status==='valid' && !controls.scope});
+      changed();paint();listFocus(host,p.identifier);
     };
     const add=action('add','添加提示块',()=>{
       const p={identifier:core.uid('prompt'),name:t('新提示块'),role:'system',content:'',marker:false,injection_position:0};
-      doc.prompts.push(p);order?.push({identifier:p.identifier,enabled:true});draft.focus=p.identifier;changed();paint();
+      doc.prompts.push(p);order?.push({identifier:p.identifier,enabled:true});draft.focus=p.identifier;draft.filter=null;
+      changed();paint();host.querySelector('[data-cp-field=block-name]')?.focus();
     },true);
     const choices=menu('scope',doc.prompt_order.map(s=>[s.character_id,scopeLabel(s.character_id)]),doc.meta.activeScopeId);
     choices.onchange=()=>{
       doc.meta.activeScopeId=stitch.scopeOf(doc,choices.value).character_id;changed();paint();
+      host.querySelector('[data-cp-field=scope]').focus();
     };
     const addScope=action('new-scope','添加作用域',()=>{
       const box=modal('添加作用域','scope'),id=input('character_id');
@@ -557,66 +730,79 @@
     });
     const scopeField=label('执行作用域',choices);
     scopeField.classList.add('cp-pro-only');addScope.classList.add('cp-pro-only');
-    const easyScopePill=mode==='easy'?badge(scopeLabel(doc.meta.activeScopeId ?? '100001'),'soft',true):null;
-    const scopeBar=el('div','cp-scope-bar',
-      row(easyScopePill,scopeField,addScope),
-      add);
-    const customCount=doc.prompts.filter(p=>!stitch.isMarker(p)).length;
-    const seqCol=el('div','cp-seq-col',
-      el('div','cp-seq-head',el('strong',null,t('发送给 AI 的规则顺序')),badge(t('chatPreset.ruleCount',{count:customCount}),'soft')),
-      list);
-    const layout=el('div','cp-editor',seqCol,form);
+    const easyScopePill=mode==='easy'?badge(scopeLabel(current?.character_id ?? '100001'),'soft',true):null;
+    const configure=action('configure','分组与档位配置',()=>{
+      const signal=root.TAChatPresetTools.configure(doc,next=>{
+        if(!host.isConnected || draft.value!==doc)throw Error('chatPreset.stale');
+        if(next===doc)return;
+        doc.rawParams=next.rawParams;
+        draft.filter=null;changed();paint();
+      });
+      // The original button may have been replaced, and the dialog's close
+      // event may be deferred past removal. Restore focus after dismiss().
+      signal.addEventListener('abort',()=>queueMicrotask(()=>host.querySelector('[data-cp=configure]')?.focus()),{once:true});
+    });
+    const status=controls?.status ?? metadata.read(doc).status;
+    configure.disabled=!current || status==='unsupported' || status==='invalid';
+    const scopeBar=el('div','cp-scope-bar',row(easyScopePill,scopeField,addScope),row(configure,add));
+    const modes=row(),config=controls?.scope;
+    if(status==='unsupported')modes.append(info('分组配置来自其他版本，已按只读保留。'));
+    if(status==='invalid')modes.append(info('分组配置格式有误，已保留原始数据并暂停快捷切换。'));
+    if(config){
+      const refs=[...config.toggleableIdentifiers,...config.groups.flatMap(g=>g.members),
+        ...config.presets.flatMap(p=>[...p.enable,...p.disable])];
+      if(refs.some(id=>!controls.resolve(id)))modes.append(info('chatPreset.dangling'));
+      if(config.presets.length)modes.append(el('strong',null,t('快捷档位')));
+      for(const preset of config.presets){
+        const btn=raw('button',preset.name,'cp-tone-btn'),reason=controls.presetReason(preset.id);
+        btn.type='button';btn.dataset.cpPreset=String(preset.id);
+        if(reason){btn.disabled=true;btn.title=t(reason);}
+        const matches=preset.enable.every(id=>controls.enabled(id)) &&
+          preset.disable.every(id=>controls.resolve(id) && !controls.enabled(id)) &&
+          config.groups.every(g=>!g.exclusive || !g.members.some(id=>has(preset.enable,id)) ||
+            g.members.filter(id=>controls.enabled(id)).length===1);
+        btn.setAttribute('aria-pressed',String(!reason && matches));
+        btn.onclick=()=>{
+          try{
+            const next=controls.applyPreset(preset.id);
+            if(sameValue(doc.prompt_order,next.prompt_order))return;
+            doc.prompt_order=next.prompt_order;changed();paint();
+            [...host.querySelectorAll('[data-cp-preset]')].find(b=>same(b.dataset.cpPreset,preset.id))?.focus();
+          }catch(error){warn(error);}
+        };
+        modes.append(btn);
+      }
+    }
+    modes.hidden=!modes.childElementCount;
+    const sequence=()=>sequenceList(draft,items,active,controls,changed,paint,host);
+    const layout=el('div','cp-editor',sequence(),form);
     const proHint=info('主序列按作用域排列。深度内的排序权重由 injection_order 决定。');
     proHint.classList.add('cp-pro-only');
-    host.replaceChildren(scopeBar,proHint,layout);
-    for(const [i,item] of items.entries()){
-      const {p,row:ref}=item;
-      if(!p){list.append(raw('span','? '+ref.identifier));continue;}
-      const marker=stitch.isMarker(p),locked=has(doc.meta.lockedIdentifiers,p.identifier);
-      const noSend=has(doc.meta.noSendIdentifiers,p.identifier);
-      const isOff=!ref || (ref.enabled ?? p.enabled)===false;
-      const dotKind=marker?'mute':noSend?'danger':locked?'warn':isOff?'mute':'';
-      const titleRow=el('div','cp-select-row',
-        raw('strong',marker?(mode==='easy'?t('酒馆自动填入')+' · '+markerName(p):markerName(p)):(p.name || p.identifier)),
-        marker?null:el('span','cp-dot'+(dotKind?' is-'+dotKind:'')));
-      const metas=[posSummary(p,marker)];
-      if(mode==='pro' && p.injection_position===1)metas.push('@D'+(p.injection_depth ?? 4));
-      if(!ref)metas.push(t('未编入'));
-      else if((ref.enabled ?? p.enabled)===false)metas.push(t('已禁用'));
-      if(locked)metas.push(t('已锁定'));
-      if(noSend)metas.push(t('不送模'));
-      const btn=el('button','cp-select'+(isOff && !marker?' is-off':''),titleRow,
-        marker && mode==='easy'?null:raw('small',metas.filter(Boolean).join(' · '),'cp-select-meta'));
-      btn.type='button';btn.dataset.cpBlock=String(p.identifier);btn.dataset.marker=String(marker);
-      btn.setAttribute('aria-pressed',String(item===active));
-      btn.onclick=()=>{draft.focus=p.identifier;paint();listFocus(host,draft.focus);};
-      const line=el('div','cp-line',btn);
-      if(marker)line.dataset.markerLine='true';
-      if(ref){
-        const moves=el('div','cp-move-group');
-        for(const by of [-1,1]){
-          const title=t(by<0?'上移':'下移');
-          const move=el('button','btn cp-move-btn',by<0?'↑':'↓');
-          move.type='button';move.dataset.cp=by<0?'up':'down';
-          move.title=title;move.setAttribute('aria-label',title);
-          move.disabled=locked || !order[i+by] || has(doc.meta.lockedIdentifiers,order[i+by].identifier);
-          move.onclick=()=>{
-            order.splice(i,1);order.splice(i+by,0,ref);draft.focus=p.identifier;changed();paint();listFocus(host,draft.focus);
-          };
-          moves.append(move);
-        }
-        line.append(moves);
-      }
-      list.append(line);
-    }
+    host.replaceChildren(scopeBar,modes,proHint,layout);
     if(!active)return;
     const {p,row:ref}=active,id=p.identifier,marker=stitch.isMarker(p),locked=has(doc.meta.lockedIdentifiers,id);
-    const enabled=check('enabled','启用',!!ref && (ref.enabled ?? p.enabled ?? true),on=>{ref.enabled=on;changed();paint();});
-    enabled.querySelector('input').disabled=!ref || locked;
+    // Preserve the native order editor for unconfigured placeholders. They
+    // never participate in inline switches, exclusive groups or modes.
+    const manual=()=>!config && (status==='absent' || status==='valid') && (marker || stitch.isSeparator(p));
+    const enabled=check('enabled','启用',!!ref && controls.enabled(id),on=>{
+      try{
+        if(manual() && ref && !locked)ref.enabled=on;
+        else doc.prompt_order=controls.toggle(id,on).prompt_order;
+        changed();paint();
+        host.querySelector('[data-cp-field=enabled]').focus();
+      }catch(error){enabled.querySelector('input').checked=!on;warn(error);}
+    });
+    function updateEnabled(){
+      const reason=!ref?'未编入':manual() && !locked?'':controls.toggleReason(id);
+      enabled.querySelector('input').disabled=!!reason;
+      enabled.title=reason?t(reason):'';
+    }
+    updateEnabled();
     const tools=el('div','cp-block-toggles',enabled);
     for(const [key,title] of [['lockedIdentifiers','锁定提示块'],['noSendIdentifiers','不送模']]){
       tools.append(check(key,title,has(doc.meta[key],id),on=>{
         doc.meta[key]=toggle(doc.meta[key],id,on);changed();paint();
+        host.querySelector('[data-cp-field="'+key+'"]').focus();
       }));
     }
     if(!marker && order){
@@ -635,8 +821,17 @@
     const role=menu('role',[...new Set([p.role ?? 'system',...roles.keys()])].map(r=>[r,roleText(r)]),p.role);
     const position=menu('position',[[0,t('主序列')],[1,t('绝对深度')]],p.injection_position===1?1:0);
     content.rows=9;fields.disabled=locked;
-    name.oninput=()=>{p.name=name.value;changed();};
-    content.oninput=()=>{p.content=content.value;changed();};
+    const refreshList=()=>{
+      const scroll=layout.querySelector('.cp-sequence').scrollTop;
+      layout.firstChild.replaceWith(sequence());layout.querySelector('.cp-sequence').scrollTop=scroll;
+      updateEnabled();
+    };
+    name.oninput=()=>{p.name=name.value;changed();refreshList();};
+    content.oninput=()=>{
+      const divider=stitch.isSeparator(p);
+      p.content=content.value;changed();
+      if(divider!==stitch.isSeparator(p))refreshList();
+    };
     role.onchange=()=>{p.role=role.value;changed();};
     position.onchange=()=>{p.injection_position=Number(position.value);changed();paint();};
     fields.append(group(label('提示块名称',name),label('角色',role)),label('提示块正文',content));
@@ -754,7 +949,7 @@
       doc,identity,
       guard(){if(!pane.isConnected)throw Error('chatPreset.stale');return guard(doc,identity);},
       commit(next,reason){return save(next,doc,reason,identity);},
-      locate(id){selected=doc.id;view='editor';const d=drafts.get(String(doc.id));if(d)d.focus=id;render(pane);listFocus(pane,id);},
+      locate(id){selected=doc.id;view='editor';render(pane,id);listFocus(pane,id);},
       target(targetId,block){selected=targetId;queued=block;view='editor';render(pane);},
     });
     // Continue-editing banner
@@ -828,7 +1023,7 @@
     searchInput.oninput=()=>{shelfQuery=searchInput.value;paintCards();};
     paintCards();
   }
-  function render(pane){
+  function render(pane,locateId){
     reset();
     const identity=owner(),docs=lib().chatPresets,doc=find(docs,selected) ?? docs[0];
     selected=doc?.id;
@@ -845,11 +1040,12 @@
       draft={base:structuredClone(doc),value:structuredClone(doc),focus:draft?.focus};
       drafts.set(key,draft);
     }
+    if(core.isId(locateId)){draft.focus=locateId;draft.filter=null;}
     const ctx={doc:draft.base,identity,
       guard(){if(!pane.isConnected || draft.dirty)throw Error(draft.dirty?'请先保存或放弃编辑。':'chatPreset.stale');
         return guard(draft.base,identity);},
       commit(next,reason){ctx.guard();return save(next,draft.base,reason,identity);},
-      locate(id){draft.focus=id;view='editor';render(pane);listFocus(pane,id);},
+      locate(id){view='editor';render(pane,id);listFocus(pane,id);},
       target(targetId,block){
         const other=drafts.get(String(targetId));
         if(other?.dirty)throw Error('请先保存或放弃编辑。');
@@ -923,5 +1119,5 @@
     }else if(queued)pane.append(info('请先保存或放弃编辑。'));
   }
   root.TAChatPresetPanel={render,fromFragment,helpers:{el,raw,row,group,label,input,menu,check,info,badge,action,modal,pick,report,diff,
-    t,ui,lib,owner,has,toggle,prompt,scope,find,download,protectedCopy,exportControls,sameValue,roleText,scopeLabel,markerName}};
+    t,ui,lib,owner,has,toggle,prompt,scope,find,download,protectedCopy,exportControls,sameValue,roleText,scopeLabel,markerName,triggerChoices}};
 })(globalThis);

@@ -924,6 +924,27 @@ for(const body of ['0','1','a','normal','TODO','1234567','12345678','短秘密',
     assert.ok(removed.filter(r=>r.key!=='quilvori_preset_ui').every(r=>r.reason==='private_copy'));
   });
 
+test('every grouped shortcut ID list participates in safe export, including an otherwise unused allowlist',()=>{
+  for(const field of ['toggleableIdentifiers','members','enable','disable','identifiers','identifier','promptIds']){
+    const section={scopeId:'00',groups:[],presets:[],toggleableIdentifiers:[]};
+    if(field==='toggleableIdentifiers')section[field]=['0'];
+    else if(field==='enable' || field==='disable')
+      section.presets.push({id:'00',name:'Mode',enable:[],disable:[],[field]:['0']});
+    else section.groups.push({id:'00',name:'Group',[field]:field==='identifier'?'0':['0']});
+    const raw={extensions:{other:{version:1},quilvori_preset_ui:{version:1,scopes:[section]}},
+      prompts:[{identifier:0,content:'private body'},{identifier:'00',content:'visible'}],
+      prompt_order:[{character_id:'00',order:[{identifier:0},{identifier:'00'}]}]};
+    const {preset}=presets.importNativePreset(raw);
+    preset.meta.noSendIdentifiers=[0];
+    assert.deepEqual(presets.inspectExportPrivacy(preset).removed,
+      [{key:'quilvori_preset_ui',path:'$.extensions.quilvori_preset_ui',reason:'private_reference'}],field);
+    const exported=presets.exportNativePreset(preset,{excludeUnsafeExtensions:true});
+    assert.deepEqual(exported.extensions,{other:{version:1}});
+    assert.deepEqual(exported.prompts,[raw.prompts[1]]);
+    assert.deepEqual(presets.exportNativePreset(preset,{includePrivate:true}),raw);
+  }
+});
+
 test('private inspection recognizes embedded JSON copies and keeps unrelated group and version numbers',()=>{
   const body='private\n"paragraph"',group={version:1,groups:[{id:0,identifiers:['00']}]};
   const {preset}=presets.importNativePreset({extensions:{quilvori_preset_ui:group,copy:JSON.stringify({body})},

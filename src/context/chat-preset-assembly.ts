@@ -54,6 +54,107 @@ namespace TAChatPresetAssembly {
     return {scopeId:scope.character_id,parts,skippedPrompts};
   }
 
+  type Options={scopeId?:Id|null;trigger?:string;card?:LibraryCard|null;tokenProfile?:string;
+    actualUsage?:number|{inputTokens?:number;totalTokens?:number}};
+  type Size={chars:number;tokens:number};
+  type ProjectedBlock=Size & {source:{field:string;itemId?:Id};included:boolean};
+  type Reason=Exclude<Skipped['reason'],'unlisted'>|'omitted';
+  // Percentages are apportioned and added as integer tenths, including the
+  // collapsed segment. Never round the individual ratios independently.
+  function apportion(items:{tokens:number;units:number;share:number}[]){
+    const total=items.reduce((n,item)=>n+item.tokens,0);
+    if(!total)return 0;
+    let left=1000;
+    const ranked=items.map((item,index)=>{
+      item.units=Math.floor(item.tokens*1000/total);
+      left-=item.units;
+      return {item,index,remainder:item.tokens*1000%total};
+    });
+    ranked.sort((a,b)=>b.remainder-a.remainder || b.item.tokens-a.item.tokens || a.index-b.index);
+    for(let i=0;i<left;i++)ranked[i]!.item.units++;
+    for(const item of items)item.share=item.units/10;
+    return total;
+  }
+  export function analyzeEffectiveStructure(preset:Preset,options:Options={}){
+    const {trigger='normal',card,tokenProfile,actualUsage}=options;
+    const {scopeId,parts,skippedPrompts}=sequence(preset,options.scopeId,trigger,card);
+    const {scopeOf,isMarker,isSeparator}=TAChatPresetStitch;
+    const app=globalThis as typeof globalThis & {
+      TAContext?:{estimate(value:string,profile?:string):Size};
+      TAContextAssembler?:{assemble(input:Options & {chatPreset:Preset}):{blocks:ProjectedBlock[]}};
+      TAFormats?:{statusBook:unknown};
+    };
+    const sizes=new Map<string,Size>();
+    // sequence has already resolved card overrides. Use the real assembler
+    // for late name/outlet expansion, counting only attributable prompt text.
+    if(app.TAContextAssembler && app.TAFormats?.statusBook && app.TAContext?.estimate &&
+      parts.some(part=>'text' in part && part.text.includes('{{'))){
+      const assembled=app.TAContextAssembler.assemble({chatPreset:{...preset,rawParams:{}},scopeId,trigger,card,tokenProfile});
+      for(const {source,chars,tokens,included} of assembled.blocks){
+        const id=source.field==='prompt'?source.itemId:source.field==='system_prompt'?'main':
+          source.field==='post_history_instructions'?'jailbreak':undefined;
+        if(id!==undefined)sizes.set(String(id),included?{chars,tokens}:{chars:0,tokens:0});
+      }
+    }
+    function measure(text:string){
+      if(app.TAContext?.estimate)return app.TAContext.estimate(text,tokenProfile);
+      const chars=Array.from(text).length;
+      return {chars,tokens:Math.ceil(chars/3)};
+    }
+    const definitions=new Map(preset.prompts.map(p=>[String(p.identifier),p]));
+    const first=new Map<string,number>(),duplicates:number[]=[];
+    for(const [index,row] of scopeOf(preset,scopeId).order.entries()){
+      const key=String(row.identifier);
+      if(!first.has(key))first.set(key,index);
+      else duplicates.push(index);
+    }
+    function describe(id:Id,index:number,reason?:Reason){
+      const p=definitions.get(String(id)) ?? {identifier:id};
+      const marked=(list:Id[])=>list.some(other=>TAChatPresets.sameId(other,id));
+      return {identifier:p.identifier,name:p.name || String(id),index,marker:isMarker(p),triggers:p.injection_trigger ?? [],
+        position:p.injection_position ?? 0,depth:p.injection_depth!=null && p.injection_depth>=0?p.injection_depth:4,
+        order:p.injection_order ?? 100,role:p.role ?? 'system',locked:marked(preset.meta.lockedIdentifiers),
+        noSend:marked(preset.meta.noSendIdentifiers),reasons:reason?[reason]:[],chars:0,tokens:0,units:0,share:0};
+    }
+    type Item=ReturnType<typeof describe>;
+    const leading:Item[]=[],lanes:{marker:Item;blocks:Item[]}[]=[],depth:Item[]=[],effective:Item[]=[];
+    const bypass:Item[]=[],separators:Item[]=[];
+    let lane=leading;
+    for(const part of parts){
+      const id='marker' in part?part.marker:part.prompt.identifier;
+      const item=describe(id,first.get(String(id))!);
+      if('marker' in part){lane=[];lanes.push({marker:item,blocks:lane});continue;}
+      const size=sizes.get(String(id)) ?? measure(part.text);
+      if(!size.chars){item.reasons.push('empty');bypass.push(item);continue;}
+      Object.assign(item,size);
+      effective.push(item);
+      if(item.position===1)depth.push(item);
+      else lane.push(item);
+    }
+    let duplicate=0;
+    for(const {identifier,reason} of skippedPrompts){
+      const key=String(identifier),p=definitions.get(key);
+      const divider=p && isSeparator(p);
+      const index=reason==='duplicate'?duplicates[duplicate++]!:first.get(key) ?? -1;
+      const item=describe(identifier,index,divider?undefined:reason==='unlisted'?'omitted':reason);
+      (divider?separators:bypass).push(item);
+    }
+    const role=(p:Item)=>p.role==='assistant'?0:p.role==='user'?1:2;
+    depth.sort((a,b)=>b.depth-a.depth || a.order-b.order || role(a)-role(b));
+    const totalTokens=apportion(effective);
+    const small:Item[]=[],segments:{items:Item[];small:boolean;units:number;share:number}[]=[];
+    if(totalTokens)for(const item of [...leading,...lanes.flatMap(l=>l.blocks),...depth]){
+      if(item.units<20)small.push(item);
+      else segments.push({items:[item],small:false,units:item.units,share:item.share});
+    }
+    if(small.length){
+      const units=small.reduce((sum,b)=>sum+b.units,0);
+      segments.push({items:small,small:true,units,share:units/10});
+    }
+    return {scopeId,trigger,leading,lanes,depth,bypass,separators,effective,segments,
+      totalTokens,totalShare:totalTokens?100:0,actualUsage};
+  }
+
   // Key, lower and upper bounds, integral value. Only explicitly supported
   // fields are projected. A protocol's required connection options never
   // originate from the preset.

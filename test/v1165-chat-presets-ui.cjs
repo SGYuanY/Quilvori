@@ -52,6 +52,20 @@ app.whenReady().then(async()=>{
   const snapshots=id=>run(async id=>(await TAChatPresetHistory.read()).snapshots.filter(r=>TAStore.sameId(r.presetId,id)),id);
   const saved=()=>wait(()=>document.querySelector('[data-cp=save]')?.disabled &&
     document.querySelector('[data-cp=discard]')?.disabled && TAUI.state.save==='saved','commit');
+  const sample=async name=>{
+    if(!process.env.QUILVORI_SYNC_SAMPLE_DIR)return;
+    // Hidden windows can stop delivering animation frames. Capture the
+    // emulated viewport through the attached debugger after layout instead.
+    await run(async()=>{await document.fonts.ready;return document.body.offsetHeight;});
+    let timer;
+    try{
+      const {data}=await Promise.race([
+        api.sendCommand('Page.captureScreenshot',{format:'png',fromSurface:true,captureBeyondViewport:false}),
+        new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('No screenshot for '+name)),10000);}),
+      ]);
+      await fs.writeFile(path.join(process.env.QUILVORI_SYNC_SAMPLE_DIR,name+'.png'),Buffer.from(data,'base64'));
+    }finally{clearTimeout(timer);}
+  };
   const setFile=(value,name='Cloud.json')=>run((value,name)=>{
     TAUI.pickFile=async()=>new File([JSON.stringify(value)],name,{type:'application/json'});
   },value,name);
@@ -258,11 +272,7 @@ app.whenReady().then(async()=>{
       if(lang!=='zh')assert.doesNotMatch(view.button,/分组解说/);
       if(reduced)assert.ok(view.reduced);
       if(view.reduced)assert.deepEqual(view.motion,['0s','none']);
-      if(lang==='zh' && process.env.QUILVORI_SYNC_SAMPLE_DIR){
-        await run(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
-        const image=await win.webContents.capturePage();
-        await fs.writeFile(path.join(process.env.QUILVORI_SYNC_SAMPLE_DIR,'structure-'+width+'.png'),image.toPNG());
-      }
+      if(lang==='zh')await sample('structure-'+width);
       await finish('close');
       await act('export');await present(field('include-private'));
       const consent=await run(()=>({label:document.querySelector('[data-cp-field=include-private]').closest('label').textContent,
@@ -623,10 +633,215 @@ app.whenReady().then(async()=>{
   assert.deepEqual(await run(()=>presetDownloads.at(-1).data.extensions),externalDoc.extensions);
   await finish('close');
   console.log('Verified keyset paging, one-body expansion, bounded previews, full downloads, extension diffs and six languages.');
+  await presetGroups({api,run,wait,open,button,field,act,click,edit,finish,current,saved,present,sample});
   api.detach();
   assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
   console.log('Native preset UI passed. External requests 0, console and CSP errors 0.');
 }).then(()=>app.exit(0),error=>{console.error(error.stack || error);app.exit(1);});
+
+// Exercise the shipped controls with a large external preset and no model calls.
+async function presetGroups({api,run,wait,open,button,field,act,click,edit,finish,current,saved,present,sample}){
+  await run(async()=>{
+    const prompts=[
+      {identifier:'notice',name:'News',content:'DISABLED_NOTICE'},
+      {identifier:'title',name:'━━ Voice ━━',content:'  '},
+      {identifier:'note',name:'Hidden',content:'PRIVATE_NOTE'},
+      {identifier:0,name:'Dawn',content:'Public dawn.'},
+      {identifier:'00',name:'Night',content:'Second public rule.'},
+      {identifier:'title2',name:'══ Plot'},
+      {identifier:'fixed',name:'Fixed',content:'Locked.'},
+      {identifier:'later',name:'Next turn',content:'More',injection_trigger:['continue']},
+      {identifier:'big',name:'Story',content:'A'.repeat(2000)},
+      ...TAChatPresets.SYSTEM_MARKER_IDS.map(identifier=>({identifier,marker:true})),
+    ];
+    while(prompts.length<145)prompts.push({identifier:'r'+prompts.length,name:'Rule '+prompts.length,content:'x'});
+    const order=prompts.map(({identifier})=>({identifier:identifier===0?'0':identifier,enabled:identifier!=='notice'}));
+    order.push({identifier:'missing'},{identifier:'r120'});
+    const raw={prompts,prompt_order:[{character_id:0,order},{character_id:'00',order:[{identifier:0,enabled:false}]}]};
+    const make=(id,ui)=>{
+      const ext=ui?{extensions:{quilvori_preset_ui:ui}}:{};
+      return TAChatPresets.importNativePreset({...raw,...ext},{name:'Group '+id,id}).preset;
+    };
+    const doc=make(0);
+    doc.meta.noSendIdentifiers=['note'];doc.meta.lockedIdentifiers=['fixed'];
+    const lib=TAStore.emptyLibrary();
+    lib.chatPresets=[doc,make('future',{version:2,extra:[0,'00']}),make('invalid',{version:1,scopes:[{}]})];
+    TAI18n.save({lang:'zh'});
+    await TAUI.commitLibrary(TAStore.verify(lib),[],true);
+  });
+  await open();
+  const toggle=id=>'[data-cp-toggle="'+id+'"]',block=id=>'[data-cp-block="'+id+'"]';
+  const visible=q=>run(q=>!!document.querySelector(q)?.getClientRects().length,q);
+  const state=(q,property='checked')=>run((q,key)=>document.querySelector(q)?.[key],q,property);
+  const focus=q=>run(q=>{
+    const el=document.querySelector(q);
+    el.focus();if(document.activeElement!==el)throw Error('Cannot focus '+q);
+  },q);
+  const press=async(q,key='Space')=>{
+    await focus(q);
+    // Wait for Chromium to acknowledge both events before checking the DOM.
+    const input=key==='Space'?{key:' ',code:'Space',windowsVirtualKeyCode:32}:
+      {key:'ArrowRight',code:'ArrowRight',windowsVirtualKeyCode:39};
+    for(const type of ['rawKeyDown','keyUp'])await api.sendCommand('Input.dispatchKeyEvent',{type,...input});
+  };
+  const checkLayout=async name=>{
+    const overflow=await run(async()=>{
+      await document.fonts.ready;
+      return [...document.querySelectorAll('html,.cp-editor,.cp-seq-col,.cp-line,.cp-sequence,.cp-actions,.cp-grid,.cp-dialog,.cp-body,.cp-flow-bar,.cp-config-line,.cp-config-rows,.cp-sources,.cp-lanes,.cp-detail')]
+        .filter(n=>n.clientWidth && n.scrollWidth>n.clientWidth+1).map(n=>[n.className,n.clientWidth,n.scrollWidth]);
+    });
+    assert.deepEqual(overflow,[],name+' '+JSON.stringify(overflow.slice(0,5)));
+  };
+  const card='[data-cp-card="0"]';
+  assert.equal(await state(card+' .cp-card-excerpt','textContent'),'Public dawn.');
+  assert.match(await state(card+' .cp-card-stats','textContent'),/^135 条规则/);
+  await click('[data-cp-open="0"]');
+  const original=await current(),search=field('block-search'),heading='[data-cp-group]';
+  assert.equal(await run(()=>document.querySelectorAll('[data-cp-group]').length),2);
+  assert.ok(!await visible(toggle('title')));
+  assert.ok(await state(toggle('fixed'),'disabled'));
+  await press(heading);
+  assert.ok(!await visible(block(0)));assert.ok(await visible(block('big')));
+  assert.ok(await state(button('down'),'disabled'));
+  await press(button('collapse-all'));assert.ok(!await visible(block('big')));
+  await press(button('expand-all'));assert.ok(await visible(block(0)));
+  await focus(search);await edit(search,'Voice');
+  assert.ok(await run(()=>document.activeElement.dataset.cpField==='block-search' && document.activeElement.selectionStart===5));
+  assert.ok(await visible(block(0)) && !await visible(block('big')));
+  assert.ok(await state(block(0)+' + .cp-move-group [data-cp=down]','disabled'));
+  await edit(search,'r144');assert.ok(await visible(block('r144')) && !await visible(block(0)));
+  await edit(search,'');await press(field('only-enabled'));assert.ok(!await visible(block('notice')));
+  await press(field('only-enabled'));
+  await press(block('00'));assert.equal(await state(field('content'),'value'),'Second public rule.');
+  assert.equal(await state(button('save'),'disabled'),true);
+  await press(toggle(0));
+  assert.ok(!await state(toggle(0)) && await state(toggle('00')));
+  assert.ok(await run(()=>document.activeElement.dataset.cpToggle==='0' &&
+    document.querySelector('[data-cp-block][aria-pressed=true]').dataset.cpBlock==='00'));
+  await press(toggle(0));
+  await press(block('chatHistory'));assert.ok(!await visible(toggle('chatHistory')));
+  await press(field('enabled'));assert.equal(await state(field('enabled')),false);
+  await press(field('enabled'));await act('save');await saved();
+  assert.deepEqual(await current().then(p=>p.rawParams),original.rawParams);
+  assert.deepEqual((await current()).prompt_order,original.prompt_order);
+  await act('configure');await finish('save-config');
+  assert.ok(await state(button('save'),'disabled'),'confirming an empty dialog leaves external presets untouched');
+  await act('configure');await act('add-group');await finish('close');
+  assert.ok(await state(button('save'),'disabled'));
+  await act('configure');await act('add-group');await edit(field('group-name'),'Voices');
+  await press(field('exclusive'));await act('add-mode');await edit(field('mode-name'),'Midnight');
+  const groupId=await run(()=>document.querySelector('[data-cp-field=assign-group]').options[1].value);
+  const entry=(id,name)=>'[data-cp-config-row="'+id+'"] '+field(name);
+  for(const id of [0,'00']){
+    await press(entry(id,'allow-toggle'));await edit(entry(id,'assign-group'),groupId);
+  }
+  await edit(entry('00','mode-action'),'enable');
+  await finish('save-config');
+  await wait(()=>document.activeElement.dataset.cp==='configure','focus after confirming configuration');
+  assert.deepEqual((await current()).rawParams,original.rawParams);
+  await act('save');await saved();
+  const configured=await current(),settings=configured.rawParams.extensions.quilvori_preset_ui.scopes[0];
+  assert.equal(settings.groups[0].id,groupId);assert.equal(settings.groups[0].exclusive,true);
+  assert.deepEqual(settings.groups[0].members,['0','00']);
+  assert.equal(settings.scopeId,0);assert.equal(settings.presets[0].name,'Midnight');
+  assert.ok(await state(toggle('big'),'disabled'));
+  await press(block('chatHistory'));assert.ok(await state(field('enabled'),'disabled'));
+  await edit(search,'Voices');assert.ok(await visible(block('00')) && !await visible(block('fixed')));
+  await edit(search,'');
+  await press(toggle(0));await press(toggle(0));
+  assert.ok(await state(toggle(0)) && !await state(toggle('00')));
+  await press(block(0));await press(field('lockedIdentifiers'));
+  assert.ok(await state(toggle('00'),'disabled') && await state('[data-cp-preset]','disabled'));
+  assert.ok(await state('[data-cp-preset]','title'));
+  await press(field('lockedIdentifiers'));
+  await press('[data-cp-preset]');
+  assert.ok(!await state(toggle(0)) && await state(toggle('00')));
+  assert.ok(await run(()=>!!document.activeElement.dataset.cpPreset));
+  await act('save');await saved();
+  assert.deepEqual((await current()).prompt_order[1],original.prompt_order[1]);
+  await act('configure');await edit(field('group-name'),'Voice pair');await edit(field('mode-name'),'Night mode');
+  await finish('save-config');await act('save');await saved();
+  const renamed=(await current()).rawParams.extensions.quilvori_preset_ui.scopes[0];
+  assert.equal(renamed.groups[0].id,groupId);assert.equal(renamed.presets[0].id,settings.presets[0].id);
+  assert.equal(renamed.groups[0].name,'Voice pair');assert.equal(renamed.presets[0].name,'Night mode');
+  await act('configure');await act('delete-group');await act('delete-mode');await finish('close');
+  assert.ok(await visible('[data-cp-preset]'));
+  const option=id=>field('revise-id')+'[value="'+id+'"]';
+  await act('revise');
+  for(const id of ['fixed','note','chatHistory','title'])assert.ok(await state(option(id),'disabled'));
+  await press(option(0));await edit(field('revise-search'),'Night');await press(option('00'));
+  assert.ok(!await visible(option(0)));await edit(field('revise-search'),'');
+  await press(field('revise-enabled'));await press(field('revise-selectable'));
+  assert.ok(!await visible(option(0)) && !await visible(option('fixed')) && await visible(option('00')));
+  assert.equal(await run(()=>document.querySelector('.cp-body .cp-badge[role=status]').textContent),'已选 2 块');
+  await press(field('revise-enabled'));
+  assert.ok(await state(option(0)) && await state(option('00')));await finish('close');
+
+  await act('structure');
+  assert.equal(await state(field('structure-view'),'value'),'effective');
+  assert.equal(await run(()=>document.querySelector('[data-cp-node=later]').dataset.reason),'trigger');
+  await edit(field('structure-trigger'),'continue');
+  assert.equal(await run(()=>document.querySelector('[data-cp-node=later]').dataset.reason),'');
+  assert.equal(await run(()=>document.querySelectorAll('.cp-separators .cp-node').length),2);
+  assert.equal(await run(()=>[...document.querySelectorAll('.cp-flow-seg')].reduce((s,n)=>s+Number(n.dataset.units),0)),1000);
+  await press('[data-cp-segment=big]');
+  assert.ok(await visible('[data-cp-node=big][aria-pressed=true]'));
+  await press('[data-cp-segment=big]','Right');
+  assert.ok(await visible('[data-cp=small-items][aria-expanded=true][aria-pressed=true]'));
+  assert.match(await state(button('small-summary'),'textContent'),/131 项 · \d+\.\d%/);
+  await press(button('small-summary'));assert.ok(!await visible('[data-cp-small=r120]'));
+  await press(button('small-summary'));
+  await press('[data-cp-small=r120]');
+  assert.ok(await visible('[data-cp-node=r120][data-reason=""][aria-pressed=true]'));
+  assert.ok(!await visible('[data-reason=duplicate][aria-pressed=true]'));
+  await edit(field('structure-view'),'all');
+  assert.equal(await run(()=>document.querySelectorAll('[data-cp-node]').length),145);
+  await press(button('locate'));
+  assert.ok(await run(()=>document.activeElement.dataset.cpBlock==='r120'));
+
+  for(const width of [390,1440]){
+    await api.sendCommand('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});
+    await wait(w=>innerWidth===w,'group viewport',width);
+    for(const lang of ['en','ru','ja','th','ko','zh']){
+      await run(lang=>{TAI18n.save({lang});TAI18n.apply();TAUI.renderStage();},lang);
+      const name=lang+' '+width;
+      await press(heading);await present(heading+'[aria-expanded=false]');assert.ok(!await visible(block(0)),name);
+      await press(heading);await present(heading+'[aria-expanded=true]');assert.ok(await visible(block(0)),name);
+      await checkLayout(name+' editor');
+      if(lang==='zh'){
+        await run(()=>document.querySelector('.cp-scope-bar').scrollIntoView({block:'start'}));
+        await sample('groups-'+width);
+      }
+      await press(button('configure'));await present(field('group-name'));
+      await checkLayout(name+' groups');
+      if(lang==='zh')await sample('config-'+width);
+      await finish('close');
+      await act('revise');await checkLayout(name+' revise');await finish('close');
+      await act('structure');await act('small-items');await checkLayout(name+' flow');
+      if(lang==='zh')await sample('flow-'+width);
+      if(lang!=='zh')assert.doesNotMatch(await state('.cp-body','textContent'),/其余小项|本地估算|全部已定义块/);
+      await finish('close');
+    }
+  }
+  await act('configure');await act('delete-group');await act('delete-mode');await finish('save-config');
+  await act('save');await saved();
+  const {groups,presets}=(await current()).rawParams.extensions.quilvori_preset_ui.scopes[0];
+  assert.deepEqual([groups,presets],[[],[]]);
+  await act('configure');await press(field('clear-config'));await finish('save-config');
+  await act('save');await saved();
+  assert.ok(!Object.hasOwn((await current()).rawParams.extensions ?? {},'quilvori_preset_ui'));
+  for(const id of ['future','invalid']){
+    await edit(field('library'),id);assert.ok(await state(button('configure'),'disabled'));
+    const before=(await current()).rawParams.extensions;
+    await edit(field('content'),'Ordinary change');await act('save');await saved();
+    assert.deepEqual((await current()).rawParams.extensions,before);
+  }
+  await edit(field('library'),'0');await click('[data-cp-mode=pro]');await edit(field('scope'),'00');
+  await act('save');await saved();await act('structure');
+  assert.equal(await run(()=>document.querySelectorAll('.cp-flow-seg').length),0);
+  await finish('close');
+  console.log('Verified 145 rules, scope controls, keyboard grouping, modes, live filters, flow, six locales and read-only metadata.');
+}
 
 // Opt in with QUILVORI_PRESET_BENCH=1. Workload and measurement do not rely
 // on the new history internals, so they can also run against the previous UI.

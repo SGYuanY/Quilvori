@@ -11,6 +11,9 @@ namespace TAChatPresetStitch {
     if(!condition)throw Object.assign(Error(code),{code});
   }
   export const isMarker=(p:Prompt)=>p.marker===true || TAChatPresets.SYSTEM_MARKER_IDS.some(id=>sameId(id,p.identifier));
+  // A decorated title is only a visual divider when it has no authored body.
+  export const isSeparator=(p:Prompt)=>!isMarker(p) && !(p.content ?? '').trim() &&
+    /(?:[━═─]{2,}|={3,}|-{3,}|\*{3,})/.test(p.name ?? '');
   const includes=(ids:Id[],id:Id)=>ids.some(value=>sameId(value,id));
   export function scopeOf(doc:Document,id:Id|null=doc.meta.activeScopeId){
     const scope=doc.prompt_order.find(row=>sameId(row.character_id,id ?? doc.prompt_order[0]?.character_id));

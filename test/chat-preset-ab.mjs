@@ -126,6 +126,80 @@ function preset(prompts,ids=prompts.map(p=>p.identifier),raw={},id=0){
   return doc;
 }
 const texts=result=>Array.from(result.blocks,b=>b.text);
+test('145 definitions share the real trigger sequence, eight lanes, depth order and a single balanced flow',()=>{
+  const markers=[...core.SYSTEM_MARKER_IDS].reverse(),body=[
+    prompt(0,'x'.repeat(1000)),prompt('00','Second'),prompt('private','do not send'),
+    prompt('off','off'),prompt('blank','  '),prompt('omitted','missing from scope'),
+    prompt('future','',{marker:true}),prompt('line',' ',{name:'━━ Plot ━━'}),prompt('line2','',{name:'══ Rules'}),
+    prompt('real','ordinary',{name:'━━ Real'}),prompt('normal','A',{injection_trigger:['normal']}),
+    prompt('again','B',{injection_trigger:['continue','quiet']}),prompt('silent','C',{injection_trigger:['quiet']}),
+    ...['system','user','assistant','user','system'].map((role,i)=>prompt('deep'+i,'D',
+      {injection_position:1,injection_depth:i===4?6:0,injection_order:i===3?0:1,role})),
+  ];
+  while(body.length<137)body.push(prompt('item'+body.length,'abc'));
+  const ids=['0',...markers.flatMap((key,i)=>[key,'item'+(18+i)]),
+    ...body.slice(1).filter((p,i)=>p.identifier!=='omitted' && (i+1<18 || i+1>=26)).map(p=>p.identifier),0,'missing','off'];
+  const doc=preset([...body,...markers.map(marker)],ids);
+  doc.meta.noSendIdentifiers=['private'];
+  doc.prompt_order[0].order.find(r=>r.identifier==='off').enabled=false;
+  doc.prompt_order[0].order.find(r=>r.identifier==='line2').enabled=false;
+  const before=structuredClone(doc),{sequence,analyzeEffectiveStructure:analyze}=app.TAChatPresetAssembly;
+  assert.equal(doc.prompts.length,145);
+  const keys=list=>Array.from(list,r=>r.identifier);
+  for(const trigger of ['normal','continue','quiet','regenerate','impersonate']){
+    const usage={inputTokens:99999},options={scopeId:'0',trigger,tokenProfile:'openai',actualUsage:usage};
+    const view=analyze(doc,options),seq=sequence(doc,0,trigger),wire=assemble({chatPreset:doc,...options});
+    assert.equal(view.scopeId,0);
+    assert.deepEqual(keys(view.effective),Array.from(seq.parts.filter(p=>p.prompt),p=>p.prompt.identifier));
+    assert.deepEqual(keys(view.leading),[0]);
+    assert.deepEqual(Array.from(view.lanes,l=>l.marker.identifier),markers);
+    assert.deepEqual(Array.from(view.lanes,l=>l.blocks[0].identifier),markers.map((_,i)=>'item'+(18+i)));
+    assert.deepEqual(keys(view.depth),['deep4','deep3','deep2','deep1','deep0']);
+    assert.deepEqual(keys(view.separators),['line','line2']);
+    assert.ok(!view.bypass.some(p=>keys(view.separators).includes(p.identifier)));
+    assert.deepEqual(Array.from(view.bypass,p=>[String(p.identifier),p.reasons[0]]),
+      Array.from(seq.skippedPrompts.filter(p=>!keys(view.separators).includes(p.identifier)),
+        p=>[String(p.identifier),p.reason==='unlisted'?'omitted':p.reason]));
+    assert.deepEqual(new Set(view.bypass.map(b=>b.reasons[0])),
+      new Set(['private','disabled','empty','trigger','unknown-marker','duplicate','missing','omitted']));
+    assert.ok(keys(view.effective).includes('real'));
+    assert.ok(!JSON.stringify(view).includes('do not send'));
+    assert.equal(view.totalTokens,wire.byCategory.preset.tokens);
+    assert.equal(view.actualUsage,usage);assert.notEqual(view.totalTokens,usage.inputTokens);
+    for(const rows of [view.effective,view.segments]){
+      assert.equal(rows.reduce((sum,r)=>sum+Math.round(r.share*10),0),1000);
+      assert.ok(rows.every(r=>r.share===r.units/10));
+    }
+    assert.equal(view.totalShare,100);
+    assert.equal(view.segments.filter(s=>s.small).length,1);
+    assert.deepEqual(keys(view.segments[0].items),[0]);
+    assert.ok(view.segments.at(-1).items.every(b=>b.share<2));
+    assert.equal(view.segments.at(-1).items.length,view.effective.length-1);
+    assert.ok(view.bypass.every(b=>b.share===0 && b.tokens===0));
+  }
+  const empty=analyze(doc,{scopeId:'00'});
+  assert.equal(empty.totalTokens,0);assert.equal(empty.totalShare,0);
+  assert.equal(empty.effective.length+empty.segments.length,0);
+  assert.ok(empty.bypass.every(b=>b.share===0));assert.deepEqual(structuredClone(doc),before);
+});
+test('effective weights use assembled overrides and names, deterministic tenths, exact 2% and an offline fallback',()=>{
+  const analyze=app.TAChatPresetAssembly.analyzeEffectiveStructure;
+  const card={id:0,name:'Sky',system_prompt:'Guide {{original}}'};
+  const doc=preset([prompt('main','{{char}}'),prompt('other','{{user}}'),prompt('empty','{{outlet::absent}}')]);
+  const view=analyze(doc,{card,tokenProfile:'claude',actualUsage:0});
+  const expected=['Guide Sky','User'].map(text=>app.TAContext.estimate(text,'claude'));
+  assert.deepEqual(Array.from(view.effective,p=>[p.chars,p.tokens]),expected.map(p=>[p.chars,p.tokens]));
+  assert.equal(view.actualUsage,0);assert.equal(view.bypass[0].reasons[0],'empty');
+  const equal=preset([prompt(2,'abc'),prompt(1,'xyz'),prompt(0,'ABC')]);
+  assert.deepEqual(Array.from(analyze(equal).effective,p=>p.share),[33.4,33.3,33.3]);
+  const limit=analyze(preset([prompt(0,'x'.repeat(196)),prompt(1,'a')]));
+  assert.deepEqual(Array.from(limit.segments,s=>[s.small,s.share]),[[false,98],[false,2]]);
+  const prior=app.TAContext;
+  try{
+    delete app.TAContext;
+    assert.deepEqual(Array.from(analyze(equal).effective,p=>p.tokens),[1,1,1]);
+  }finally{app.TAContext=prior;}
+});
 const entry=(id,position,content,extra={})=>({id,position,comment:content,constant:true,content,...extra});
 test('selected native scope honors all eight ST markers, overrides, triggers, omissions and protected content',()=>{
   const sequence=['scenario','worldInfoAfter','charPersonality','personaDescription','charDescription',
