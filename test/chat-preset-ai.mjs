@@ -1090,7 +1090,8 @@ test('prescriptions isolate edits and anchors, verify evidence, apply only chose
   delete doc.rawParams.api_key;
   doc.prompt_order[1].order.push({identifier:'0',vendor:2});
   doc.prompts.push({identifier:'#0',content:hidden});doc.meta.noSendIdentifiers.push('#0');
-  const original=JSON.stringify(doc),input=ai.projectPrescribe(doc,{symptoms:['conflict'],chatSamples:['A public scene.']});
+  const original=JSON.stringify(doc),input=ai.projectPrescribe(doc,{symptoms:['conflict'],chatSamples:['A public scene.'],
+    selectedIdentifiers:['conditional']});
   const partial=[{...edit,target:'00',content:bad},{...edit,target:'#0',content:bad},{...add,anchorId:'unlisted',name:bad},
     {...edit,target:'#conditional',evidence:'invented',evidenceStatus:'observed'}];
   answers.push(chat({result:{...rx,prescriptions:partial}}));
@@ -1129,9 +1130,76 @@ test('prescriptions isolate edits and anchors, verify evidence, apply only chose
   checkPrivacy();
 });
 
+test('prescriptions can replace only complete sent bodies and keep clipped tails and catalog rules intact',async t=>{
+  const {ai,doc,model,answers,last,checkPrivacy}=await fixture(t);
+  delete doc.rawParams.api_key;
+  doc.prompts[0].content='x'.repeat(4096)+'Required ending.';
+  doc.prompts[1].content='y'.repeat(512);
+  doc.meta.lockedIdentifiers=[];
+  doc.prompt_order[1].order.push({identifier:'unlisted'});
+  const project=selectedIdentifiers=>ai.projectPrescribe(doc,{symptoms:['conflict'],selectedIdentifiers});
+  const input=project([]);
+  assert.equal(input.prompts[0].truncated,true);
+  assert.equal(input.catalog.find(p=>p.identifier==='00').excerpt.length,160);
+  const rejected=[0,'00','conditional','unlisted'].map(target=>({...edit,target,content:bad}));
+  assert.throws(()=>ai.validateResponse(prescribe,{...rx,prescriptions:rejected},input),invalid);
+  for(const item of rejected){
+    answers.push(chat({...rx,prescriptions:[item,add]}));
+    const proposal=await model.runTask(prescribe,input);
+    assert.equal(last().status,'partial');
+    assert.deepEqual(plain(proposal.omitted),[{index:0,reason:'scope'}]);
+    assert.deepEqual(plain(proposal.prescriptions.map(p=>p.action)),['add']);
+    const {next}=ai.applyPrescribe(doc,'0',{proposal,indices:[0]});
+    assert.deepEqual(plain(next.prompts.slice(0,-1)),plain(doc.prompts));
+    assert.deepEqual(plain(next.prompt_order[1]),plain(doc.prompt_order[1]));
+  }
+  const focus=project(['0','00','conditional']);
+  const proposal=ai.validateResponse(prescribe,{...rx,prescriptions:[edit,{...edit,target:'00'},
+    {...edit,target:'conditional'},{...toggle,target:'0',evidence:'xxx',evidenceStatus:'observed'}]},focus);
+  assert.deepEqual(plain(proposal.omitted),[{index:0,reason:'scope'}]);
+  assert.equal(proposal.prescriptions[2].evidenceStatus,'unverified');
+  const {next}=ai.applyPrescribe(doc,0,{proposal,indices:[0,1,2]});
+  assert.equal(next.prompts[0].content,doc.prompts[0].content);
+  assert.deepEqual(plain(next.prompts.slice(1,3).map(p=>p.content)),[edit.content,edit.content]);
+  assert.deepEqual(plain(next.prompt_order),plain(doc.prompt_order));
+  doc.prompts[0].content='x'.repeat(4096);
+  assert.equal(ai.validateResponse(prescribe,rx,project([])).prescriptions[0].target,0);
+  checkPrivacy();
+});
+
+test('prescriptions reject overlapping sampling keys but combine independent parameters with separate notes',async t=>{
+  const {ai,doc}=await fixture(t);
+  delete doc.rawParams.api_key;
+  const input=ai.projectPrescribe(doc,{instruction:'Adjust'});
+  const second={...tune,samplingHint:{repetition_penalty:1.1,note:'Another note'}};
+  const validate=other=>ai.validateResponse(prescribe,{...rx,prescriptions:[tune,other]},input);
+  assert.throws(()=>validate(tune),invalid);
+  assert.throws(()=>validate({...tune,samplingHint:{...second.samplingHint,temperature:1.4}}),invalid);
+  const {next}=ai.applyPrescribe(doc,0,{proposal:validate(second),indices:[0,1]});
+  assert.deepEqual(plain(next.rawParams),{...doc.rawParams,temperature:0.65,repetition_penalty:1.1});
+});
+
+test('prescription toggle suggestions reject repeated and opposing targets after ID normalization',async t=>{
+  const {ai,doc,model,answers,last,checkPrivacy}=await fixture(t);
+  const input=ai.projectPrescribe(doc,{instruction:'Check toggles'});
+  const first={...toggle,target:0};
+  for(const suggestedEnabled of [true,false]){
+    const prescriptions=[first,{...toggle,target:'0',suggestedEnabled}];
+    assert.throws(()=>ai.validateResponse(prescribe,{...rx,prescriptions},input),invalid);
+  }
+  answers.push(chat({...rx,prescriptions:[first,{...toggle,target:'#0',title:bad}]}));
+  await assert.rejects(model.runTask(prescribe,input),invalid);
+  assert.equal(last().output,'');
+  assert.equal(ai.validateResponse(prescribe,{...rx,prescriptions:[first,toggle]},input).prescriptions.length,2);
+  checkPrivacy();
+});
+
 test('prescription structure, counts, sampling, duplicate writes and control objects fail closed',async t=>{
   const {ai,doc,model,answers,last,checkPrivacy}=await fixture(t);
-  doc.prompts[0].content='Crop here.'+'λ'.repeat(5000);
+  // Keep target 0 writable so a rejected edit below exercises the schema,
+  // independently of the rule that guards truncated evidence.
+  doc.prompts.push({identifier:'long',content:'Crop here.'+'λ'.repeat(5000)});
+  doc.prompt_order[0].order.push({identifier:'long'});
   const input=ai.projectPrescribe(doc,{instruction:'Help'});
   const validate=prescriptions=>ai.validateResponse(prescribe,{...rx,prescriptions},input);
   assert.equal(validate([{...edit,evidence:'Crop here.',evidenceStatus:'observed'}]).prescriptions[0].evidenceStatus,'unverified');

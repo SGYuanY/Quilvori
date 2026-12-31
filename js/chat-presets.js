@@ -1843,7 +1843,10 @@ var TAChatPresetAI;
         const input = { scopeId, order, prompts, catalog, trigger, symptoms: [...issues], instruction,
             chatSamples: [...chatSamples], clicheHits: clicheHits.map(hit => ({ ...hit })) };
         checkCopies(input, privateText);
-        return bind(prescribe, input, rows.filter(p => !p.marker && !p.separator && !p.locked).map(p => p.identifier), privateText);
+        // An edit replaces the entire body. Catalog excerpts and clipped text
+        // are context only, even when the author explicitly focused a long rule.
+        const writable = prompts.filter(p => !p.locked && !p.truncated).map(p => p.identifier);
+        return bind(prescribe, input, writable, privateText);
     }
     TAChatPresetAI.projectPrescribe = projectPrescribe;
     function projectStitchAdvisor(target, blocks, options = {}) {
@@ -1895,6 +1898,7 @@ var TAChatPresetAI;
         const anchors = new Set(input.order.map(p => String(p.identifier)));
         const fixed = new Set(input.catalog.filter(p => p.marker || p.separator).map(p => String(p.identifier)));
         const locked = new Set(binding.source.meta.lockedIdentifiers.map(String)), edits = new Set();
+        const tuned = new Set(), toggles = new Set();
         const evidenceSources = [...input.prompts.filter(p => !p.truncated).map(p => p.content), ...input.chatSamples];
         const common = ['action', 'title', 'reason', 'evidence', 'evidenceStatus'];
         for (const [index, item] of raw.prescriptions.entries()) {
@@ -1907,8 +1911,10 @@ var TAChatPresetAI;
                 evidenceStatus: observed ? 'observed' : 'unverified' };
             if (action === 'sampling_hint') {
                 exact(item, [...common, 'samplingHint']);
-                const hint = samplingHint(item.samplingHint);
-                check(Object.keys(hint).some(key => Object.hasOwn(sampling, key)), responseError);
+                const hint = samplingHint(item.samplingHint), keys = Object.keys(hint).filter(key => Object.hasOwn(sampling, key));
+                check(keys.length && keys.every(key => !tuned.has(key)), responseError);
+                for (const key of keys)
+                    tuned.add(key);
                 prescriptions.push({ ...detail, action, samplingHint: hint });
             }
             else if (action === 'add') {
@@ -1942,7 +1948,8 @@ var TAChatPresetAI;
                     prescriptions.push({ ...detail, action, target, content });
                 }
                 else {
-                    check(typeof suggestedEnabled === 'boolean', responseError);
+                    check(typeof suggestedEnabled === 'boolean' && !toggles.has(key), responseError);
+                    toggles.add(key);
                     if (!anchors.has(key) || fixed.has(key)) {
                         omitted.push({ index, reason: 'scope' });
                         continue;

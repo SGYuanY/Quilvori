@@ -164,6 +164,9 @@ test('Stage 0: all library prompts use structured 4-section fictional literary f
         }else{
           assert.match(text,/1 至 4 项 prescriptions.*未截断.*chatSamples.*observed.*unverified/);
           assert.match(text,/edit.*toggle_hint 只读/);assert.match(text,/add 加/);assert.match(text,/sampling_hint/);
+          assert.match(text,/edit.*prompts.*未截断且未锁定/);
+          assert.match(text,/toggle_hint.*同一目标最多建议一次/);
+          assert.match(text,/sampling_hint.*每个采样参数在全部处方中至多出现一次/);
           assert.equal(sample.prescriptions[0].action,'edit');
         }
       }

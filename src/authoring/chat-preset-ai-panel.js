@@ -30,6 +30,7 @@
         info('chatPreset.diagnosticBudget',{input:budget.inputTokens,reply:budget.reservedTokens,
           margin:budget.safetyTokens,window:budget.windowTokens}),info(budget.reason));
       preview.dataset.cpBudget=budget.status;
+      if(kind==='prescribe' && input.prompts.some(p=>p.truncated))preview.append(info('长块已截断，摘录仅作线索。'));
       const ready=api.configured(profileId);
       if(!ready)preview.append(info('请先在设置里连接模型并解锁密钥。'));
       const send=box.button('request-'+kind,'发送并生成预览',async()=>{
@@ -440,8 +441,7 @@
         if(conflictPolicy==='overwrite')entry.card.append(info('模型建议覆盖。默认保留原块，请自行选择。'));
         view.append(entry.card);return {...entry,policy};
       });
-      const chosen=new Set(indices(items));
-      const summary=el('section','stack'),plan=()=>ai.applyStitchAdvisor(doc,scopeId,{proposal,indices:[...chosen],
+      const summary=el('section','stack'),plan=()=>ai.applyStitchAdvisor(doc,scopeId,{proposal,indices:indices(items),
         policyOverrides:items.map(item=>item.policy.value)});
       let reviewed;
       const save=box.button('apply-advisor','确认缝合',async()=>{
@@ -450,7 +450,7 @@
       },true);
       function update(){
         summary.replaceChildren();save.disabled=true;
-        if(!chosen.size)return;
+        if(!items.some(item=>item.control.checked))return;
         try{
           const preview=plan();
           for(const c of preview.changes)summary.append(el('details','cp-source',
@@ -460,13 +460,7 @@
           reviewed=tools.reviewReferences(preview.next,summary);save.disabled=false;
         }catch(error){summary.append(info(error.message));}
       }
-      items.forEach((item,i)=>{
-        item.control.onchange=()=>{
-          if(item.control.checked)chosen.add(i);else chosen.delete(i);
-          update();
-        };
-        item.policy.onchange=update;
-      });
+      for(const item of items)item.control.onchange=item.policy.onchange=update;
       view.append(summary,el('div','cp-dialog-foot',save));update();
     },host);
   }
@@ -590,6 +584,8 @@
     const local=el('section','stack'),replies=el('section','stack'),notice=el('p','help');
     notice.setAttribute('role','status');
     const current=()=>!box.signal.aborted && owner()===pair.identity;
+    const canSend=()=>current() && !!preview && !preview.a.overLimit && !preview.b.overLimit &&
+      runner.ready(profileId) && connection===api.connectionIdentity();
     function refresh(event){
       if(event?.type==='change' && event.target===message)return;
       preview=null;local.replaceChildren();replies.replaceChildren();notice.textContent='';
@@ -611,12 +607,15 @@
         }
         preview=ab.compareSides(frozen[0],frozen[1],message.value);
         localComparison(local,preview);
-        send.disabled=!runner.ready(profileId) || preview.a.overLimit || preview.b.overLimit;
+        send.disabled=box.dialog.getAttribute('aria-busy')==='true' || !canSend();
         if(!runner.ready(profileId))notice.textContent=t('请先在设置里连接模型并解锁密钥。');
       }catch(error){notice.textContent=t(error.message);}
     }
     const send=box.button('run-preset-ab','同句运行 A/B 回复',async()=>{
-      if(!current() || !preview || connection!==api.connectionIdentity())throw Error('chatPreset.stale');
+      if(!canSend()){
+        if(!current() || !preview || connection!==api.connectionIdentity())throw Error('chatPreset.stale');
+        return;
+      }
       if(!message.value.trim())throw Error('请先填写玩家消息。');
       const result=preview,view=replyComparison(replies);
       notice.textContent=t('playtest.running');replies.scrollIntoView({block:'nearest'});
@@ -625,7 +624,7 @@
       if(reply.state==='failed'){notice.textContent=reply.errors.join('\n');return;}
       if(reply.state!=='complete'){notice.textContent=t('playtest.noModel');return;}
       view.finish(result,reply);notice.textContent=t('playtest.ready');
-    },true);
+    },true,canSend);
     controls.addEventListener('change',refresh);message.oninput=refresh;
     box.signal.addEventListener('abort',runner.stop,{once:true});
     root.addEventListener('quilvori-credential-status',()=>{runner.stop();refresh();},{signal:box.signal});

@@ -310,9 +310,9 @@
       '优先修复根因，指出具体冲突与作用范围。防代演时把决定留给玩家。套话反复时用可观察的动作替代抽象情绪。保留宏、变量、EJS 和成对标签。不可据 catalog 摘录或 truncated 块猜测全文。',
       '【输出 JSON 契约】',
       '只返回简短 summary 和 1 至 4 项 prescriptions。每项给出 action、title、reason，可选 evidence、evidenceStatus。仅逐字引用未截断 prompts 正文或 chatSamples 时可标 observed，否则标 unverified。引用原始标识，不加前缀。',
-      'edit 加 target 和完整非空 content，每个目标至多一次，只改有完整原文的未锁定普通块。toggle_hint 只读，加 target 和布尔 suggestedEnabled，限本作用域 order 已列普通块。两者均排除 Marker 与分隔条。',
+      'edit 加 target 和完整非空 content，每个目标至多一次，只改 prompts 中有完整原文、未截断且未锁定的普通块。toggle_hint 只读，加 target 和布尔 suggestedEnabled，限本作用域 order 已列普通块，同一目标最多建议一次。两者均排除 Marker 与分隔条。',
       'add 加 name、role（system/user/assistant）、content、placement。before/after 必填 order 内的 anchorId。at_depth 禁带 anchorId，可给整数 depth（0 到 16）、order（0 到 1000）。可选布尔 enabled 和 triggers 数组（normal/continue/regenerate/impersonate/quiet），不生成 ID 或 Marker。',
-      'sampling_hint 只加 samplingHint，给出至少一个数值，允许 temperature、repetition_penalty（0 到 2），top_p、min_p（0 到 1），整数 top_k（0 到 500），frequency_penalty、presence_penalty（-2 到 2），可选 note。不得提供连接或模型设置。',
+      'sampling_hint 只加 samplingHint，给出至少一个数值，允许 temperature、repetition_penalty（0 到 2），top_p、min_p（0 到 1），整数 top_k（0 到 500），frequency_penalty、presence_penalty（-2 到 2），可选 note。每个采样参数在全部处方中至多出现一次。不得提供连接或模型设置。',
       '{"summary":"把选择权留给玩家","prescriptions":[{"action":"edit","title":"停在提问处","reason":"给玩家留下作答机会。","target":"main","content":"写完守桥人的问题就停笔，等待玩家回应。","evidenceStatus":"unverified"}]}',
     ].join('\n');
     if(task==='chat-preset:reconcile' && context?.mode==='stitch_advisor')return [

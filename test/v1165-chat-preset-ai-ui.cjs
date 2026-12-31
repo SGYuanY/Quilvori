@@ -492,6 +492,7 @@ app.whenReady().then(async()=>{
   await run(async id=>{
     const lib=structuredClone(TAUI.state.lib),doc=lib.chatPresets.find(p=>p.id===id);
     doc.prompts[0].role='system';
+    doc.prompts.find(p=>p.identifier==='later').content='x'.repeat(4096)+'Required ending.';
     doc.prompt_order[0].order.push({identifier:'chatHistory'});
     doc.rawParams.temperature=0.4;
     const donor=TAChatPresets.importNativePreset({prompts:[
@@ -614,6 +615,21 @@ app.whenReady().then(async()=>{
   assert.deepEqual(answers,[]);assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
 
   const beforeLive=await state();
+  await act('stitch');await toggle('source',0);await toggle('source',1);
+  await act('advisor');await act('inspect-advisor');
+  answers.push({mode:'stitch_advisor',placements:[0,1].map(candidateIndex=>({candidateIndex,anchor:'after',anchorId:'00'}))});
+  await act('request-advisor');
+  await toggle('advisor-placement',0);await toggle('advisor-placement',0);
+  await field('references','keep');await act('apply-advisor');
+  const placed=active(await state()).prompt_order[0].order.map(row=>row.identifier);
+  const anchor=placed.indexOf('00');
+  assert.deepEqual(placed.slice(anchor+1,anchor+3),['donor','0_2'],'reselection keeps the reviewed order');
+  await undo(beforeLive);
+  await act('prescribe');await toggle('symptom');
+  await run(()=>document.querySelector('[data-cp-field=prescribe-id][value=later]').click());
+  await act('inspect-prescribe');
+  assert.ok(await run(()=>document.querySelector('[data-cp-budget]')?.textContent.includes(TAUI.t('长块已截断，摘录仅作线索。'))));
+  await act('close');assert.equal(requests.length,86);
   await field('scope','00');await act('save');
   await poll(()=>run(id=>TAUI.state.lib.chatPresets.find(p=>p.id===id).meta.activeScopeId==='00' &&
     !document.getElementById('app').inert,original.id),'manual scope save');
@@ -655,7 +671,7 @@ app.whenReady().then(async()=>{
     await TAUI.commitLibrary(deleted);
   },original.id);
   await field('ab-message','Is the quay open?');await field('ab-greeting','1');
-  assert.equal(requests.length,86);
+  assert.equal(requests.length,87);
   const respond=(_req,res,body)=>{
     const left=body.temperature===0.4;
     const content=left?'心头一紧。<status>HP: 4</status>':'A lantern moves. <status>HP: 3</status>';
@@ -663,7 +679,7 @@ app.whenReady().then(async()=>{
     res.end(JSON.stringify({choices:[{message:{content},finish_reason:'stop'}],usage:{prompt_tokens:left?37:41,completion_tokens:13}}));
   };
   answers.push(respond,respond);await act('run-preset-ab');
-  assert.equal(requests.length,88,await message());
+  assert.equal(requests.length,89,await message());
   const turns=requests.slice(-2).map(r=>JSON.parse(r.body)).sort((a,b)=>a.temperature-b.temperature);
   assert.deepEqual(turns.map(r=>r.temperature),[0.4,0.7]);
   assert.match(JSON.stringify(turns[0].messages),/Wait for high tide/);
@@ -683,11 +699,57 @@ app.whenReady().then(async()=>{
   const closed=[];
   const held=(_req,res)=>{res.on('close',()=>closed.push(true));res.writeHead(200,{'Content-Type':'text/event-stream'});
     res.write('data: '+JSON.stringify({choices:[{delta:{content:'Streaming'}}]})+'\n\n');};
-  answers.push(held,held);
-  await run(()=>document.querySelector('[data-cp=run-preset-ab]').click());
-  await poll(()=>run(()=>[...document.querySelectorAll('[data-ab-reply]')].every(el=>el.textContent==='Streaming')),'two streams');
+  async function startStreams(){
+    answers.push(held,held);
+    await run(()=>document.querySelector('[data-cp=run-preset-ab]').click());
+    await poll(()=>run(()=>{
+      const sides=[...document.querySelectorAll('[data-ab-reply]')];
+      return sides.length===2 && sides.every(el=>el.textContent==='Streaming');
+    }),'two streams');
+  }
+  for(const reason of ['locked','overLimit']){
+    const start=requests.length;
+    await startStreams();
+    await run(async reason=>{
+      if(reason==='locked'){
+        window.readCredentials=NIJANModel.credentialStatus;
+        NIJANModel.credentialStatus=()=>({...window.readCredentials(),locked:true});
+      }else{
+        NIJANModel.save({contextWindow:1});
+        await NIJANModel.flushCredentials();
+      }
+      window.dispatchEvent(new Event('quilvori-credential-status'));
+    },reason);
+    await poll(()=>closed.length===2,'cancel A and B on '+reason);
+    await poll(()=>run(()=>document.querySelector('[data-cp-dialog=preset-ab]').getAttribute('aria-busy')==='false'),
+      'finish interrupted run on '+reason);
+    const guardState=await run(async()=>{
+      const button=document.querySelector('[data-cp=run-preset-ab]');
+      const disabled=button.disabled,notice=button.parentElement.querySelector('[role=status]');
+      const prior=notice.textContent,over=document.querySelectorAll('dialog .cp-badge.is-warn').length;
+      // Exercise the handler itself even if a stale control is re-enabled.
+      button.disabled=false;
+      await button.onclick();
+      return {disabled,restored:button.disabled,unchanged:notice.textContent===prior,over,
+        locked:prior===TAUI.t('请先在设置里连接模型并解锁密钥。')};
+    });
+    assert.ok(guardState.disabled && guardState.restored && guardState.unchanged,reason+' '+JSON.stringify(guardState));
+    assert.ok(reason==='locked'?guardState.locked:guardState.over===2,reason+' guard visible');
+    assert.equal(requests.length,start+2,reason+' must not dispatch again');
+    await run(async reason=>{
+      if(reason==='locked'){
+        NIJANModel.credentialStatus=window.readCredentials;delete window.readCredentials;
+      }else{
+        NIJANModel.save({contextWindow:0});await NIJANModel.flushCredentials();
+      }
+      window.dispatchEvent(new Event('quilvori-credential-status'));
+    },reason);
+    assert.ok(await run(()=>!document.querySelector('[data-cp=run-preset-ab]').disabled),'ready again after '+reason);
+    closed.length=0;
+  }
+  await startStreams();
   await act('close');await poll(()=>closed.length===2,'closing the comparison cancels both requests');
-  assert.equal(requests.length,90);assert.deepEqual(answers,[]);assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
+  assert.equal(requests.length,95);assert.deepEqual(answers,[]);assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
   assert.equal(active(await state()),undefined);assert.ok(active(beforeLive));
   await run(async doc=>{
     const library=TAStore.emptyLibrary();library.chatPresets=[doc];
@@ -696,7 +758,7 @@ app.whenReady().then(async()=>{
   },active(beforeLive));
   assert.ok(await run(()=>document.querySelector('[data-cp=prescribe]') && !document.querySelector('[data-cp=preset-ab]')),
     'another library cannot see the previous pair even for the same preset ID');
-  console.log('Prescribe, read-only navigation, source privacy, advisor, exact undo and frozen A/B after edit and deletion passed in six locales. 30 additional loopback requests, including both cancelled streams.');
+  console.log('Prescribe, read-only navigation, source privacy, stable advisor order, exact undo and frozen A/B after edit and deletion passed in six locales. 35 additional loopback requests, including both streams cancelled on lock, context shrink and close.');
 
   console.log('Six localized role hints, empty-role splits and both cleanup choices with unrelated legacy mode conflicts passed, including exact undo. 6 loopback requests.');
   console.log('Revisions: six modes in six locales at 390/1440, 24 loopback requests, local sizes, selective edits, shared split, both reference choices and exact undo.');

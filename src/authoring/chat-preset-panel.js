@@ -50,13 +50,16 @@
     const node=authored?raw('span',text,'cp-badge'+(kind?' is-'+kind:'')):el('span','cp-badge'+(kind?' is-'+kind:''),text);
     return node;
   }
-  function action(key,title,fn,primary=false){
+  function action(key,title,fn,primary=false,canRun){
     const btn=el('button','btn btn-small'+(primary?' btn-primary':''),t(title));
     btn.type='button';btn.dataset.cp=key;
     btn.onclick=async()=>{
       if(btn.disabled)return;
       btn.disabled=true;
-      try{await fn();}catch(error){warn(error);}finally{btn.disabled=false;}
+      try{await fn();}catch(error){warn(error);}finally{
+        // Readiness can change while a request is in flight.
+        btn.disabled=canRun?!canRun():false;
+      }
     };
     return btn;
   }
@@ -95,7 +98,7 @@
     dialog.onclose=dismiss;
     document.body.append(dialog);dialog.showModal();
     function notice(message){status.hidden=false;status.textContent=message;dialog.scrollTop=0;}
-    function button(key,title,fn,primary=false){
+    function button(key,title,fn,primary=false,canRun){
       return action(key,title,async()=>{
         if(dialog.getAttribute('aria-busy')==='true')return;
         status.hidden=true;
@@ -104,7 +107,7 @@
           await fn();
         }catch(error){notice(textError(error));}
         finally{body.inert=false;dialog.setAttribute('aria-busy','false');}
-      },primary);
+      },primary,canRun);
     }
     return {dialog,body,notice,button,signal:abort.signal,close:dismiss};
   }
