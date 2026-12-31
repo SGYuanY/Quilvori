@@ -138,6 +138,7 @@
                 protocol: text(raw.protocol, 60), scope: text(raw.scope, 3200),
                 reasoning: text(raw.reasoning, 6000, true), output: text(raw.output, 4000, true), error: text(raw.error, 1600, true),
                 usage: text(raw.usage, 360), settings: raw.settings === true, read: raw.read === true,
+                ...(raw.emptyReason === 'reasoning' && { emptyReason: 'reasoning' }),
                 ...(Array.isArray(raw.models) ? { models: cleanModels(raw.models, keys) } :
                     raw.catalogOmitted === true ? { catalogOmitted: true } : {}),
                 ...(typeof raw.syncRevision === 'string' && /^[a-f0-9]{64}$/i.test(raw.syncRevision)
@@ -238,7 +239,8 @@
                 model: record.model ?? old?.model, protocol: record.protocol ?? old?.protocol,
                 scope: record.scope ?? old?.scope, reasoning: record.reasoning ?? old?.reasoning, output: record.output ?? old?.output,
                 error: record.error ?? old?.error, usage: record.usageStats ?? record.usage ?? old?.usage,
-                settings: failed && (!record.errorCode || /request|http|network|timeout|protocol|config|connect|auth|budget/i.test(record.errorCode) ||
+                emptyReason: record.emptyReason,
+                settings: failed && (record.emptyReason === 'reasoning' || !record.errorCode || /request|http|network|timeout|protocol|config|connect|auth|budget/i.test(record.errorCode) ||
                     Number(record.httpStatus) >= 400), read: old?.status === status && old.read }, extraKeys);
         }
         function mark(id) {
@@ -7410,7 +7412,12 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       else ui().toast(tr('资料库已变化，请重新打开。'), {kind:'warning'});
     };
     const settings = inner.querySelector('[data-message-settings]'); settings.hidden = !row.settings;
-    settings.onclick = () => { close(); ui().openSettings({returnFocus:shell}); };
+    settings.onclick = () => {
+      close();
+      const reasoning=row.emptyReason==='reasoning';
+      const target=reasoning && root.NIJANModel?.history?.().find(task=>task.id===row.taskId);
+      ui().openSettings({returnFocus:shell,...(reasoning && {focus:'set-reasoning',profileId:target?.profileId})});
+    };
   }
   function paint() {
     const counts = store().counts();

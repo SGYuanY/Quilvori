@@ -8,7 +8,7 @@
     id: string; createdAt: string; category: Category; severity: Severity; event: string;
     title: string; summary: string; detail: string; route: string; work?: Work; taskId: string;
     status: string; phase: string; profileName:string; provider:string; model: string; protocol: string; scope: string; reasoning: string;
-    output: string; error: string; usage: string; settings: boolean; read: boolean;
+    output: string; error: string; usage: string; settings: boolean; read: boolean; emptyReason?:'reasoning';
     models?: string[]; catalogOmitted?: boolean; syncRevision?: string; syncChanges?: string;
   };
   type Input = Partial<Record<keyof Message, unknown>>;
@@ -139,6 +139,7 @@
         protocol: text(raw.protocol, 60), scope: text(raw.scope, 3200),
         reasoning: text(raw.reasoning, 6000, true), output: text(raw.output, 4000, true), error: text(raw.error, 1600, true),
         usage: text(raw.usage, 360), settings: raw.settings === true, read: raw.read === true,
+        ...(raw.emptyReason==='reasoning' && {emptyReason:'reasoning' as const}),
         ...(Array.isArray(raw.models) ? {models:cleanModels(raw.models, keys)} :
           raw.catalogOmitted === true ? {catalogOmitted:true} : {}),
         ...(typeof raw.syncRevision === 'string' && /^[a-f0-9]{64}$/i.test(raw.syncRevision)
@@ -224,7 +225,8 @@
         model: record.model ?? old?.model, protocol: record.protocol ?? old?.protocol,
         scope: record.scope ?? old?.scope, reasoning: record.reasoning ?? old?.reasoning, output: record.output ?? old?.output,
         error: record.error ?? old?.error, usage: record.usageStats ?? record.usage ?? old?.usage,
-        settings: failed && (!record.errorCode || /request|http|network|timeout|protocol|config|connect|auth|budget/i.test(record.errorCode) ||
+        emptyReason:record.emptyReason,
+        settings: failed && (record.emptyReason==='reasoning' || !record.errorCode || /request|http|network|timeout|protocol|config|connect|auth|budget/i.test(record.errorCode) ||
           Number(record.httpStatus) >= 400), read: old?.status === status && old.read}, extraKeys);
     }
     function mark(id?: string) {

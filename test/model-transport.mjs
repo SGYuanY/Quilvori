@@ -404,12 +404,12 @@ async function withClock(run) {
     }
     now=end;await settle();
   }
-  try { await run({advance,settle}); }
+  try { await run({advance,settle,pendingTimers:()=>timers.size}); }
   finally {ctx.setTimeout=setTimeout;ctx.clearTimeout=clearTimeout;ctx.Date=Date;}
 }
-function heldResponse(type = 'text/event-stream', status = 200) {
+function heldResponse(type = 'text/event-stream', status = 200, onCancel) {
   let writer, cancelled = false;
-  const reader = new ReadableStream({start(controller) { writer = controller; },cancel() { cancelled=true; }});
+  const reader = new ReadableStream({start(controller) { writer = controller; },cancel() { cancelled=true;onCancel?.(); }});
   return {
     response:new Response(reader,{headers:{'content-type':type},status}),
     send:text=>writer.enqueue(new TextEncoder().encode(text)),
@@ -514,6 +514,140 @@ await test('M05 only the Chat accounting deadline can discard an unfinished usag
       await advance(last().idleMs);await rejected;
     });
   } finally { model.save(original); }
+});
+await test('Chat SSE and NDJSON trailer clocks ignore heartbeats and cap payload progress at five seconds',async()=>{
+  const original=model.load();model.save({protocol:'chat'});
+  try {
+    await withClock(async({advance,settle,pendingTimers})=>{
+      for(const ndjson of [false,true]){
+        const frame=value=>ndjson?JSON.stringify(value)+'\n':'data: '+JSON.stringify(value)+'\n\n';
+        const prefix=ndjson?'':'data: ';
+        const usage=frame({choices:[],usage:{completion_tokens:7}});
+        for(const end of ['stop','refusal','length']){
+          const stopped=frame({choices:[end==='refusal'?{delta:{refusal:'Refused'}}:
+            {delta:{content:'Original'},finish_reason:end}]});
+          const extra=end==='stop'?'':frame({choices:[{delta:{content:'Must not be appended'}}]});
+          const heartbeats=ndjson?['\r\n',' \t\n']:[': keep-alive\n\n','\n',' \t\r\n','data:\n\n','data:  \t \n\n',
+            'event: ping\n\n','id: 9\nretry: 1500\n\n'];
+          for(const mode of [...heartbeats,'drip','abort']){
+            const wire=heldResponse(ndjson?'application/x-ndjson':'text/event-stream');
+            const user=new AbortController();let calls=0;
+            ctx.fetch=async()=>{calls++;return wire.response;};
+            const job=model.testMessage('Trailer',{signal:user.signal});
+            const code=mode==='abort'?'cancelled':end==='refusal'?'safety-blocked':end==='length'?'incomplete-output':'';
+            const result=code?assert.rejects(job,{code}):job;
+            await settle();
+            wire.send(stopped+extra+usage);
+            if(mode==='drip'){
+              for(const part of [prefix+'{"choices":[],"usage":','{"total_tokens":','1']){
+                await advance(1500);wire.send(part);
+              }
+              await advance(499);
+            }else{
+              await advance(1000);
+              const bytes=last().bytesReceived;
+              wire.send(mode==='abort'?prefix+'{"usage":':mode);
+              await settle();
+              assert.ok(last().bytesReceived>bytes);
+              assert.equal(last().lastActivityAt,ctx.Date.now());
+              await advance(999);
+            }
+            assert.equal(wire.cancelled,false,end+' '+mode);
+            if(mode==='abort')user.abort();else await advance(1);
+            assert.equal(wire.cancelled,true,end+' '+mode);
+            if(code)await result;else assert.equal(await result,'Original');
+            assert.equal(last().status,mode==='abort'?'cancelled':code?'error':'received_raw');
+            assert.equal(last().output,end==='refusal'?'':'Original');
+            if(end!=='refusal')assert.equal(last().usage.completion_tokens,7);
+            assert.equal(calls,1);assert.equal(pendingTimers(),0);
+          }
+        }
+      }
+    });
+  } finally {model.save(original);}
+});
+await test('only newly arrived payload bytes renew split trailers and natural EOF still validates JSON',async()=>{
+  const original=model.load();model.save({protocol:'chat'});
+  try {
+    await withClock(async({advance,settle,pendingTimers})=>{
+      for(const ndjson of [false,true]){
+        const prefix=ndjson?'':'data: ',stopped=ndjson?chatData({content:'OK'},'stop').slice(6):chatData({content:'OK'},'stop');
+        for(const mode of ['complete','malformed','whitespace','partial']){
+          const wire=heldResponse(ndjson?'application/x-ndjson':'text/event-stream');
+          ctx.fetch=async()=>wire.response;
+          const job=model.testMessage('Trailer EOF');
+          const checked=mode==='malformed'?assert.rejects(job,{code:'protocol-error'}):job;
+          await settle();wire.send(stopped);
+          await advance(1500);wire.send(prefix+'{"choices":[],"usage":');
+          await advance(1500);assert.equal(wire.cancelled,false);
+          if(mode==='complete')wire.send('{"total_tokens":9}}');
+          if(mode==='partial')wire.send('{"total_tokens":');
+          if(mode==='whitespace')wire.send('   ');
+          if(mode==='complete' || mode==='malformed')wire.close();
+          else{
+            await advance(mode==='partial'?1999:499);
+            assert.equal(wire.cancelled,false);
+            await advance(1);assert.equal(wire.cancelled,true);
+          }
+          if(mode==='malformed')await checked;else assert.equal(await checked,'OK');
+          assert.equal(last().usage?.total_tokens,mode==='complete'?9:undefined);
+          assert.equal(pendingTimers(),0);
+        }
+      }
+      // A split data: prefix is not a payload. The JSON fragment after it is.
+      for(const progress of [false,true]){
+        const wire=heldResponse();ctx.fetch=async()=>wire.response;
+        const job=model.testMessage('SSE split');
+        await settle();wire.send(chatData({content:'OK'},'stop')+'da');
+        await advance(1500);wire.send(progress?'ta: {"usage":':'ta:   ');
+        await advance(500);assert.equal(wire.cancelled,!progress);
+        if(progress){await advance(1000);wire.send('{"total_tokens":6}}\r\n\r\n');wire.close();}
+        assert.equal(await job,'OK');assert.equal(last().usage?.total_tokens,progress?6:undefined);
+      }
+    });
+  } finally {model.save(original);}
+});
+await test('user cancellation wins even when it arrives during trailer expiry',async()=>{
+  const original=model.load();model.save({protocol:'chat'});
+  try{
+    await withClock(async({advance,pendingTimers})=>{
+      for(const terminal of [chatData({content:'OK'},'stop'),chatData({refusal:'No'}),chatData({content:'Cut'},'length')]){
+        const user=new AbortController();let stops=0;
+        const wire=heldResponse('text/event-stream',200,()=>{stops++;user.abort();});
+        ctx.fetch=async()=>wire.response;
+        const checked=assert.rejects(model.testMessage('Cancel',{signal:user.signal}),{name:'AbortError',code:'cancelled'});
+        wire.send(terminal);
+        await advance(2000);await checked;
+        assert.equal(last().status,'cancelled');assert.equal(stops,1);assert.equal(pendingTimers(),0);
+      }
+    });
+  }finally{model.save(original);}
+});
+await test('a protocol fallback clears the old trailer and a short request budget caps both timers',async()=>{
+  await withClock(async({advance,settle,pendingTimers})=>{
+    const wire=heldResponse(),providers=ctx.TAModelProviders;
+    let stale=0,calls=0;
+    const host=vm.createContext({...ctx,localStorage:{getItem:key=>key==='nijan-model'?
+      JSON.stringify({...model.load(),protocol:'auto'}):null},TAModelProviders:{...providers,
+      request:async()=>++calls===1?json({error:{message:'Not found'}},404):wire.response,
+      async errorDetail(response,activity,config){
+        const detail=await providers.errorDetail(response,activity,config);
+        // Simulate an adapter that armed an optional read before falling back.
+        activity.waitForTrailer(()=>stale++);
+        return detail;
+      },
+    }});
+    host.globalThis=host;
+    vm.runInContext(fs.readFileSync(new URL('../js/model.js',import.meta.url),'utf8'),host);
+    const pending=host.NIJANModel.complete([{role:'user',content:'Retry'}],{timeoutMs:800});
+    await settle();assert.equal(calls,2);
+    await advance(600);wire.send(chatData({content:'OK'},'stop'));
+    await advance(600);wire.send('data: {"usage":');
+    await advance(199);assert.equal(wire.cancelled,false);
+    await advance(1);assert.equal(wire.cancelled,true);
+    assert.equal((await pending).text,'OK');
+    assert.equal(stale,0);assert.equal(pendingTimers(),0);
+  });
 });
 await test('long reasoning exceeds the old three-minute deadline and completes at the protocol boundary',async()=>{
   model.save({protocol:'responses'});

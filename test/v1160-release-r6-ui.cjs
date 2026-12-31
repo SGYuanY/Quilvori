@@ -587,6 +587,67 @@ suite('v1160-release-r6', async ({win, open, run, wait, click, input}) => {
     assert.doesNotMatch(lastError, /pair\.invalidValue/);
     assert.match(lastError, /模型建议清空栏位/);
 
+    // A thought-only failure has no continuation. Both the live workbench and
+    // its history should edit the one-off B profile without another request.
+    const priorModel=await selection(mainModel), beforeThought=requests.length;
+    await run(async id=>{NIJANModel.save({reasoningEffort:'high'},id);await NIJANModel.flushCredentials();},backupId);
+    await select(mainModel,backupId);
+    responses.push({choices:[{message:{reasoning_content:'Plan only',content:''},finish_reason:'length'}]});
+    await click('[data-pair-action=revise]');
+    await wait(()=>!NIJANStudio.running() && !!document.querySelector('[data-failed-recovery] [data-lower-effort]'),'reasoning-only actions');
+    assert.equal(requests.length,beforeThought+1);
+    assert.equal(requests.at(-1).model,'writer-backup');
+    const thought=await run(()=>{
+      const record=NIJANModel.history().at(-1);
+      const row=JSON.parse(sessionStorage.getItem(TASystemMessages.key)).find(item=>item.taskId===record.id);
+      return {id:record.id,profile:record.profileId,empty:record.emptyReason,code:record.errorCode,
+        recovery:!!record.recovery,message:row.id,settings:row.settings,storedTarget:Object.hasOwn(row,'profileId')};
+    });
+    assert.equal(thought.profile,backupId);assert.equal(thought.empty,'reasoning');
+    assert.equal(thought.code,'incomplete-output');assert.equal(thought.recovery,false);
+    assert.ok(thought.settings && !thought.storedTarget);
+    const checkFocus=async field=>{
+      await wait(id=>document.activeElement?.id===id,'targeted field '+field,field);
+      assert.equal(await selection('#model-id'),'writer-backup');
+      await closeSettings();
+    };
+    await click('.toast-error[data-message-id="'+thought.message+'"] .toast-action:not([data-toast-details])');
+    await checkFocus('set-reasoning');
+    await run(id=>TASystemMessagePanel.open(id),thought.message);
+    await click('[data-message-card][data-expanded=true] [data-message-settings]');
+    await checkFocus('set-reasoning');
+    await click('[data-failed-recovery] [data-open-output-settings]');
+    await checkFocus('model-max-output');
+    await showHistory(thought.id);
+    const wording=new Set();
+    for(const lang of ['en','ja','ru','ko','th','zh']){
+      const labels=await run(lang=>{
+        TAI18n.save({lang});window.dispatchEvent(new Event('nijan-task'));
+        const host=document.querySelector('[data-task-recovery] [data-reasoning-recovery]');
+        return [host.querySelector('p').textContent,host.querySelector('[data-lower-effort]').textContent,
+          host.querySelector('[data-open-reasoning-settings]').textContent,host.querySelector('[data-open-output-settings]').textContent];
+      },lang);
+      assert.ok(labels.every(label=>label && !/\{level\}|undefined|model\./.test(label)));
+      assert.match(labels[1],/medium/);
+      if(lang==='zh')assert.match(labels[0],/用尽.*上限.*正文/);
+      wording.add(labels.join('|'));
+    }
+    assert.equal(wording.size,6);
+    await click('[data-task-recovery] [data-open-reasoning-settings]');
+    await checkFocus('set-reasoning');
+    await showHistory(thought.id);
+    await click('[data-task-recovery] [data-lower-effort="medium"]');
+    await wait(()=>[...document.querySelectorAll('.toast-message')].some(el=>/已将推理强度设为.*medium.*手动重试/.test(el.textContent)),'saved local effort');
+    assert.deepEqual(await run(id=>[NIJANModel.load(id).reasoningEffort,NIJANModel.load().reasoningEffort,
+      NIJANModel.profiles().find(p=>p.active).id,NIJANModel.history().at(-1).reasoningEffort,
+      document.querySelector('[data-failed-recovery] [data-lower-effort]')?.dataset.lowerEffort],backupId),
+      ['medium','none',primaryId,'high','low']);
+    await run(async id=>{NIJANModel.save({reasoningEffort:'none'},id);await NIJANModel.flushCredentials();},backupId);
+    assert.equal(await run(()=>!!document.querySelector('[data-task-recovery] [data-lower-effort]')),false);
+    await select(mainModel,priorModel);
+    assert.equal(requests.length,beforeThought+1);
+    console.log('Reasoning-only length stop: six locales, targeted settings and lower effort on B, no automatic retry.');
+
     // R8: a history choice of '' overrides an explicit B, including across a settings repaint.
     const cutOnBackup = async name => {
       responses.push(chat(cutPrefix.replace('Velvet Court', name), 'length'));

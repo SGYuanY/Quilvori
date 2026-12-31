@@ -192,6 +192,30 @@ test('Studio offers the failed profile window setting only when budget preflight
   }
 });
 
+test('reasoning-only failures offer the actual profile in Studio and a settings route in system messages',async()=>{
+  const {env,history}=fixture();
+  let toast,opened,record;
+  Object.assign(env.TAUI,{toast:(_,options)=>{toast=options;},openSettings:opts=>{opened=opts;}});
+  Object.assign(env,{TALibraryDB:{identity:()=>'lib'},sessionStorage:{setItem(){}},queueSession(){},
+    document:{getElementById:()=>null,querySelectorAll:()=>[]},NIJANModel:{recordFor:()=>record}});
+  const execute=vm.runInContext('const root=globalThis;\n'+read('src/studio/state.js')+
+    '\nstudioSession.state={...initial(),mode:"edit"};execute',env);
+  for(const code of ['empty-output','incomplete-output']){
+    record={id:code,status:'error',errorCode:code,profileId:'specific',emptyReason:'reasoning',output:'',reasoning:'Plan'};
+    const row=history.task(record);
+    assert.equal(row.settings,true);
+    assert.equal(JSON.stringify(row).includes('specific'),false);
+    await execute('Review',()=>{throw Object.assign(Error('Plan'),{code});},'','other');
+    assert.equal(toast.settings,true);assert.equal(toast.action.label,'调整推理强度');
+    toast.action.onClick();
+    assert.deepEqual(plain(opened),{focus:'set-reasoning',profileId:'specific'});
+  }
+  record=undefined;
+  await execute('Review',()=>{throw Object.assign(Error('Plan'),{suggestLowerEffort:true});},'','other');
+  toast.action.onClick();assert.deepEqual(plain(opened),{focus:'set-reasoning',profileId:'other'});
+  assert.equal(history.task({id:'bad',status:'error',errorCode:'bad-output'}).settings,false);
+});
+
 test('R10-P3-01 pending refine receipts settle independently of the shared active session pointer', async () => {
   for (const scenario of ['background', 'active', 'changed-before', 'changed-during']) {
     const {env, lib} = fixture(), pointer = 'quilvori.creation.active.v1', receipts = new Map();
@@ -498,6 +522,8 @@ test('R6 Fix 5: all new user-facing phrases have six matching translations with 
     '跟随接口',
     '快捷填入单次最大输出',
     '调整单次最大输出',
+    '调整推理强度',
+    '推理已用尽本次输出上限，没有生成正文。请降低推理强度或提高单次最大输出后手动重试。',
     '留空时由模型接口按原生上限输出；遇到截断可手动设为 32768 / 65536 或点下方快捷值。',
     '续写模型',
     '本轮续写未成功，已保留上一轮可恢复成果。可更换模型继续补全，或直接抢救已完成部分为草稿。',
@@ -514,6 +540,9 @@ test('R6 Fix 5: all new user-facing phrases have six matching translations with 
   const tpl = templates['model.editingTargetProfile'];
   assert.ok(tpl, 'Missing template: model.editingTargetProfile');
   for (const lang of ['zh', 'en', 'ja', 'ru', 'ko', 'th']) {
+    for(const key of ['model.lowerEffort','model.effortLowered']){
+      assert.deepEqual(templates[key][lang].match(/\{[^}]+\}/g),['{level}'],key+' '+lang);
+    }
     assert.ok(typeof tpl[lang] === 'string' && tpl[lang].includes('{name}'), `Missing {name} in ${lang}`);
   }
 });

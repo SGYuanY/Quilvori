@@ -17,6 +17,20 @@ var TAModelProviders;
     ]);
     TAModelProviders.protocols = Object.freeze(['auto', 'responses', 'chat', 'gemini', 'anthropic', 'cohere']);
     TAModelProviders.efforts = Object.freeze(['auto', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+    // The settings list is ordered from least to most reasoning after auto.
+    // Auto has no known budget, so never suggest more than low for it.
+    function nextLowerEffort(current, protocol, supported = []) {
+        const start = current === 'auto' ? TAModelProviders.efforts.indexOf('low') : TAModelProviders.efforts.indexOf(current) - 1;
+        for (let i = start; i > 0; i--) {
+            const level = TAModelProviders.efforts[i];
+            if (protocol === 'cohere' && level !== 'none')
+                continue;
+            if (!supported.length || supported.includes(level))
+                return level;
+        }
+        return null;
+    }
+    TAModelProviders.nextLowerEffort = nextLowerEffort;
     TAModelProviders.defaults = Object.freeze({
         providerId: 'custom', allowEmptyKey: false, useDesktopProxy: true, customHeaders: Object.freeze([]),
         vertexAuthMode: 'express', vertexRegion: 'global', vertexProjectId: '', vertexServiceAccount: '',
@@ -1000,7 +1014,11 @@ var TAModelProviders;
         if (!reader)
             return;
         const decoder = new TextDecoder();
-        const cancel = () => { void reader.cancel().catch(() => { }); };
+        let cancelled = false;
+        const cancel = () => { if (!cancelled) {
+            cancelled = true;
+            void reader.cancel().catch(() => { });
+        } };
         activity.signal.addEventListener('abort', cancel, { once: true });
         try {
             while (true) {
@@ -1410,7 +1428,7 @@ var TAModelProviders;
             catch (error) {
                 // Only the optional accounting frame may be cut short by our own deadline.
                 // Natural EOF, provider errors and partial content still fail closed.
-                if (trailerExpired && (!type || type === 'message' || type === 'usage') &&
+                if (trailerExpired && chatStopped && (!type || type === 'message' || type === 'usage') &&
                     (/"usage"\s*:|"choices"\s*:\s*\[\s*\]/.test(raw) || (type === 'usage' && raw.startsWith('{'))) &&
                     !/"(?:error|finish_reason|delta|message|type)"\s*:|"choices"\s*:\s*\[\s*\{/.test(raw))
                     return;
@@ -1496,6 +1514,10 @@ var TAModelProviders;
         }
         // A CR/LF pair may straddle reads, and one SSE event can have multiple data lines.
         await readBody(response, activity, (part, eof, endRead) => {
+            if (trailerExpired && !eof)
+                return false;
+            const waiting = choiceFinished || !!refusal;
+            let payload = false;
             if (skipLF && part) {
                 if (part[0] === '\n')
                     part = part.slice(1);
@@ -1504,8 +1526,14 @@ var TAModelProviders;
             buffer += part;
             let start = 0;
             for (let i = scanned; i < buffer.length; i++) {
-                if (buffer[i] !== '\n' && buffer[i] !== '\r')
+                if (buffer[i] !== '\n' && buffer[i] !== '\r') {
+                    // Count only new nonblank payload characters, even before the line
+                    // ends. A split SSE prefix, comments and field headers do not count.
+                    if (waiting && !payload && (ndjson || (i >= start + 5 && buffer.startsWith('data:', start))) &&
+                        /\S/.test(buffer[i]))
+                        payload = true;
                     continue;
+                }
                 line(buffer.slice(start, i));
                 if (finished)
                     return true;
@@ -1525,13 +1553,18 @@ var TAModelProviders;
                 if (!finished)
                     line('');
             }
-            if (!eof && (choiceFinished || refusal) && !finished)
-                activity.waitForTrailer?.(() => {
-                    trailerExpired = chatStopped;
-                    endRead();
-                });
+            if (!eof && !finished) {
+                if (payload)
+                    activity.trailerProgress?.();
+                if (!waiting && (choiceFinished || refusal))
+                    activity.waitForTrailer?.(() => {
+                        trailerExpired = true;
+                        endRead();
+                    });
+            }
             return finished;
         }, interrupted).catch(error => { throw !activity.signal.aborted && (refusal || truncation) || error; });
+        activity.signal.throwIfAborted();
         if (refusal || truncation)
             throw refusal || truncation;
         if (!finished && !choiceFinished)
@@ -1706,6 +1739,13 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
   const languages=['zh','en','ja','ru','ko','th'];
   const row=values=>Object.fromEntries(languages.map((lang,i)=>[lang,values[i]]));
   const phrases=[
+    ['调整推理强度','Adjust reasoning effort','推論強度を調整','Настроить уровень рассуждений','추론 강도 조정','ปรับระดับการให้เหตุผล'],
+    ['推理已用尽本次输出上限，没有生成正文。请降低推理强度或提高单次最大输出后手动重试。',
+      'Reasoning used the entire output limit before the model could write an answer. Lower reasoning effort or raise the maximum output, then retry manually.',
+      '推論で今回の出力上限に達し、本文が生成されませんでした。推論強度を下げるか、1 回の最大出力を増やしてから手動で再試行してください。',
+      'Весь лимит вывода ушёл на рассуждения, и модель не успела написать ответ. Снизьте уровень рассуждений или увеличьте лимит вывода за запрос, затем повторите запрос вручную.',
+      '추론에 이번 출력 한도를 모두 사용해 본문이 생성되지 않았습니다. 추론 강도를 낮추거나 1회 최대 출력량을 늘린 뒤 직접 다시 시도하세요.',
+      'โมเดลใช้โควตาเอาต์พุตทั้งหมดในการให้เหตุผล จึงไม่ได้เขียนคำตอบ โปรดลดระดับการให้เหตุผลหรือเพิ่มขีดจำกัดเอาต์พุตต่อครั้ง แล้วลองอีกครั้งด้วยตนเอง'],
     ['接口拒绝了试聊采样参数，已移除该参数重试。','The provider rejected a playtest sampling option. Retried without it.','試しチャットのサンプリング設定が拒否されたため、その項目を除いて再試行しました。','Сервис отклонил параметр сэмплирования пробного диалога. Запрос повторён без него.','서비스가 테스트 채팅 샘플링 옵션을 거부하여 해당 옵션을 빼고 다시 요청했습니다.','บริการปฏิเสธพารามิเตอร์สุ่มตัวอย่างในการทดลองแชต จึงลองอีกครั้งโดยตัดพารามิเตอร์นั้นออก'],
     ["手动设置","Manual setting","手動設定","Вручную","수동 설정","กำหนดเอง"],
     ["接口目录上报","Model catalog","モデル一覧の報告値","Каталог моделей","모델 목록 보고값","ข้อมูลจากรายการโมเดล"],
@@ -1780,6 +1820,8 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
     ['建议在模型设置中降低推理强度（如改为“低”或“关闭”）后重试。','Try lowering Reasoning Effort (e.g. to Low or Off) in Model Settings and retry.','モデル設定で推論強度を下げる（「低」または「オフ」など）してから再試行してください。','Попробуйте снизить уровень рассуждений (например, до «Низкий» или «Выкл») в настройках модели и повторите запрос.','모델 설정에서 추론 강도를 낮춘 뒤(예: 낮음 또는 끄기) 다시 시도해 보세요.','ลองลดระดับการให้เหตุผลในตั้งค่าโมเดล (เช่น เป็น ต่ำ หรือ ปิด) แล้วลองใหม่อีกครั้ง'],
   ];
   const templates={
+    'model.lowerEffort':row(['一键降低推理强度（设为 {level}）','Lower reasoning effort to {level}','推論強度を {level} に下げる','Снизить уровень рассуждений до {level}','추론 강도를 {level}(으)로 낮추기','ลดระดับการให้เหตุผลเป็น {level}']),
+    'model.effortLowered':row(['已将推理强度设为 {level}，可手动重试。','Reasoning effort is now {level}. You can retry manually.','推論強度を {level} に変更しました。手動で再試行できます。','Уровень рассуждений изменён на {level}. Теперь можно повторить запрос вручную.','추론 강도를 {level}(으)로 설정했습니다. 직접 다시 시도할 수 있습니다.','ตั้งระดับการให้เหตุผลเป็น {level} แล้ว คุณลองอีกครั้งได้ด้วยตนเอง']),
     'model.batchBudget':row(["生效输出上限 {limit} Token（{source}）· 思考预留 {thinking} · 单批安全正文预算 {safe} Token","Output limit {limit} tokens ({source}) · Reasoning reserve {thinking} · Safe text budget per batch {safe} tokens","出力上限 {limit} トークン（{source}）· 推論用 {thinking} · 1 回の安全な本文予算 {safe} トークン","Лимит вывода {limit} токенов ({source}) · Резерв на рассуждения {thinking} · Бюджет текста на этап {safe} токенов","출력 상한 {limit} 토큰({source}) · 추론 예비량 {thinking} · 배치당 안전 본문 예산 {safe} 토큰","ขีดจำกัดเอาต์พุต {limit} โทเคน ({source}) · สำรองสำหรับการคิด {thinking} · งบข้อความต่อชุด {safe} โทเคน"]),
     'model.estimatedPeak':row(["约 {count} Token。仅用于规划分批，不限制实际请求上限。","About {count} tokens. Used only for batch planning. The request limit stays unchanged.","約 {count} トークン。分割の目安で、リクエスト上限は変わりません。","Около {count} токенов. Только для планирования этапов. Лимит запросов не меняется.","약 {count}토큰. 분할 계획에만 사용하며 요청 한도는 바뀌지 않습니다.","ประมาณ {count} โทเคน ใช้วางแผนการแบ่งชุดเท่านั้น ขีดจำกัดคำขอยังคงเดิม"]),
     'model.observedPeak':row(["本会话截断峰值为 {count} Token。仅在内存中保留，更换模型、地址或手动上限后重置。","Truncation peak this session · {count} tokens. Kept in memory only and reset when the model, endpoint or manual limit changes.","今回の切り詰め時の最大値は {count} トークンです。メモリ上のみに保持し、モデル・接続先・手動上限の変更で消去します。","Максимум при обрыве за сеанс · {count} токенов. Хранится только в памяти и сбрасывается при смене модели, адреса или ручного лимита.","이번 세션에서 잘린 최대 출력은 {count} 토큰입니다. 메모리에만 유지되며 모델, 주소 또는 수동 한도 변경 시 초기화됩니다.","ค่าสูงสุดเมื่อคำตอบถูกตัดในเซสชันนี้คือ {count} โทเคน เก็บในหน่วยความจำเท่านั้นและรีเซ็ตเมื่อเปลี่ยนโมเดล ที่อยู่ หรือขีดจำกัดที่ตั้งเอง"]),

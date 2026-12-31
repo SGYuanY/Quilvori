@@ -226,7 +226,12 @@
       else ui().toast(tr('资料库已变化，请重新打开。'), {kind:'warning'});
     };
     const settings = inner.querySelector('[data-message-settings]'); settings.hidden = !row.settings;
-    settings.onclick = () => { close(); ui().openSettings({returnFocus:shell}); };
+    settings.onclick = () => {
+      close();
+      const reasoning=row.emptyReason==='reasoning';
+      const target=reasoning && root.NIJANModel?.history?.().find(task=>task.id===row.taskId);
+      ui().openSettings({returnFocus:shell,...(reasoning && {focus:'set-reasoning',profileId:target?.profileId})});
+    };
   }
   function paint() {
     const counts = store().counts();

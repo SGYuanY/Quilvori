@@ -621,21 +621,21 @@ function createStudioState(ctx) {
       if (active()) {
         if(error.code==='needs-input')status('studio.needsInput',{question:error.message});
         else status(error.message);
-        const record=root.NIJANModel.recordFor?.(signal);
+        const record=root.NIJANModel.recordFor?.(signal),t=UI().t;
         if(record){data().failedRecordId=record.id;if(record.recovery){data().recoveryRecordId=record.id;data().recoveryPreserved=false;}}
         const budget=/^budget-(?:uncertain|exceeded)$/.test(error?.code) && !record?.output && !record?.reasoning;
-        UI().toast(statusText(),{kind:'error',taskId:record?.id,settings:budget,action:budget
-          ? {label:UI().t('打开模型设置'),onClick:()=>UI().openSettings({focus:'model-window',profileId})}
-          : record && {label:UI().t('原始结果（排查用）'),onClick:()=>openTaskReply(record.id)}});
+        const reasoning=error.suggestLowerEffort || (record?.emptyReason==='reasoning' && !record.output?.trim());
+        const focus=reasoning?'set-reasoning':budget?'model-window':'';
+        UI().toast(statusText(),{kind:'error',taskId:record?.id,settings:!!focus,action:focus
+          ? {label:t(reasoning?'调整推理强度':'打开模型设置'),onClick:()=>UI().openSettings({focus,profileId:record?.profileId ?? profileId})}
+          : record && {label:t('原始结果（排查用）'),onClick:()=>openTaskReply(record.id)}});
         if (error.code === "needs-input") {
           if (startMode === "create") {
             if(root.TAStore.idKey(s.creationBatchId)===root.TAStore.idKey(historyBatch))rememberCreation("assistant", error.message);
-          } else
-            data().history.push({
-              role: "assistant",
-              scope: startScope,
-              text: error.message,
-            });
+          } else data().history.push({
+            role: "assistant", scope: startScope,
+            text: error.message,
+          });
         }
       }
     } finally {

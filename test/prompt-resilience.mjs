@@ -43,7 +43,7 @@ function fixture(config = {}) {
       },
     },
     fetch: async (url, init) => {
-      calls.push({url, headers: init.headers, body: JSON.parse(init.body)});
+      calls.push({url, headers: init.headers, body: init.method==='GET'?null:JSON.parse(init.body)});
       assert.ok(queue.length, 'unexpected model HTTP request');
       const next = queue.shift();
       if (next instanceof Error) throw next;
@@ -184,6 +184,76 @@ test('Stage 0: thinking-model output budget floors prevent 2048 truncation acros
       /接口只返回了推理，没有写作正文/.test(err.message) && /降低推理强度/.test(err.message),
   );
   assert.equal(reasoningOnly.last().emptyReason, 'reasoning');
+  assert.equal(reasoningOnly.calls.length, 1);
+});
+
+test('a reasoning-only length stop keeps its error code and never retries a paid request', async () => {
+  for (const [protocol, payload] of [
+    ['chat', {choices:[{message:{reasoning_content:'Plan',content:'  '},finish_reason:'length'}]}],
+    ['responses', {status:'incomplete',incomplete_details:{reason:'max_output_tokens'},output:[{type:'reasoning',summary:[{text:'Plan'}]}]}],
+    ['anthropic', {content:[{type:'thinking',thinking:'Plan'}],stop_reason:'max_tokens'}],
+    ['gemini', {candidates:[{content:{parts:[{thought:true,text:'Plan'}]},finishReason:'MAX_TOKENS'}]}],
+    ['cohere', {message:{content:[{type:'thinking',thinking:'Plan'}]},finish_reason:'MAX_TOKENS'}],
+  ]) {
+    const {model,queue,calls,last}=fixture({protocol});
+    queue.push(payload);
+    await assert.rejects(model.runTask('create:character',{brief:'Harbor'}),error=>{
+      assert.equal(error.code,'incomplete-output',protocol);
+      assert.equal(error.emptyReason,'reasoning',protocol);
+      assert.equal(error.suggestLowerEffort,true,protocol);
+      assert.match(error.message,/输出上限.*正文.*降低推理强度.*提高单次最大输出/);
+      return true;
+    });
+    assert.equal(calls.length,1);
+    assert.equal(last().emptyReason,'reasoning');
+    assert.equal(last().reasoning,'Plan');
+    assert.equal(last().recovery,undefined);
+  }
+  const {model,queue,calls}=fixture();
+  for(const [content,reasoning] of [['partial','Plan'],['','']]){
+    queue.push({choices:[{message:{content,reasoning_content:reasoning},finish_reason:'length'}]});
+    await assert.rejects(model.testMessage('Control'),e=>e.code==='incomplete-output' && !e.suggestLowerEffort);
+  }
+  assert.equal(calls.length,2);
+});
+
+test('reasoning reductions use only lower catalog levels and only the original profile',async()=>{
+  const {env,model,calls,queue,chat,last}=fixture({reasoningEffort:'max'});
+  const lower=env.TAModelProviders.nextLowerEffort;
+  const levels=['max','xhigh','high','medium','low','minimal','none'];
+  for(const [i,current] of levels.entries())assert.equal(lower(current,'chat'),levels[i+1]??null);
+  assert.equal(lower('auto','chat'),'low');
+  assert.equal(lower('auto','cohere'),'none');
+  assert.equal(lower('auto','chat',['none','high','minimal']),'minimal');
+  assert.equal(lower('high','chat',['none','high','max','low']),'low');
+  assert.equal(lower('low','chat',['medium','low']),null);
+  assert.equal(lower('none','cohere'),null);
+  const active=model.profiles().find(p=>p.active).id,original=model.load(active);
+  model.newProfile('Other');
+  const id=model.profiles().find(p=>p.active).id;
+  model.save({...original,model:'other-writer',reasoningEffort:'high'},id);
+  queue.push({data:[{id:'other-writer',supported_reasoning_efforts:['none','low','high']}]});
+  await model.listModels({profileId:id});
+  model.selectProfile(active);
+  queue.push(chat('',{reasoning:'Thinking'}));
+  await assert.rejects(model.testMessage('Test',{profileId:id}),{code:'empty-output',suggestLowerEffort:true});
+  const row=last(),before=calls.length,saved=model.load(id);
+  assert.equal(row.profileId,id);
+  assert.equal(Object.hasOwn(env.TACreationRecords.portable(row),'profileId'),false);
+  let painted=0;env.NIJANStudio={paintConnection:()=>painted++};
+  assert.equal(await model.lowerReasoningEffort(row.profileId),'low');
+  await model.flushCredentials();
+  assert.ok(painted);
+  assert.deepEqual(plain(model.load(id)),{...plain(saved),reasoningEffort:'low'});
+  const disk=JSON.parse(env.localStorage.getItem('nijan-model'));
+  assert.equal(disk.active,active);
+  assert.equal(disk.profiles.find(p=>p.id===id).config.reasoningEffort,'low');
+  for(const missing of ['removed','',undefined]){
+    await assert.rejects(async()=>model.lowerReasoningEffort(missing),{code:'profile-missing',message:'本次选择的模型配置已不存在，请重新选择。'});
+  }
+  assert.deepEqual(plain(model.load()),plain(original));
+  assert.equal(row.reasoningEffort,'high');
+  assert.equal(calls.length,before);
 });
 
 test('16.5B Gemini thresholds follow the adult preference and profile, with bounded option fallback', async () => {

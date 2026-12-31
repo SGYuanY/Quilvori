@@ -492,9 +492,10 @@
   function profileRow(reg,profileId) {
     return followsActive(profileId) ? reg.active : reg.profiles.find(row=>row.id===profileId);
   }
+  const missingProfile=()=>Object.assign(new Error(tr('本次选择的模型配置已不存在，请重新选择。')),{code:'profile-missing'});
   function requireProfile(reg,profileId) {
     const row=profileRow(reg,profileId);
-    if (!row) throw Object.assign(new Error(tr('本次选择的模型配置已不存在，请重新选择。')),{code:'profile-missing'});
+    if (!row) throw missingProfile();
     return row;
   }
   function requestProfile(profileId) {
@@ -541,6 +542,24 @@
     const id=modelId(row.config);
     const report = catalogs.get(row)?.get(id) || row.models.find(m=>m.id===id) || metadata(id);
     return {...report,manual:row.config.contextWindow || 0};
+  }
+  function nextReasoningEffort(profileId) {
+    // Old portable records have no routing ID. Never infer their recipient.
+    if(followsActive(profileId))throw missingProfile();
+    const {reasoningEffort,protocol}=requireProfile(registry(),profileId).config;
+    return providers.nextLowerEffort(reasoningEffort,protocol,capabilities(profileId).efforts);
+  }
+  function lowerReasoningEffort(profileId,expected) {
+    const level=nextReasoningEffort(profileId);
+    if(!level || (expected!==undefined && expected!==level))return null;
+    save({reasoningEffort:level},profileId);
+    root.NIJANStudio?.paintConnection?.();
+    return level;
+  }
+  function reasoningAdvice(reason) {
+    return providers.isLengthStop(reason)
+      ? tr('推理已用尽本次输出上限，没有生成正文。请降低推理强度或提高单次最大输出后手动重试。')
+      : tr('接口只返回了推理，没有写作正文。')+' '+tr('建议在模型设置中降低推理强度（如改为“低”或“关闭”）后重试。');
   }
   function effectiveOutputLimit(profileId) {
     const row=profileRow(registry(),profileId);
@@ -925,24 +944,45 @@
     return [label('inputTokens',stats.inputTokens),label('cachedInputTokens',stats.cachedInputTokens),
       label('cacheWriteTokens',stats.cacheWriteTokens),label('outputTokens',stats.outputTokens)].filter(Boolean).join(' · ');
   }
-  // Each attempt permits a full wait for its first bytes. Any nonempty body chunk
-  // (including an SSE keep-alive) renews the idle window for that attempt.
+  // Keep-alives count during generation. After the terminal choice only
+  // accounting payloads can extend the short wait, up to a fixed deadline.
   function watchActivity(record, idleMs, parentSignal, publishProgress) {
     const controller = new AbortController();
     let timer, progressTimer = null, bytesThisAttempt = 0, timeoutCode = '', notifiedAt = 0, endTrailer = null;
+    let trailerDeadline = 0, trailerDue = 0;
+    const trailerIdleMs = Math.min(idleMs, 2000);
     function clearProgress() {
       if (progressTimer !== null) { clearTimeout(progressTimer); progressTimer = null; }
     }
-    function renew() {
+    function resetTimers() {
       clearTimeout(timer);
-      if (controller.signal.aborted) return;
-      if (endTrailer) { timer = setTimeout(endTrailer, Math.min(idleMs, 2000)); return; }
+      clearProgress();
+      endTrailer = null;
+      trailerDeadline = trailerDue = 0;
+    }
+    function renew() {
+      if (controller.signal.aborted || trailerDeadline) return;
+      clearTimeout(timer);
       timer = setTimeout(() => {
         timeoutCode = bytesThisAttempt ? 'idle-timeout' : 'first-byte-timeout';
         controller.abort();
       }, idleMs);
     }
-    const cancel = () => { clearProgress(); controller.abort(); };
+    function expireTrailer() {
+      const finish = endTrailer;
+      endTrailer = null;
+      clearTimeout(timer);
+      if (!controller.signal.aborted) finish?.();
+    }
+    function trailerProgress() {
+      if (!endTrailer || controller.signal.aborted) return;
+      clearTimeout(timer);
+      const now = Date.now();
+      trailerDue = Math.min(now + trailerIdleMs, trailerDeadline);
+      if (trailerDue <= now) expireTrailer();
+      else timer = setTimeout(expireTrailer, trailerDue - now);
+    }
+    const cancel = () => { resetTimers(); controller.abort(); };
     if (parentSignal?.aborted) cancel();
     else parentSignal?.addEventListener('abort', cancel, {once:true});
     return {
@@ -950,8 +990,7 @@
       get timeoutCode() { return timeoutCode; },
       begin(deferred=false) {
         controller.signal.throwIfAborted();
-        clearTimeout(timer);
-        clearProgress();
+        resetTimers();
         bytesThisAttempt = 0;
         record.phase = 'waiting';
         record.httpStatus = null;
@@ -965,7 +1004,9 @@
         bytesThisAttempt += size;
         record.bytesReceived += size;
         record.lastActivityAt = Date.now();
-        renew();
+        if (!trailerDeadline) renew();
+        // A busy stream may deliver another read before the timer gets a turn.
+        else if (endTrailer && record.lastActivityAt >= trailerDue) expireTrailer();
         if (record.phase === 'waiting') record.phase = 'receiving';
       },
       progress() {
@@ -987,16 +1028,15 @@
         }
       },
       waitForTrailer(endRead) {
-        if (endTrailer) return;
+        if (trailerDeadline || controller.signal.aborted) return;
         endTrailer = endRead;
-        // Allow a trailing usage frame without waiting indefinitely for the socket to close.
-        renew();
+        trailerDeadline = Date.now() + Math.min(idleMs, 5000);
+        trailerProgress();
       },
+      trailerProgress,
       close() {
-        clearTimeout(timer);
-        clearProgress();
         parentSignal?.removeEventListener('abort',cancel);
-        controller.abort();
+        cancel();
       },
     };
   }
@@ -1108,7 +1148,7 @@
       bytesReceived: 0,
       httpStatus: null,
       idleMs: Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : config.idleMinutes * 60000,
-      profileName: filter.strict(profile.name), provider: providers.providerLabel(providers.getProvider(config.providerId)),
+      profileId: profile.id, profileName: filter.strict(profile.name), provider: providers.providerLabel(providers.getProvider(config.providerId)),
       model: redact(config.model),
       reasoningEffort: REASONING_EFFORTS.includes(config.reasoningEffort) ? config.reasoningEffort : 'auto',
       reasoning: "",
@@ -1245,7 +1285,7 @@
         const reasoningOnly = !!record.reasoning.trim();
         record.emptyReason = reasoningOnly ? 'reasoning' : 'empty';
         const message = reasoningOnly
-          ? tr('接口只返回了推理，没有写作正文。') + ' ' + tr('建议在模型设置中降低推理强度（如改为“低”或“关闭”）后重试。')
+          ? reasoningAdvice(record.stopReason)
           : tr('模型没有返回正文，原稿已保留。');
         throw Object.assign(new Error(message), {
           code: 'empty-output',
@@ -1273,12 +1313,16 @@
       record.error = cleanError(redactImages(record.error,images),config);
       record.errorCode = timeout || (record.status === 'cancelled' ? 'cancelled' : error.code || 'request-failed');
       record.finishedAt = new Date().toISOString();
-      if(streamRecord && record.errorCode==='incomplete-output' && providers.isLengthStop(record.stopReason))
+      const lengthStop=record.errorCode==='incomplete-output' && providers.isLengthStop(record.stopReason);
+      if(streamRecord && lengthStop)
         observeTruncation(profile.id,config,info,streamRecord,lastRequestedCap);
       retainRequest(record,messages,{...opts,interrupted:!!error.interrupted},filter);
       // A lost stream, a provider refusal and a full completion budget need
       // different remedies. Only a provider length signal identifies the last.
-      if (record.errorCode==='incomplete-output' && providers.isLengthStop(record.stopReason)) {
+      if (lengthStop && !record.output.trim() && record.reasoning.trim()) {
+        record.emptyReason='reasoning';
+        record.error=reasoningAdvice(record.stopReason);
+      } else if (lengthStop) {
         const limit=tr('回复达到模型单次输出上限（含思考 Token），已被截断。上下文窗口超限则指输入和预留输出合计超过窗口大小。');
         const action=record.recovery?.round<MAX_CONTINUATION_ROUNDS ? tr('可一键续写，或查看本次原稿。') :
           record.output.trim() ? tr('可在任务记录中查看本次原稿。') : tr('本次没有生成正文，请缩小范围后重试。');
@@ -1295,7 +1339,7 @@
         ['network','cors','timeout','request-failed','ECONNRESET','ENETDOWN'].includes(error.code) ||
         error.name==='TypeError'))wrapped.outcomeUnknown=true;
       if(record.emptyReason)wrapped.emptyReason=record.emptyReason;
-      if(error.suggestLowerEffort)wrapped.suggestLowerEffort=true;
+      if(error.suggestLowerEffort || (lengthStop && record.emptyReason==='reasoning'))wrapped.suggestLowerEffort=true;
       wrapped.name = timeout ? 'TimeoutError' : record.status === 'cancelled' ? 'AbortError' : 'Error';
       throw wrapped;
     } finally {
@@ -1997,7 +2041,7 @@
     testMessage,
     chat,
     semanticFindings,
-    profiles, listProfiles, selectProfile, newProfile, capabilities,
+    profiles, listProfiles, selectProfile, newProfile, capabilities, nextReasoningEffort, lowerReasoningEffort, reasoningAdvice,
     rememberedModels: ({current=false, profileId}={}) => {
       const row=profileRow(registry(),profileId);
       if (!row) return [];

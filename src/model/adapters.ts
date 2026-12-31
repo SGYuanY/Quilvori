@@ -769,7 +769,8 @@ namespace TAModelProviders {
       throw diagnose(error,config);
     }
   }
-  type Activity = {signal:AbortSignal; receive?(size:number):void; progress?():void; waitForTrailer?(cancel:()=>void):void};
+  type Activity = {signal:AbortSignal; receive?(size:number):void; progress?():void;
+    waitForTrailer?(cancel:()=>void):void; trailerProgress?():void};
   function incomplete(message:string) {
     return Object.assign(new Error(tr(message)),{code:'incomplete-output',interrupted:message===interrupted});
   }
@@ -778,7 +779,8 @@ namespace TAModelProviders {
     const reader=response.body?.getReader();
     if (!reader) return;
     const decoder=new TextDecoder();
-    const cancel=()=>{void reader.cancel().catch(()=>{});};
+    let cancelled=false;
+    const cancel=()=>{if(!cancelled){cancelled=true;void reader.cancel().catch(()=>{});}};
     activity.signal.addEventListener('abort',cancel,{once:true});
     try {
       while (true) {
@@ -1108,7 +1110,7 @@ namespace TAModelProviders {
       catch (error) {
         // Only the optional accounting frame may be cut short by our own deadline.
         // Natural EOF, provider errors and partial content still fail closed.
-        if (trailerExpired && (!type || type==='message' || type==='usage') &&
+        if (trailerExpired && chatStopped && (!type || type==='message' || type==='usage') &&
             (/"usage"\s*:|"choices"\s*:\s*\[\s*\]/.test(raw) || (type==='usage' && raw.startsWith('{'))) &&
             !/"(?:error|finish_reason|delta|message|type)"\s*:|"choices"\s*:\s*\[\s*\{/.test(raw)) return;
         throw error;
@@ -1168,11 +1170,20 @@ namespace TAModelProviders {
     }
     // A CR/LF pair may straddle reads, and one SSE event can have multiple data lines.
     await readBody(response,activity,(part,eof,endRead)=>{
+      if (trailerExpired && !eof) return false;
+      const waiting=choiceFinished || !!refusal;
+      let payload=false;
       if (skipLF && part) { if (part[0]==='\n') part=part.slice(1); skipLF=false; }
       buffer+=part;
       let start=0;
       for (let i=scanned;i<buffer.length;i++) {
-        if (buffer[i]!=='\n' && buffer[i]!=='\r') continue;
+        if (buffer[i]!=='\n' && buffer[i]!=='\r') {
+          // Count only new nonblank payload characters, even before the line
+          // ends. A split SSE prefix, comments and field headers do not count.
+          if (waiting && !payload && (ndjson || (i>=start+5 && buffer.startsWith('data:',start))) &&
+              /\S/.test(buffer[i]!)) payload=true;
+          continue;
+        }
         line(buffer.slice(start,i));
         if (finished) return true;
         if (buffer[i]==='\r') {
@@ -1184,12 +1195,16 @@ namespace TAModelProviders {
       buffer=buffer.slice(start);
       scanned=buffer.length;
       if (eof && !finished) { if (buffer) line(buffer); if (!finished) line(''); }
-      if (!eof && (choiceFinished || refusal) && !finished) activity.waitForTrailer?.(()=>{
-        trailerExpired=chatStopped;
-        endRead();
-      });
+      if (!eof && !finished) {
+        if (payload) activity.trailerProgress?.();
+        if (!waiting && (choiceFinished || refusal)) activity.waitForTrailer?.(()=>{
+          trailerExpired=true;
+          endRead();
+        });
+      }
       return finished;
     },interrupted).catch(error=>{throw !activity.signal.aborted && (refusal || truncation) || error;});
+    activity.signal.throwIfAborted();
     if (refusal || truncation) throw refusal || truncation;
     if (!finished && !choiceFinished) throw incomplete(interrupted);
     return {text:record.output,reasoning:record.reasoning};

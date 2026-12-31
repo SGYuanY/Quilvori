@@ -130,7 +130,51 @@
     const key=task==='edit'?'recovery.changes':task==='pair-review'?'recovery.advice':task==='create:world'?'recovery.entries':'recovery.fields';
     return ui().t(key,{count:part.count,discarded:part.discarded});
   }
+  const effortLabels={none:'关闭推理 · none',minimal:'极低 · minimal',low:'低 · low',
+    medium:'中 · medium',high:'高 · high',xhigh:'极高 · xhigh'};
+  function mountReasoning(host,record,busy){
+    const model=root.NIJANModel,profileId=record.profileId;
+    const panel=element('div'),actions=element('div'),note=element('p',model.reasoningAdvice(record.stopReason));
+    panel.className='stack';actions.className='row';note.className='help';
+    panel.dataset.recoveryTarget=panel.dataset.reasoningRecovery=record.id;
+    const adjust=button('调整推理强度',()=>ui().openSettings({focus:'set-reasoning',profileId}));
+    adjust.dataset.openReasoningSettings='';
+    actions.append(adjust);
+    if(root.TAModelProviders.isLengthStop(record.stopReason)){
+      const output=button('调整单次最大输出',()=>ui().openSettings({focus:'model-max-output',profileId}));
+      output.dataset.openOutputSettings='';
+      actions.append(output);
+    }
+    const lower=button('',async()=>{
+      if(lower.disabled)return;
+      lower.disabled=true;
+      try{
+        const level=model.lowerReasoningEffort(profileId,lower.dataset.lowerEffort);
+        if(!level)return;
+        await model.flushCredentials();
+        ui().toast(ui().t('model.effortLowered',{level:t(effortLabels[level])}),{kind:'success'});
+      }catch(error){ui().toast(t(error.message),{kind:'error'});}
+      finally{lower.disabled=busy;refreshTargets();}
+    });
+    lower.disabled=busy;
+    function refresh(){
+      // A portable record has no profile ID. It can open settings for manual
+      // inspection but must never edit the current default on the user's behalf.
+      const target=model.profiles().some(row=>row.id===profileId);
+      const level=target && model.nextReasoningEffort(profileId);
+      if(!level){lower.remove();return;}
+      lower.dataset.lowerEffort=level;
+      lower.textContent=ui().t('model.lowerEffort',{level:t(effortLabels[level])});
+      if(!lower.parentNode)actions.prepend(lower);
+    }
+    targetPanels.set(panel,refresh);refresh();
+    panel.append(note,actions);host.append(panel);
+  }
   function mountActions(host,record,busy=false,options={}){
+    if(record?.status==='error' && !record.output?.trim() && record.emptyReason==='reasoning'){
+      mountReasoning(host,record,busy);
+      return;
+    }
     const request=record?.recovery;
     if(request?.nextId || request?.delivered){
       chosenProfiles.delete(record.id);
@@ -223,7 +267,7 @@
       !['running','received'].includes(record.status) && inspect(record,kind).result);
     const routing=record.recovery && !record.recovery.nextId && !record.recovery.delivered ?
       [record.recovery.profileId,chosenProfiles.get(record.id) ?? null,root.NIJANModel.listProfiles?.().map(({id,name,model,ready})=>[id,name,model,ready])] : null;
-    const signature=JSON.stringify([record.id,busy,routing,record.recovery?.nextId,record.recovery?.delivered,record.recovery?.salvaged,root.TAI18n?.prefs.lang,extras,rows.map(({kind,status,source,name,detail,workId,draftId})=>
+    const signature=JSON.stringify([record.id,busy,routing,record.emptyReason,record.stopReason,record.recovery?.nextId,record.recovery?.delivered,record.recovery?.salvaged,root.TAI18n?.prefs.lang,extras,rows.map(({kind,status,source,name,detail,workId,draftId})=>
       [kind,status,source.id,name,detail,workId,draftId])]);
     if(host.dataset.recoveryFor===signature)return;
     host.dataset.recoveryFor=signature;

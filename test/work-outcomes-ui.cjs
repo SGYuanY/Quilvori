@@ -57,6 +57,8 @@ suite('work-outcomes',async({open,run,wait,click:fixtureClick,input:fixtureInput
     assert.ok(!await run(()=>document.querySelector('[data-work-outcome=world] [data-outcome-recover]')));
     await select(noText.id);await expect('character','attention');
     assert.match(await run(()=>document.querySelector('[data-work-outcome=character]').textContent),/reasoning/i);
+    assert.deepEqual(await run(()=>[!!document.querySelector('[data-task-recovery] [data-open-reasoning-settings]'),
+      !!document.querySelector('[data-task-recovery] [data-lower-effort]')]),[true,false],'archived records cannot lower the global profile');
     assert.equal(await run(()=>window.fixtureFetches),0);
     await click('[data-nav=backup]');
     const {bytes}=await download('#save-backup'), raw=bytes.toString('utf8');
@@ -167,6 +169,12 @@ suite('work-outcomes',async({open,run,wait,click:fixtureClick,input:fixtureInput
   await expect('character','draft');await expect('world','attention');
   await generate('fixture-hidden-no-output-brief',['character'],{content:'',reasoning_content:'fixture-hidden-reasoning'});
   await expect('character','attention');
+  assert.deepEqual(await run(()=>[!!document.querySelector('[data-task-recovery] [data-lower-effort="low"]'),
+    !!document.querySelector('[data-task-recovery] [data-open-reasoning-settings]'),
+    !!document.querySelector('[data-task-recovery] [data-open-output-settings]'),
+    !!document.querySelector('[data-batch-issue=character] [data-lower-effort="low"]')]),[true,true,false,true]);
+  await click('[data-task-recovery] [data-lower-effort]');
+  await wait(()=>NIJANModel.load().reasoningEffort==='low' && !NIJANModel.credentialStatus().pending,'local reasoning adjustment');
   assert.equal(await run(()=>window.fixtureFetches),3);
   console.log('Real creation, draft write failure, adoption, renaming, malformed companion and reasoning-only request passed.');
 });

@@ -33,6 +33,17 @@ namespace TAModelProviders {
   ]);
   export const protocols: readonly Protocol[] = Object.freeze(['auto','responses','chat','gemini','anthropic','cohere']);
   export const efforts = Object.freeze(['auto','none','minimal','low','medium','high','xhigh','max']);
+  // The settings list is ordered from least to most reasoning after auto.
+  // Auto has no known budget, so never suggest more than low for it.
+  export function nextLowerEffort(current:string,protocol:Protocol,supported:readonly string[]=[]):string|null {
+    const start=current==='auto'?efforts.indexOf('low'):efforts.indexOf(current)-1;
+    for(let i=start;i>0;i--){
+      const level=efforts[i]!;
+      if(protocol==='cohere' && level!=='none')continue;
+      if(!supported.length || supported.includes(level))return level;
+    }
+    return null;
+  }
   export const defaults = Object.freeze({
     providerId:'custom', allowEmptyKey:false, useDesktopProxy:true, customHeaders:Object.freeze([] as CustomHeader[]),
     vertexAuthMode:'express', vertexRegion:'global', vertexProjectId:'', vertexServiceAccount:'',

@@ -584,14 +584,24 @@ function createStudioReview(ctx) {
   function paintRecord() {
     const host = document.getElementById("ai-task-record");
     if (!host) return;
-    const log=host.closest('.ai-task-log');
+    const log=host.closest('.ai-task-log'),s=data();
+    if(log)log.ontoggle=()=>{if(log.open)paintRecord();};
+    if(log && !log.open && !s.failedRecordId && !s.creationFailures?.length)return;
+    // Reasoning-only failures have no continuation snapshot. Show their
+    // controls alongside the failed task even while history is collapsed.
+    const records=root.NIJANModel.history();
+    for(const panel of document.querySelectorAll('[data-failed-recovery],[data-batch-issue]')){
+      if(panel.querySelector('[data-reasoning-recovery]'))continue;
+      const kind=panel.dataset.batchIssue;
+      const id=kind?s.creationFailures?.find(row=>row.kind===kind && root.TAStore.sameId(row.batchId,s.creationBatchId))?.recordId:s.failedRecordId;
+      const record=id && records.find(row=>row.id===id);
+      if(record?.emptyReason==='reasoning')root.TACreativeRecovery.mountActions(panel,record,s.busy);
+    }
     if(log){
-      log.ontoggle=()=>{if(log.open)paintRecord();};
       if(!log.open)return;
       const paste=log.querySelector('[data-task-paste]');
       if(paste && !paste.firstChild)root.TACreativeRecovery.mountPaste(paste);
     }
-    const records = root.NIJANModel.history();
     const selected =
       records.find((record) => record.id === ctx.taskRecordId) ||
       records[records.length - 1];

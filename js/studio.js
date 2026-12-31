@@ -624,21 +624,21 @@ function createStudioState(ctx) {
       if (active()) {
         if(error.code==='needs-input')status('studio.needsInput',{question:error.message});
         else status(error.message);
-        const record=root.NIJANModel.recordFor?.(signal);
+        const record=root.NIJANModel.recordFor?.(signal),t=UI().t;
         if(record){data().failedRecordId=record.id;if(record.recovery){data().recoveryRecordId=record.id;data().recoveryPreserved=false;}}
         const budget=/^budget-(?:uncertain|exceeded)$/.test(error?.code) && !record?.output && !record?.reasoning;
-        UI().toast(statusText(),{kind:'error',taskId:record?.id,settings:budget,action:budget
-          ? {label:UI().t('打开模型设置'),onClick:()=>UI().openSettings({focus:'model-window',profileId})}
-          : record && {label:UI().t('原始结果（排查用）'),onClick:()=>openTaskReply(record.id)}});
+        const reasoning=error.suggestLowerEffort || (record?.emptyReason==='reasoning' && !record.output?.trim());
+        const focus=reasoning?'set-reasoning':budget?'model-window':'';
+        UI().toast(statusText(),{kind:'error',taskId:record?.id,settings:!!focus,action:focus
+          ? {label:t(reasoning?'调整推理强度':'打开模型设置'),onClick:()=>UI().openSettings({focus,profileId:record?.profileId ?? profileId})}
+          : record && {label:t('原始结果（排查用）'),onClick:()=>openTaskReply(record.id)}});
         if (error.code === "needs-input") {
           if (startMode === "create") {
             if(root.TAStore.idKey(s.creationBatchId)===root.TAStore.idKey(historyBatch))rememberCreation("assistant", error.message);
-          } else
-            data().history.push({
-              role: "assistant",
-              scope: startScope,
-              text: error.message,
-            });
+          } else data().history.push({
+            role: "assistant", scope: startScope,
+            text: error.message,
+          });
         }
       }
     } finally {
@@ -2678,14 +2678,24 @@ function createStudioReview(ctx) {
   function paintRecord() {
     const host = document.getElementById("ai-task-record");
     if (!host) return;
-    const log=host.closest('.ai-task-log');
+    const log=host.closest('.ai-task-log'),s=data();
+    if(log)log.ontoggle=()=>{if(log.open)paintRecord();};
+    if(log && !log.open && !s.failedRecordId && !s.creationFailures?.length)return;
+    // Reasoning-only failures have no continuation snapshot. Show their
+    // controls alongside the failed task even while history is collapsed.
+    const records=root.NIJANModel.history();
+    for(const panel of document.querySelectorAll('[data-failed-recovery],[data-batch-issue]')){
+      if(panel.querySelector('[data-reasoning-recovery]'))continue;
+      const kind=panel.dataset.batchIssue;
+      const id=kind?s.creationFailures?.find(row=>row.kind===kind && root.TAStore.sameId(row.batchId,s.creationBatchId))?.recordId:s.failedRecordId;
+      const record=id && records.find(row=>row.id===id);
+      if(record?.emptyReason==='reasoning')root.TACreativeRecovery.mountActions(panel,record,s.busy);
+    }
     if(log){
-      log.ontoggle=()=>{if(log.open)paintRecord();};
       if(!log.open)return;
       const paste=log.querySelector('[data-task-paste]');
       if(paste && !paste.firstChild)root.TACreativeRecovery.mountPaste(paste);
     }
-    const records = root.NIJANModel.history();
     const selected =
       records.find((record) => record.id === ctx.taskRecordId) ||
       records[records.length - 1];
