@@ -71,7 +71,7 @@ test('offline extension download contains the exact companion source, shared rul
   let zip;
   TAStoryKit.download({downloadBlob:(name,blob)=>{assert.equal(name,'Quilvori-ST-story.zip');zip=blob;},showExport(){},t:key=>key});
   const contents=unzipSync(new Uint8Array(await zip.arrayBuffer()));
-  const names=['manifest.json','index.js','trace.js','strings.js','pack.js','importer.js','pack-panel.js','style.css','rules.js','LICENSE'];
+  const names=['manifest.json','index.js','trace.js','strings.js','pack.js','importer.js','pack-panel.js','style.css','rules.js','text-analysis.js','LICENSE'];
   const manifest=JSON.parse(new TextDecoder().decode(contents['quilvori-story/manifest.json']));
   assert.equal(manifest.version,QUILVORI_VERSION);
   assert.deepEqual(Object.keys(contents).sort(),names.map(file=>'quilvori-story/'+file).sort());
@@ -81,6 +81,9 @@ test('offline extension download contains the exact companion source, shared rul
     assert.equal(new TextDecoder().decode(contents['quilvori-story/'+file]),original);
   }
   assert.equal(new TextDecoder().decode(contents['quilvori-story/rules.js']),(await readFile(new URL('../js/story-rules.js',import.meta.url),'utf8')).replaceAll('\r\n','\n'));
+  const analysis=await readFile(new URL('../js/text-analysis.js',import.meta.url));
+  assert.deepEqual(analysis,await readFile(new URL('../extensions/quilvori-story/text-analysis.js',import.meta.url)));
+  assert.deepEqual(Buffer.from(contents['quilvori-story/text-analysis.js']),Buffer.from(analysis.toString().replaceAll('\r\n','\n')));
 });
 test('the playable original example round trips through the ordinary character and world-book formats',async()=>{
   const card=JSON.parse(await readFile(new URL('../examples/harbor-letter.json',import.meta.url),'utf8'));

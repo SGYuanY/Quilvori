@@ -33,6 +33,7 @@
     "src/formats/portrait-image.ts",
     "src/collection/entry-impact.ts",
     "src/text/spans.ts",
+    "src/text/cliche-radar.ts",
     "src/collection/linked-review.ts",
     "src/collection/canon-lint.ts",
     "src/creation/writing-references.ts",

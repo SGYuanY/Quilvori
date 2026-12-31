@@ -8,6 +8,7 @@
   const panel=()=>document.querySelector('[data-playtest-panel]');
   let session=null,input='',editing=null,beforeEdit='',issue='',cacheIssue='',timer=null,job=null,saving=false,view='next';
   let raw=false,direct=false,filters={regex:[],quick:[]},disposeDisplay,profileId='';
+  let radar={};
   function persist(){
     clearTimeout(timer);timer=null;
     if(!session)return;
@@ -42,6 +43,7 @@
     session=core.createSession({bookId:book?.id,contextWindow:limits.manual || limits.context || 8192,...bookDefaults(book)},card);
   }
   function reset(){
+    radar={};
     disposeDisplay?.();raw=direct=false;filters={regex:[],quick:[]};profileId='';
     const previous=job;job=null;previous?.controller.abort();
     clearTimeout(timer);timer=null;session=null;editing=null;input=beforeEdit=issue=cacheIssue='';view='next';
@@ -104,7 +106,8 @@
       if(card && !byId(library().characters,card.id)){errorToast(Error('playtest.stale'));redraw();return;}
       direct=false;
       if(!root.TAStore.sameId(card?.id,session.cardId))filters.quick=[];
-      session=core.createSession(selection,card);input=beforeEdit=issue='';editing=null;view='next';persist();redraw();
+      session=core.createSession(selection,card);radar.tracker?.clear();
+      input=beforeEdit=issue='';editing=null;view='next';persist();redraw();
     }catch(error){errorToast(error);redraw();}
   }
   async function saveCase(){
@@ -625,7 +628,9 @@
         }catch(error){errorToast(error);redraw();}
       },
     },{el,authored,action,details,field,opt,tr,t});
-    right.append(el('h3',t('inspector')),field(t('view'),lens),overview,positionNote,source,status,activation,story,footer);
+    right.append(el('h3',t('inspector')),field(t('view'),lens),overview,positionNote,source,status);
+    root.TAClicheRadarPanel?.mountPlaytest(right,radar,()=>job?.regenerate?session.messages.slice(0,-1):session.messages);
+    right.append(activation,story,footer);
     layout.append(left,right);host.replaceChildren(setup,tools,layout);display.render();
     let displayed=null,frame=null;
     const percent=new Intl.NumberFormat(root.TAI18n.prefs.lang,{style:'percent',maximumFractionDigits:1});

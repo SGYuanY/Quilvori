@@ -9,6 +9,7 @@ export function uiRuns(args) {
   const phases={
     'v1165-chat-presets':'v1165-chat-presets-ui.cjs',
     'v1165-chat-preset-ab':'v1165-chat-preset-ab-ui.cjs',
+    'v1165-cliche-radar':'v1165-cliche-radar-ui.cjs',
     'v1160-release-r6':'v1160-release-r6-ui.cjs',
     'v1160-batch16c':'v1160-batch16c-ui.cjs',
     'v1160-batch16c-restart':'v1160-batch16c-ui.cjs',

@@ -163,10 +163,13 @@ async function exercise(mode) {
       await click('[data-nav="lore"]');await waitFor('[data-story-kit]');
       await click('[data-story-kit]');
       const storyKit=unzipSync(new Uint8Array(await download('Quilvori-ST-story.zip')));
-      for(const file of ['index.js','trace.js','strings.js','style.css','manifest.json','rules.js']){
+      for(const file of ['index.js','trace.js','strings.js','style.css','manifest.json','rules.js','text-analysis.js']){
         const source=(await readFile(path.join(project,'extensions','quilvori-story',file),'utf8')).replaceAll('\r\n','\n');
         assert.equal(new TextDecoder().decode(storyKit['quilvori-story/'+file]),source,'shipped story companion '+file);
       }
+      const analysis=await readFile(path.join(project,'js','text-analysis.js'));
+      assert.deepEqual(analysis,await readFile(path.join(project,'extensions','quilvori-story','text-analysis.js')));
+      assert.deepEqual(Buffer.from(storyKit['quilvori-story/text-analysis.js']),Buffer.from(analysis.toString().replaceAll('\r\n','\n')));
       if(testTavern)await testTavern.captureDialogue(read);
       await click('[data-nav="characters"]');await waitFor('[data-act="new"]');
       await click('[data-act="view-edit"]');await click('[data-act="new"]');

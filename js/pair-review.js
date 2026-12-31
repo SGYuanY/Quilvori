@@ -2675,6 +2675,7 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
     root.TAWorkLocks.panel(host,card,book,p,()=>{persist();refresh();},busy);
     root.TACanonLintPanel.mountBrake(host,()=>({card:store().byId(ui().state.lib.characters,p.cardId),
       book:store().byId(ui().state.lib.worldBooks,p.bookId)}),busy);
+    const updateRadar=root.TAClicheRadarPanel?.mountPair(host,p);
     const picker=root.TAProfilePicker.create({profileId:p.profileId,disabled:busy,onChange:id=>{
       p.profileId=id;persist();paintConnection();root.NIJANStudio?.paintConnection?.();budgetHint?.();
     }});
@@ -2718,7 +2719,7 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
         !!p.batch && p.batch.snapshot?.status!=='completed';
       budgetHint?.();
     }
-    const updateRange=()=>{update();refreshRetries();};
+    const updateRange=()=>{update();refreshRetries();updateRadar?.();};
     if(book && p.entries!==null)entryOptions(host,book,p.entries,false,busy,()=>{persist();updateRange();});
     writeOptions(host,p,card,book,busy,persist,refresh,updateRange);
     if(!card && !book)host.append(node('p',tr('pair.choose'),'help'));

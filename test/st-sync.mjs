@@ -420,19 +420,20 @@ test('preset injection preserves unrelated slots and settings, independent files
   assert.deepEqual(states(await plan(payload)),['unchanged']);
 });
 
-test('the bundled kit installs ten trusted inputs, prunes an older snapshot and restores an update',async t=>{
+test('the bundled kit installs eleven trusted inputs, prunes an older snapshot and restores an update',async t=>{
   const {profile,file,plan,apply,vault,receipt}=await fixture(t);
   const payload={story:true};
   const installed=await apply(payload);
-  assert.equal(storyFiles.length,10);
-  assert.equal(installed.count,10);
+  assert.equal(storyFiles.length,11);
+  assert.ok(storyFiles.includes('extensions/quilvori-story/text-analysis.js'));
+  assert.equal(installed.count,11);
   const old=await json(receipt);
   const dest=name=>file('extensions/quilvori-story/'+path.basename(name));
   for (const name of storyFiles) {
     const expected=(await fs.readFile(new URL('../'+name,import.meta.url),'utf8')).replaceAll('\r\n','\n');
     assert.equal(await fs.readFile(dest(name),'utf8'),expected);
   }
-  assert.deepEqual(states(await plan(payload)),Array(10).fill('unchanged'));
+  assert.deepEqual(states(await plan(payload)),Array(11).fill('unchanged'));
   await fs.writeFile(dest('index.js'),'old edition');
   const second=await apply(payload);
   assert.equal(second.count,1);
