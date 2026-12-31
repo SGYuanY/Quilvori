@@ -36,8 +36,13 @@
     const sources=el('div','cp-sources stack'),query=input('filter','','search');
     const preview=el('section','stack'),chosen=new Set(),blocks=[];
     const amount=badge(t('chatPreset.chosen',{count:0}),'soft');
-    const invalidate=()=>{preview.replaceChildren();amount.textContent=t('chatPreset.chosen',{count:chosen.size});};
-    function include(source,type,select=false){
+    const advisor=el('section','stack'),sourceGuards=new WeakMap();
+    let invalidateAdvice;
+    const invalidate=()=>{
+      invalidateAdvice?.();advisor.replaceChildren();preview.replaceChildren();
+      amount.textContent=t('chatPreset.chosen',{count:chosen.size});
+    };
+    function include(source,type,select=false,originId){
       const {blocks:items,markers,stripped,groups=[],rawParams}=source.prompt?
         {blocks:[source],markers:[],stripped:[]}:ops.extractSourceBlocks(source);
       const section=el('details','cp-source');
@@ -69,6 +74,14 @@
         section.append(item);blocks.push({item,section,match:(name+' '+g.name+' '+titles).toLocaleLowerCase()});
       }
       for(const block of items){
+        if(originId!==undefined)sourceGuards.set(block,()=>{
+          const original=find(lib().chatPresets,originId),id=block.prompt.identifier;
+          if(!original || has(original.meta.noSendIdentifiers,id) || original.name!==block.source ||
+            !sameValue(prompt(original,id),block.prompt) || has(original.meta.lockedIdentifiers,id)!==block.locked)
+            throw Error('chatPreset.stale');
+          const listed=scope(original)?.order.find(row=>core.sameId(row.identifier,id));
+          if((listed?.enabled ?? block.prompt.enabled ?? true)!==block.enabled)throw Error('chatPreset.stale');
+        });
         const control=input('source','','checkbox');control.dataset.cpSource=String(block.prompt.identifier);
         const item=el('label','check',control,raw('span',titleOf(block.prompt)));
         controls.set(block,control);
@@ -83,8 +96,8 @@
       groups.forEach(updateGroup);
       section.open=select || !sources.childElementCount;sources.append(section);invalidate();
     }
-    if(initial)include(initial,initial.prompt?'原生对话预设':'常用创作片段',true);
-    for(const other of lib().chatPresets)if(!core.sameId(other.id,doc.id))include(other,'原生对话预设');
+    if(initial)include(initial,initial.prompt?'原生对话预设':'常用创作片段',true,initial.prompt?initial.originId:undefined);
+    for(const other of lib().chatPresets)if(!core.sameId(other.id,doc.id))include(other,'原生对话预设',false,other.id);
     for(const old of lib().promptPresets)include(old,'旧提示词块兼容');
     for(const part of lib().authoringPresets)if(!initial || !core.sameId(initial.id,part.id))include(part,'常用创作片段');
     query.oninput=()=>{
@@ -150,7 +163,7 @@
       for(const change of plan.crossScopeImpacts)preview.append(impact(change.name+' · '+change.id,change.scopeIds));
       const reviewed=reviewReferences(plan.next,preview);
       const accept=box.button('apply-stitch','确认缝合',async()=>{
-        await ctx.commit(reviewed(ops.applyStitch(doc,plan)),'积木缝合器');box.close();
+        await ctx.commit(reviewed(ops.applyStitch(doc,plan)),'积木缝合器',scopes.value);box.close();
       },true);
       preview.append(el('div','cp-dialog-foot',accept));
       preview.scrollIntoView({block:'nearest'});
@@ -161,8 +174,19 @@
       row(label('筛选提示块',query),external,action('target-assets','当前预设资产',()=>assets(null,doc))),sources,
       stepHead(2,'选择放入位置'),
       group(label('目标作用域',scopes),label('落位方式',placement),anchor,weights,label('冲突处理',policy)),
-      el('div','cp-dialog-foot',amount,box.button('preview-stitch','预览差异',show,true)),
-      preview);
+      el('div','cp-dialog-foot',amount,box.button('advisor','AI 建议落位',()=>{
+        ctx.guard();invalidate();
+        const blocks=[...chosen];
+        if(blocks.some(b=>b.noSend))throw Error('请先取消勾选不送模的源块。');
+        if(!blocks.length || blocks.length>24)throw Error('请选择 1 至 24 个源块。');
+        const checked={...ctx,guard(){
+          ctx.guard();
+          for(const block of blocks)sourceGuards.get(block)?.();
+        }};
+        invalidateAdvice=root.TAChatPresetAIPanel.advise(checked,box,advisor,blocks,stitchScope().character_id);
+        advisor.scrollIntoView({block:'nearest'});
+      }),box.button('preview-stitch','预览差异',show,true)),
+      advisor,preview);
     invalidate();
   }
 
@@ -433,7 +457,7 @@
           details.append(row(label('目标预设',to),box.button('send-block','缝合到另一份预设',()=>{
             ctx.guard();
             const block=ops.extractSourceBlocks(doc).blocks.find(b=>core.sameId(b.prompt.identifier,p.identifier));
-            box.close();ctx.target(to.value,block);
+            box.close();ctx.target(to.value,{...block,originId:doc.id});
           })));
         }
       }

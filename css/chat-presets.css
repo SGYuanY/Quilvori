@@ -82,6 +82,21 @@ body.room-theme .cp-tabs .btn[aria-current] {
 .cp-native small, .cp-dialog small { color: var(--ink-soft); display: block; }
 .cp-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13.5rem), 1fr)); gap: .8rem; align-items: start; }
 .cp-actions { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
+.cp-compare-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .6rem;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: .65rem;
+  border-top: 1px solid var(--line);
+}
+.cp-sampling-pair { display: grid; gap: .2rem; padding: .5rem; border-top: 1px solid var(--line); }
+.cp-sampling-pair[data-ab-changed], .cp-dialog[data-cp-dialog="preset-ab"] mark {
+  background: color-mix(in srgb, var(--brass) 26%, transparent);
+  color: inherit;
+}
+.cp-dialog[data-cp-dialog="preset-ab"] pre { max-height: 15rem; }
 .cp-actions > .field, .cp-actions > details { flex: 1 1 12rem; margin: 0; }
 .cp-header .cp-actions { justify-content: flex-end; }
 .cp-dot {

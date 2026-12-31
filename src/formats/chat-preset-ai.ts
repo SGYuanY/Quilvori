@@ -13,6 +13,11 @@ namespace TAChatPresetAI {
     if(!condition)throw Object.assign(Error(code),{code});
   }
   const architect='chat-preset:architect',reconcile='chat-preset:reconcile',organize='organize_ui',revise='chat-preset:revise';
+  const prescribe='chat-preset:prescribe',advisor='stitch_advisor';
+  export const symptoms=Object.freeze({
+    impersonation:'替玩家说话或行动',cliche:'套话反复出现',ooc:'人设跑偏',conflict:'指令相互冲突',
+    pacing:'节奏拖沓',format_drift:'格式或状态栏漂移',token_bloat:'规则过于冗长',macro_issue:'宏或变量异常',
+  });
   export const reviseModes=Object.freeze({
     slim:'精简瘦身',positive:'正向改写',sharpen:'具体化去空话',adapt_style:'改配文风或题材',split:'长块拆分',custom:'自定义改稿',
   });
@@ -22,7 +27,7 @@ namespace TAChatPresetAI {
   type Level=keyof typeof levels;
   const detailNames={concise:'精简骨架',standard:'标准骨架',detailed:'详细骨架'};
   type Descriptor={task:string;mode?:string;label:string;stable:readonly string[];cap:number|typeof levels|typeof reviseBudget;
-    minimum:number;format:'legacy'|'diagnose'|'architect'|'organize_ui'|'revise'|'split'};
+    minimum:number;format:'legacy'|'diagnose'|'architect'|'organize_ui'|'revise'|'split'|'prescribe'|'stitch_advisor'};
   const legacyKeys=['prompts','order'];
   const tasks:Descriptor[]=[
     {task:'chat-preset:explain',format:'legacy',label:'AI 分组解说',stable:legacyKeys,cap:4096,minimum:512},
@@ -32,12 +37,14 @@ namespace TAChatPresetAI {
     {task:'chat-preset:diagnose',format:'diagnose',label:'AI 体检诊断',stable:['scopeId','order','prompts','catalog'],cap:6144,minimum:1024},
     {task:architect,format:'architect',label:'AI 搭骨架',stable:[],cap:levels,minimum:1024},
     {task:reconcile,mode:organize,format:organize,label:'AI 整理分组与档位',stable:['scopeId','catalog','current'],cap:6144,minimum:1024},
+    {task:prescribe,format:'prescribe',label:'AI 症状处方',stable:['scopeId','order','prompts','catalog'],cap:8192,minimum:1024},
+    {task:reconcile,mode:advisor,format:advisor,label:'AI 缝合顾问',stable:['scopeId','order','catalog'],cap:8192,minimum:1024},
   ];
   const lookup=(task:string,mode?:unknown)=>tasks.find(item=>item.task===task && item.mode===mode);
   // Task-wide transport policy also applies before a mode is available.
   export const hasTask=(task:string)=>tasks.some(item=>item.task===task);
   export const isPresetTask=(task:string,mode?:unknown)=>!!lookup(task,mode);
-  export const taskLabel=(task:string)=>tasks.find(item=>item.task===task)?.label;
+  export const taskLabel=(task:string,mode?:unknown)=>(mode===undefined?tasks.find(item=>item.task===task):lookup(task,mode))?.label;
   export const format=(task:string,mode?:unknown)=>lookup(task,mode)?.format;
   function descriptor(task:string,mode?:unknown){
     const item=lookup(task,mode);
@@ -82,18 +89,23 @@ namespace TAChatPresetAI {
     if(kind===organize)return tr('chatPreset.organizeScope',{scope,count:Array.isArray(input.catalog)?
       input.catalog.filter(p=>!p.marker && !p.separator).length:0});
     const count=Array.isArray(input?.prompts)?input.prompts.length:0;
+    const catalog=Array.isArray(input.catalog)?input.catalog.length:0;
+    if(kind==='prescribe')return tr('chatPreset.prescribeScope',{scope,count,catalog,
+      symptoms:Array.isArray(input.symptoms)?input.symptoms.length:0,samples:Array.isArray(input.chatSamples)?input.chatSamples.length:0});
+    if(kind===advisor)return tr('chatPreset.stitchAdvisorScope',{scope,catalog,
+      count:Array.isArray(input.candidates)?input.candidates.length:0});
     if(kind!=='diagnose')return tr('chatPreset.sent',{count});
     return tr('chatPreset.diagnosticScope',{scope,count,catalog:Array.isArray(input?.catalog)?input.catalog.length:0});
   }
 
   type Organizer={members:Set<string>;locked:Set<string>;groupIds:Set<string>;presetIds:Set<string>};
   type Binding={task:string;mode?:string;revision?:string;scopeId?:Id;visibleIds:Set<string>;writableIds:Set<string>;
-    serialized:string;source?:Document;privateText:string[];organizer?:Organizer};
+    serialized:string;source?:Document;privateText:string[];organizer?:Organizer;blocks?:TAChatPresetStitch.Block[]};
   const projections=new WeakMap<object,Binding>();
-  function revision(doc:Document,scopeId:Id,mode?:string){
+  function revision(doc:Document,scopeId:Id,task:string,mode?:string){
     // A writable proposal is only valid for the exact document reviewed,
     // including drafts that changed before updatedAt was advanced.
-    if(mode===organize || isReviseMode(mode))return JSON.stringify(doc);
+    if(task===prescribe || task===reconcile || isReviseMode(mode))return JSON.stringify(doc);
     const {id,meta,prompts,prompt_order}=doc;
     const scope=prompt_order.find(row=>sameId(row.character_id,scopeId));
     return JSON.stringify([id,meta.updatedAt,meta.activeScopeId,meta.noSendIdentifiers,meta.lockedIdentifiers,
@@ -124,9 +136,9 @@ namespace TAChatPresetAI {
     // Common short words and isolated macros are not evidence of a paste.
     const distinctive=hidden.map(p=>p.content?.trim() ?? '').filter(s=>s.length>=8 && !/^\{\{[^{}]+\}\}$/.test(s));
     function bind<T extends object>(task:string,input:T,writable:Id[],privateText:string[],
-      targets?:{visibleIds:Set<string>;organizer:Organizer}){
+      targets?:{visibleIds?:Set<string>;organizer?:Organizer;blocks?:TAChatPresetStitch.Block[]}){
       check(!hasSensitiveData(input));
-      projections.set(input,{task,mode:descriptor(task,mode).mode,revision:revision(preset,scope.character_id,mode),scopeId:scope.character_id,
+      projections.set(input,{task,mode:descriptor(task,mode).mode,revision:revision(preset,scope.character_id,task,mode),scopeId:scope.character_id,
         visibleIds:new Set(visible.keys()),...targets,writableIds:new Set(writable.map(String)),
         serialized:JSON.stringify(input),source:preset,privateText});
       return input;
@@ -280,10 +292,13 @@ namespace TAChatPresetAI {
     return {name:shortText(raw.name),summary:shortText(raw.summary,2000),blocks,
       ...('samplingHint' in raw?{samplingHint:samplingHint(raw.samplingHint)}:{})};
   }
+  function checkIndices(indices:number[],length:number){
+    check(Array.isArray(indices) && indices.every(i=>Number.isSafeInteger(i) && i>=0 && i<length) &&
+      new Set(indices).size===indices.length,responseError);
+  }
   function selected<T>(items:T[],indices?:number[]){
     if(indices===undefined)return items;
-    check(Array.isArray(indices) && indices.every(i=>Number.isSafeInteger(i) && i>=0 && i<items.length) &&
-      new Set(indices).size===indices.length,responseError);
+    checkIndices(indices,items.length);
     const keep=new Set(indices);
     return items.filter((_,i)=>keep.has(i));
   }
@@ -630,6 +645,306 @@ namespace TAChatPresetAI {
     return {next,otherScopes:shared};
   }
 
+  type AdviceOptions={scopeId?:Id;instruction?:string};
+  type PrescriptionOptions=AdviceOptions & {symptoms?:(keyof typeof symptoms)[];trigger?:string;
+    selectedIdentifiers?:Id[];chatSamples?:string[];clicheHits?:{term:string;count:number;category?:string}[]};
+  function adviceSource(doc:Document,options:AdviceOptions,mode?:typeof advisor){
+    const allowed=mode===advisor?['scopeId','instruction']:
+      ['scopeId','instruction','symptoms','trigger','selectedIdentifiers','chatSamples','clicheHits'];
+    check(object(options) && !hasSensitiveData(options) && Object.keys(options).every(key=>allowed.includes(key)) &&
+      (options.scopeId===undefined || validReference(options.scopeId)));
+    const {instruction=''}=options;
+    check(wellFormed(instruction) && instruction.length<=2000);
+    const {scope,sanitized,order:rows,visible,lockedIdentifiers,privateOnly,bind}=source(doc,options,mode);
+    const privateText=privateOnly(),locked=new Set(lockedIdentifiers.map(String));
+    checkCopies(options,privateText);
+    const listed=new Map<string,typeof rows[number]>();
+    for(const row of rows)if(!listed.has(String(row.identifier)))listed.set(String(row.identifier),row);
+    function metadata(p:TAChatPresets.Prompt){
+      const key=String(p.identifier);
+      return {identifier:p.identifier,name:p.name ?? '',role:p.role || 'system',marker:isMarker(p),
+        separator:isSeparator(p),locked:locked.has(key),enabled:listed.get(key)?.enabled ?? p.enabled ?? true,
+        position:p.injection_position ?? 0,depth:p.injection_depth ?? 4,order:p.injection_order ?? 100,
+        triggers:[...p.injection_trigger ?? []]};
+    }
+    return {scopeId:scope.character_id,sanitized,visible,order:[...listed.values()],metadata,privateText,instruction,bind};
+  }
+  function clipped(p:TAChatPresets.Prompt){
+    const body=p.content ?? '',content=body.slice(0,excerptLimit).replace(/[\ud800-\udbff]$/,'');
+    return {content,...(body.length>content.length?{truncated:true}:{})};
+  }
+  export function projectPrescribe(preset:Document,options:PrescriptionOptions){
+    const {scopeId,sanitized,visible,order,metadata,privateText,instruction,bind}=adviceSource(preset,options);
+    const {symptoms:issues=[],trigger='normal',selectedIdentifiers:ids=[],chatSamples=[],clicheHits=[]}=options;
+    check(Array.isArray(issues) && issues.every(item=>text(item) && Object.hasOwn(symptoms,item)) &&
+      new Set(issues).size===issues.length && (issues.length || instruction.trim()) && triggers.includes(trigger));
+    check(Array.isArray(ids) && ids.every(id=>validReference(id) && visible.has(String(id))) &&
+      new Set(ids.map(String)).size===ids.length);
+    check(Array.isArray(chatSamples) && chatSamples.length<=4 && chatSamples.every(s=>text(s) && s.length<=4000));
+    check(Array.isArray(clicheHits) && clicheHits.length<=128);
+    // A summary must be attributable to an explicit sample. Never attach
+    // the radar's surrounding prose, offsets, or other conversation turns.
+    if(clicheHits.length){
+      check(chatSamples.length && typeof TAClicheRadar!=='undefined');
+      const counts=TAClicheRadar.scanMany(chatSamples).counts;
+      const seen=new Set<string>();
+      for(const hit of clicheHits){
+        check(object(hit) && Object.keys(hit).every(k=>['term','count','category'].includes(k)) &&
+          !seen.has(hit.term) && counts.some(c=>c.term===hit.term && c.count===hit.count &&
+            (hit.category===undefined || c.category===hit.category)));
+        seen.add(hit.term);
+      }
+    }
+    const {effective}=TAChatPresetAssembly.analyzeEffectiveStructure(sanitized,{scopeId,trigger});
+    const focus=new Set(ids.map(String)),sent=new Set([...effective.map(p=>String(p.identifier)),...focus]);
+    const rows=[...visible.values()].map(metadata);
+    const prompts=rows.filter(p=>sent.has(String(p.identifier)) && !p.marker && !p.separator)
+      .map(p=>({...p,...clipped(visible.get(String(p.identifier))!),...(focus.has(String(p.identifier))?{focused:true}:{})}));
+    const catalog=rows.filter(p=>!sent.has(String(p.identifier)) || p.marker || p.separator)
+      .map(p=>({...p,...snippet(visible.get(String(p.identifier))!,p.marker,p.separator)}));
+    const input={scopeId,order,prompts,catalog,trigger,symptoms:[...issues],instruction,
+      chatSamples:[...chatSamples],clicheHits:clicheHits.map(hit=>({...hit}))};
+    checkCopies(input,privateText);
+    return bind(prescribe,input,rows.filter(p=>!p.marker && !p.separator && !p.locked).map(p=>p.identifier),privateText);
+  }
+
+  export function projectStitchAdvisor(target:Document,blocks:TAChatPresetStitch.Block[],options:AdviceOptions={}){
+    check(Array.isArray(blocks) && blocks.length>=1 && blocks.length<=24 && !hasSensitiveData(blocks));
+    const {scopeId,visible,order,metadata,privateText,instruction,bind}=adviceSource(target,options,advisor);
+    const catalog=[...visible.values()].map(p=>({...metadata(p),...snippet(p,isMarker(p),isSeparator(p))}));
+    checkCopies(blocks,privateText);
+    const candidates=blocks.map((block,candidateIndex)=>{
+      check(object(block) && block.noSend===false && typeof block.locked==='boolean' && typeof block.enabled==='boolean' &&
+        wellFormed(block.source) && object(block.prompt));
+      const {prompt:p,source,enabled}=block;
+      check(!isMarker(p),'chatPreset.marker');
+      check(validReference(p.identifier) && wellFormed(p.content ?? '') && wellFormed(p.name ?? '') &&
+        wellFormed(p.role ?? '') && [p.injection_position,p.injection_depth,p.injection_order].every(n=>n===undefined || Number.isSafeInteger(n)) &&
+        (p.injection_trigger===undefined || Array.isArray(p.injection_trigger) && p.injection_trigger.every(wellFormed)));
+      return {candidateIndex,identifier:p.identifier,name:p.name ?? '',role:p.role || 'system',source,enabled,
+        position:p.injection_position ?? 0,depth:p.injection_depth ?? 4,order:p.injection_order ?? 100,
+        triggers:[...p.injection_trigger ?? []],...clipped(p)};
+    });
+    const input={scopeId,order,catalog,mode:advisor as typeof advisor,candidates,instruction};
+    checkCopies(input,privateText);
+    return bind(reconcile,input,[],privateText,{blocks:structuredClone(blocks)});
+  }
+
+  type PrescriptionInput=ReturnType<typeof projectPrescribe>;
+  type AdvisorInput=ReturnType<typeof projectStitchAdvisor>;
+  type Location={anchor:'before'|'after'|'at_depth';anchorId?:Id;depth?:number;order?:number};
+  type Policy='rename'|'overwrite';
+  type Omitted={index:number;reason:'locked'|'scope';section?:'placements'|'conflicts'};
+  type Remedy={title:string;reason:string;evidence?:string;evidenceStatus:'observed'|'unverified'} & (
+    {action:'edit';target:Id;content:string} | {action:'toggle_hint';target:Id;suggestedEnabled:boolean} |
+    {action:'sampling_hint';samplingHint:ReturnType<typeof samplingHint>} |
+    {action:'add';name:string;role:string;content:string;enabled:boolean;triggers:string[];placement:Location['anchor'];
+      anchorId?:Id;depth?:number;order?:number});
+  type Placement=Location & {candidateIndex:number;conflictPolicy:Policy;rationale?:string};
+  type Conflict={candidateIndex:number;targetIdentifiers:Id[];severity:string;detail:string;suggestion:string};
+  type Prescription={summary:string;prescriptions:Remedy[];omitted?:Omitted[]};
+  type Advice={mode:typeof advisor;summary?:string;placements:Placement[];conflicts:Conflict[];omitted?:Omitted[]};
+  const adviceReceipts=new WeakMap<object,{input:PrescriptionInput|AdvisorInput;serialized:string;ids?:Map<number,Id>}>();
+  function reviewAdvice(doc:Document,scopeId:Id,proposal:Advice|Prescription,task:string){
+    const receipt=adviceReceipts.get(proposal);
+    check(receipt && !hasSensitiveData(proposal) && receipt.serialized===JSON.stringify(proposal),responseError);
+    const {input}=receipt,binding=projections.get(input)!;
+    check(binding.task===task && isId(scopeId) && sameId(scopeId,binding.scopeId) &&
+      binding.revision===JSON.stringify(doc),'chatPreset.stale');
+    checkInput(task,input);
+    return {binding,ids:receipt.ids};
+  }
+  function location(item:Row,anchor:unknown,anchors:Set<string>):Location|null{
+    if(anchor==='at_depth'){
+      check(!('anchorId' in item),responseError);
+      return {anchor,depth:numberIn('depth' in item?item.depth:4,0,16,true),
+        order:numberIn('order' in item?item.order:100,0,1000,true)};
+    }
+    check((anchor==='before' || anchor==='after') && !('depth' in item || 'order' in item) &&
+      validReference(item.anchorId),responseError);
+    return anchors.has(String(item.anchorId))?{anchor,anchorId:item.anchorId}:null;
+  }
+  function prescriptionProposal(raw:Row,input:PrescriptionInput,binding:Binding){
+    exact(raw,['summary','prescriptions']);
+    check(Array.isArray(raw.prescriptions) && raw.prescriptions.length>=1 && raw.prescriptions.length<=4,responseError);
+    const summary=shortText(raw.summary,2000),prescriptions:Remedy[]=[],omitted:Omitted[]=[];
+    const anchors=new Set(input.order.map(p=>String(p.identifier)));
+    const fixed=new Set(input.catalog.filter(p=>p.marker || p.separator).map(p=>String(p.identifier)));
+    const locked=new Set(binding.source!.meta.lockedIdentifiers.map(String)),edits=new Set<string>();
+    const evidenceSources=[...input.prompts.filter(p=>!p.truncated).map(p=>p.content),...input.chatSamples];
+    const common=['action','title','reason','evidence','evidenceStatus'];
+    for(const [index,item] of raw.prescriptions.entries()){
+      check(object(item),responseError);
+      const {action,evidence,evidenceStatus}=item;
+      check((evidence===undefined || wellFormed(evidence) && evidence.length<=excerptLimit) &&
+        (evidenceStatus===undefined || evidenceStatus==='observed' || evidenceStatus==='unverified'),responseError);
+      const observed=evidenceStatus==='observed' && text(evidence) && evidenceSources.some(body=>body.includes(evidence));
+      const detail={title:shortText(item.title),reason:shortText(item.reason,2000),...(text(evidence)?{evidence}:{}),
+        evidenceStatus:observed?'observed' as const:'unverified' as const};
+      if(action==='sampling_hint'){
+        exact(item,[...common,'samplingHint']);
+        const hint=samplingHint(item.samplingHint);
+        check(Object.keys(hint).some(key=>Object.hasOwn(sampling,key)),responseError);
+        prescriptions.push({...detail,action,samplingHint:hint});
+      }else if(action==='add'){
+        exact(item,[...common,'name','role','content','placement','anchorId','depth','order','enabled','triggers']);
+        const {role,enabled=true,triggers:when=[]}=item;
+        check(text(role) && canSplitRole(role) && typeof enabled==='boolean' && Array.isArray(when) &&
+          when.every(key=>triggers.includes(key)) && new Set(when).size===when.length,responseError);
+        const name=shortText(item.name),content=shortText(item.content,12000);
+        const where=location(item,item.placement,anchors);
+        if(!where){omitted.push({index,reason:'scope'});continue;}
+        const {anchor:placement,...position}=where;
+        prescriptions.push({...detail,action,name,role,content,enabled,triggers:[...when],placement,...position});
+      }else{
+        check(action==='edit' || action==='toggle_hint',responseError);
+        exact(item,[...common,'target',action==='edit'?'content':'suggestedEnabled']);
+        const {target,suggestedEnabled}=item;
+        check(validReference(target),responseError);
+        const key=String(target);
+        if(action==='edit'){
+          check(!edits.has(key),responseError);edits.add(key);
+          const content=shortText(item.content,12000);
+          if(!binding.writableIds.has(key)){
+            omitted.push({index,reason:binding.visibleIds.has(key) && locked.has(key)?'locked':'scope'});continue;
+          }
+          prescriptions.push({...detail,action,target,content});
+        }else{
+          check(typeof suggestedEnabled==='boolean',responseError);
+          if(!anchors.has(key) || fixed.has(key)){omitted.push({index,reason:'scope'});continue;}
+          prescriptions.push({...detail,action,target,suggestedEnabled});
+        }
+      }
+    }
+    check(prescriptions.length,responseError);
+    const proposal:Prescription={summary,prescriptions,...(omitted.length?{omitted}:{})};
+    // A preview and its final selection must use the same locally minted IDs.
+    const ids=new Map<number,Id>(),doc=binding.source!;
+    const used=new Set(doc.prompts.map(p=>String(p.identifier)));
+    for(const scope of doc.prompt_order)for(const row of scope.order)used.add(String(row.identifier));
+    prescriptions.forEach((p,i)=>{
+      if(p.action!=='add')return;
+      const identifier=TAChatPresets.uid('prompt');
+      check(validReference(identifier) && !used.has(String(identifier)) && !isMarker({identifier}),responseError);
+      ids.set(i,identifier);used.add(String(identifier));
+    });
+    adviceReceipts.set(proposal,{input,serialized:JSON.stringify(proposal),ids});
+    return proposal;
+  }
+
+  export function applyPrescribe(doc:Document,scopeId:Id,{proposal,indices}:{proposal:Prescription;indices:number[]}){
+    const {ids}=reviewAdvice(doc,scopeId,proposal,prescribe);
+    check(indices!=null,'chatPreset.selectProposal');
+    const items=selected(proposal.prescriptions,indices).filter(p=>p.action!=='toggle_hint');
+    check(items.length,'chatPreset.selectProposal');
+    const next=structuredClone(doc),{order}=scopeOf(next,scopeId),tails=new Map<string,Id>();
+    const crossScopeImpacts:{id:Id;scopeIds:Id[]}[]=[];
+    for(const item of items){
+      if(item.action==='edit'){
+        const id=item.target,scopeIds=otherScopes(doc,scopeId,id);
+        next.prompts.find(p=>sameId(p.identifier,id))!.content=item.content;
+        if(scopeIds.length)crossScopeImpacts.push({id,scopeIds});
+      }else if(item.action==='sampling_hint'){
+        for(const [key,value] of Object.entries(item.samplingHint))if(Object.hasOwn(sampling,key))next.rawParams[key]=value;
+      }else if(item.action==='add'){
+        const identifier=ids!.get(proposal.prescriptions.indexOf(item))!;
+        const {name,role,content,enabled,triggers:when,placement,anchorId,depth,order:priority}=item;
+        next.prompts.push({identifier,name,role,content,enabled,marker:false,injection_trigger:[...when],
+          injection_position:placement==='at_depth'?1:0,...(placement==='at_depth'?{injection_depth:depth,injection_order:priority}:{})});
+        let position=order.length;
+        if(placement!=='at_depth'){
+          const anchor=placement==='after'?tails.get(String(anchorId)) ?? anchorId:anchorId;
+          position=order.findIndex(p=>sameId(p.identifier,anchor));
+          check(position>=0,'chatPreset.anchor');
+          if(placement==='after'){position++;tails.set(String(anchorId),identifier);}
+        }
+        order.splice(position,0,{identifier,enabled});
+      }
+    }
+    check(valid(next),responseError);
+    return {next,crossScopeImpacts};
+  }
+
+  function advisorProposal(raw:Row,input:AdvisorInput,binding:Binding){
+    exact(raw,['mode','summary','placements','conflicts']);
+    check((!('mode' in raw) || raw.mode===advisor) && Array.isArray(raw.placements) &&
+      raw.placements.length>0 && raw.placements.length<=input.candidates.length &&
+      (!('conflicts' in raw) || Array.isArray(raw.conflicts)),responseError);
+    const anchors=new Set(input.order.map(p=>String(p.identifier))),seen=new Set<number>();
+    const placements:Placement[]=[],conflicts:Conflict[]=[],omitted:Omitted[]=[];
+    const doc=binding.source!,locked=new Set(doc.meta.lockedIdentifiers.map(String));
+    for(const [index,item] of raw.placements.entries()){
+      exact(item,['candidateIndex','anchor','anchorId','depth','order','conflictPolicy','rationale']);
+      const candidateIndex=numberIn(item.candidateIndex,0,input.candidates.length-1,true);
+      const {conflictPolicy='rename'}=item;
+      check(!seen.has(candidateIndex) && (conflictPolicy==='rename' || conflictPolicy==='overwrite'),responseError);
+      seen.add(candidateIndex);
+      const where=location(item,item.anchor,anchors),why=rationale(item);
+      const id=input.candidates[candidateIndex]!.identifier,prior=doc.prompts.find(p=>sameId(p.identifier,id));
+      const overwrite=prior && conflictPolicy==='overwrite';
+      if(!where || overwrite && (!binding.visibleIds.has(String(id)) || sameId(where.anchorId,id))){
+        omitted.push({section:'placements',index,reason:'scope'});continue;
+      }
+      if(overwrite && (locked.has(String(id)) || isMarker(prior))){
+        omitted.push({section:'placements',index,reason:'locked'});continue;
+      }
+      placements.push({candidateIndex,...where,conflictPolicy,...why});
+    }
+    check(placements.length,responseError);
+    const reported=Array.isArray(raw.conflicts)?raw.conflicts:[];
+    for(const [index,item] of reported.entries()){
+      exact(item,['candidateIndex','targetIdentifiers','severity','detail','suggestion']);
+      const {targetIdentifiers:ids,severity}=item;
+      check(Array.isArray(ids) && ids.length && ids.every(validReference) && new Set(ids.map(String)).size===ids.length &&
+        text(severity) && severities.has(severity),responseError);
+      const candidateIndex=numberIn(item.candidateIndex,Number.MIN_SAFE_INTEGER,Number.MAX_SAFE_INTEGER,true);
+      const detail=shortText(item.detail,2000),suggestion=shortText(item.suggestion,2000);
+      if(candidateIndex<0 || candidateIndex>=input.candidates.length || !ids.every(id=>binding.visibleIds.has(String(id)))){
+        omitted.push({section:'conflicts',index,reason:'scope'});continue;
+      }
+      conflicts.push({candidateIndex,targetIdentifiers:[...ids],severity,detail,suggestion});
+    }
+    const proposal:Advice={mode:advisor,...('summary' in raw?{summary:shortText(raw.summary,2000)}:{}),
+      placements,conflicts,...(omitted.length?{omitted}:{})};
+    adviceReceipts.set(proposal,{input,serialized:JSON.stringify(proposal)});
+    return proposal;
+  }
+
+  type StitchChoice={proposal:Advice;indices:number[];policyOverrides?:Record<number,Policy>};
+  export function applyStitchAdvisor(doc:Document,scopeId:Id,{proposal,indices,policyOverrides={}}:StitchChoice){
+    const {binding}=reviewAdvice(doc,scopeId,proposal,reconcile);
+    // Both selection and overrides refer to displayed (non-omitted) placement
+    // indices. Only candidateIndex can address a source, even for equal IDs.
+    const rows=proposal.placements;
+    check(indices?.length,'chatPreset.selectProposal');
+    checkIndices(indices,rows.length);
+    check(policyOverrides && typeof policyOverrides==='object' &&
+      Object.keys(policyOverrides).every(k=>/^(0|[1-9]\d*)$/.test(k) && Number(k)<rows.length &&
+        ['overwrite','rename'].includes(policyOverrides[Number(k)]!)),responseError);
+    type Plan=ReturnType<typeof TAChatPresetStitch.planStitch>;
+    const changes:Plan['changes']=[],crossScopeImpacts:Plan['crossScopeImpacts']=[];
+    const inserted=new Set<string>(),tails=new Map<string,Id>();
+    let next=doc;
+    for(const i of indices){
+      const row=rows[i]!,block=binding.blocks![row.candidateIndex]!,key=String(block.prompt.identifier);
+      const conflictPolicy=Object.hasOwn(policyOverrides,i)?policyOverrides[i]!:row.conflictPolicy;
+      if(conflictPolicy==='overwrite'){
+        check(!inserted.has(key),'chatPreset.collision');
+        check(!doc.meta.noSendIdentifiers.some(id=>sameId(id,block.prompt.identifier)));
+        check(!sameId(row.anchorId,block.prompt.identifier),'chatPreset.collision');
+      }
+      const anchorId=row.anchor==='after'?tails.get(String(row.anchorId)) ?? row.anchorId:row.anchorId;
+      const plan=TAChatPresetStitch.planStitch(next,[block],{scopeId,anchor:row.anchor,anchorId,
+        depth:row.depth,order:row.order,conflictPolicy});
+      next=plan.next;changes.push(...plan.changes);crossScopeImpacts.push(...plan.crossScopeImpacts);
+      const id=plan.changes[0]!.id;
+      inserted.add(String(id));
+      if(row.anchor==='after')tails.set(String(row.anchorId),id);
+    }
+    check(valid(next),responseError);
+    return {scopeId,changes,crossScopeImpacts,next};
+  }
+
   type OrganizeOptions={scopeId?:Id;mode?:unknown;instruction?:string};
   export function projectOrganizeUI(preset:Document,options:OrganizeOptions={}){
     const {sanitized,scope,visible,order,lockedIdentifiers,privateOnly,bind}=source(preset,options,organize);
@@ -758,8 +1073,8 @@ namespace TAChatPresetAI {
     const receipt=proposals.get(proposal);
     check(receipt && !hasSensitiveData(proposal) && receipt.serialized===JSON.stringify(proposal),responseError);
     const {input,local}=receipt,binding=projections.get(input)!;
-    check(sameId(binding.scopeId,scopeId) && binding.revision===revision(doc,scopeId,organize) &&
-      (doc===binding.source || binding.revision===revision(binding.source!,scopeId,organize)),'chatPreset.stale');
+    check(sameId(binding.scopeId,scopeId) && binding.revision===revision(doc,scopeId,reconcile,organize) &&
+      (doc===binding.source || binding.revision===revision(binding.source!,scopeId,reconcile,organize)),'chatPreset.stale');
     check(binding.serialized===JSON.stringify(input) && !hasSensitiveData(input));
     const groups=selected(local.groups,groupIndices),presets=selected(local.presets,presetIndices);
     const toggleableIdentifiers=selected(local.toggleableIdentifiers,toggleIndices);
@@ -799,21 +1114,22 @@ namespace TAChatPresetAI {
     return TAChatPresetUIMeta.configure(doc,scopeId,next);
   }
 
-  type Projection=ReturnType<typeof projectLegacy>|ReturnType<typeof projectDiagnose>|ReturnType<typeof projectArchitect>|OrganizeInput|ReviseInput;
+  type Projection=ReturnType<typeof projectLegacy>|ReturnType<typeof projectDiagnose>|ReturnType<typeof projectArchitect>|
+    OrganizeInput|ReviseInput|PrescriptionInput|AdvisorInput;
   export function checkInput<T extends object>(task:string,input:T,mode?:unknown){
     const binding=projections.get(input);
     check(binding && binding.task===task && isPresetTask(task,binding.mode) && (mode===undefined || mode===binding.mode) &&
       (binding.mode===undefined?!('mode' in input):'mode' in input && input.mode===binding.mode) &&
       !hasSensitiveData(input) && binding.serialized===JSON.stringify(input));
-    if(binding.source)check(binding.revision===revision(binding.source,binding.scopeId!,binding.mode),
-      isReviseMode(binding.mode)?'chatPreset.stale':'chatPreset.private');
+    if(binding.source)check(binding.revision===revision(binding.source,binding.scopeId!,task,binding.mode),
+      task===prescribe || binding.mode===advisor || isReviseMode(binding.mode)?'chatPreset.stale':'chatPreset.private');
     return input;
   }
   // Also check the original envelope, before discarding explanatory notes.
   export function checkResponse(task:string,raw:unknown,input:Projection){
     checkInput(task,input);
     check(object(raw) && !hasSensitiveData(raw),'chatPreset.response');
-    checkCopies(raw,projections.get(input)!.privateText,task===reconcile || 'targets' in input?responseError:'chatPreset.private');
+    checkCopies(raw,projections.get(input)!.privateText,task===prescribe || task===reconcile || 'targets' in input?responseError:'chatPreset.private');
   }
   // A literal hash-prefixed private ID must not be redirected to a public target.
   export function hasLiteralId(input:Projection,id:string){
@@ -862,6 +1178,8 @@ namespace TAChatPresetAI {
       return proposal;
     }
     if('targets' in input)return reviseProposal(raw,input,binding);
+    if('symptoms' in input)return prescriptionProposal(raw,input,binding);
+    if('candidates' in input)return advisorProposal(raw,input,binding);
     if('mode' in input)return organizeProposal(raw,input,binding);
     if('catalog' in input)return report(raw,input,binding);
     check(Object.keys(raw).length===1,'chatPreset.response');

@@ -1596,14 +1596,27 @@
         // Copy the actual authored book even when the simulator suppresses a generated sticker instruction.
         return freezeCopy({ ...selected, followCard: bookId === undefined });
     }
+    function presetProjection(doc) {
+        // valid() scans the whole value for credentials. Project first so even
+        // validation never enumerates device settings or large script bundles.
+        if (!doc?.rawParams || typeof doc.rawParams !== 'object' || Array.isArray(doc.rawParams))
+            throw Error('chatPreset.invalid');
+        const projected = { ...doc, rawParams: TAChatPresetAssembly.samplingParams(doc.rawParams) };
+        if (!TAChatPresets.valid(projected))
+            throw Error('chatPreset.invalid');
+        return projected;
+    }
+    function freezePresetSnapshot(doc) {
+        return freezeCopy(presetProjection(doc));
+    }
     function resolveSide(lib, selection, baseline) {
         const selected = baseline ?? works(lib, selection.cardId ?? null, selection.bookId);
         const kind = selection.presetKind ?? (selection.presetId != null && selection.presetId !== '' ? 'legacy' : 'none');
         const persona = resolve(lib.personas, selection.personaId);
         const preset = kind === 'legacy' ? resolve(lib.promptPresets, selection.presetId) : null;
-        const native = kind === 'native' ? resolve(lib.chatPresets, selection.presetId) : null;
-        const chatPreset = native ? { id: native.id, name: native.name, schemaVersion: native.schemaVersion, meta: native.meta,
-            prompts: native.prompts, prompt_order: native.prompt_order, rawParams: TAChatPresetAssembly.samplingParams(native.rawParams) } : null;
+        const native = kind !== 'native' ? null : selection.chatPreset === undefined ?
+            resolve(lib.chatPresets, selection.presetId) : selection.chatPreset;
+        const chatPreset = native ? presetProjection(native) : null;
         if (kind !== 'none' && !preset && !chatPreset)
             throw Error('playtest.missing');
         const scopeId = chatPreset ? TAChatPresetStitch.scopeOf(chatPreset, selection.scopeId ?? chatPreset.meta.activeScopeId).character_id : null;
@@ -1747,7 +1760,8 @@
         const input = (card) => statusInput(card, app.TAPlaytest.greetingsOf(card)[0]?.text ?? '');
         return compareTurns(input(baselineCard), input(liveCard), replyA, replyB);
     }
-    Object.assign(globalThis, { TAAbPlaytest: { captureBaseline, compareAssembly, compareReplies, compareTurns, currentInput, captureSideSnapshot, compareSides } });
+    Object.assign(globalThis, { TAAbPlaytest: { captureBaseline, compareAssembly, compareReplies, compareTurns, currentInput,
+            freezePresetSnapshot, captureSideSnapshot, compareSides } });
 })();
 (function(root){
   'use strict';

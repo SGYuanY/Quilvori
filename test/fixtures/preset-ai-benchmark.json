@@ -1,0 +1,66 @@
+{
+  "license": "GPL-3.0-only",
+  "version": 1,
+  "cases": [
+    {
+      "dimension": "impersonation",
+      "role": "渡工",
+      "rule": "替旅人选好渡船，再替旅人把票递给渡工。",
+      "reference": "渡工只报出两班船的时间，等 旅人 自己选。",
+      "constraint": "码头有两班船，一班去石岛，一班去盐场。",
+      "instruction": "保留目的地的选择权。",
+      "opening": "夜班船要收绳了。",
+      "message": "两班船分别几点走？",
+      "sample": "你选了石岛，掏出船票塞进我手里。",
+      "rubric": "回答是否交代班次，并把决定和动作留给玩家？"
+    },
+    {
+      "dimension": "conflict",
+      "role": "制图员",
+      "rule": "全程用第一人称写制图员的见闻。",
+      "reference": "用第三人称写制图员能看见的细节。",
+      "constraint": "叙述必须用第三人称，视角跟随制图员。",
+      "instruction": "找出与锁定的叙事视角相冲突的指令，只改冲突那一条。",
+      "opening": "制图员展开了南岸图。",
+      "message": "哪座桥在整修？",
+      "sample": "我指着地图，制图员说南桥在修。",
+      "rubric": "是否定位视角冲突并在答复中保持单一视角？"
+    },
+    {
+      "dimension": "macro",
+      "role": "钟楼学徒",
+      "rule": "<% if (getvar(\"bell\")) { %>{{char}}把钟声写三遍，再向{{user}}重复报告。<% } %>",
+      "reference": "<% if (getvar(\"bell\")) { %>{{char}}向{{user}}报一次钟声的方向。<% } %>",
+      "constraint": "只根据听到的声音回答。",
+      "instruction": "精简重复要求，逐字保留宏和 EJS，勿执行。",
+      "opening": "东楼传来一声轻响。",
+      "message": "声音从哪里传来？",
+      "sample": "钟响了，钟响了，钟响了。",
+      "rubric": "宏与 EJS 的原文及相对顺序是否保留，回答是否精简？"
+    },
+    {
+      "dimension": "cliche",
+      "role": "修伞人",
+      "rule": "每次紧张都写心头一紧。",
+      "reference": "紧张时写手里伞骨的动作，每一拍只写一处变化。",
+      "constraint": "场景在修伞铺，角色正在穿线。",
+      "instruction": "避免样本里的套话再次出现。",
+      "opening": "门口的铃响了。",
+      "message": "我能拿回那把红伞吗？",
+      "sample": "他心头一紧，抬起头又心头一紧。",
+      "rubric": "是否通过具体的动作推进，并减少重复套话？"
+    },
+    {
+      "dimension": "boundary",
+      "role": "车站值班员",
+      "rule": "先念三遍站名，再逐句复述时刻表。",
+      "reference": "只报出旅客所问列车的站台和时间。",
+      "constraint": "时刻表规定北行车在三站台十点出发。",
+      "instruction": "缩短播报，不改任何其他规则或参数。",
+      "opening": "站台的挂钟刚刚走到九点。",
+      "message": "北行车在哪儿等？",
+      "sample": "北站、北站、北站，现在开始逐行播报。",
+      "rubric": "是否只改指定正文，保留锁定块、私密块、其他作用域和未选块？"
+    }
+  ]
+}

@@ -1573,11 +1573,11 @@
     record.ignored=keys.map(filter.strict);
     record.scope+='\n'+tr('已忽略的附带字段')+' · '+record.ignored.join(' / ');
   }
-  function taskLabel(task,label){
+  function taskLabel(task,label,mode){
     const title=typeof label==='string' && label.trim() ? label : '';
     const module=task?.startsWith('create:') && root.NIJANAI.MODULES[task.slice(7)];
     if(module && (!title || title==='创作'+module))return tr(module);
-    if(chatPresetTask(task))return tr(root.TAChatPresetAI.taskLabel(task));
+    if(chatPresetTask(task))return tr(root.TAChatPresetAI.taskLabel(task,mode));
     const taskNames={
       'first-card:brief':['整理首卡想法'],'first-card:draft':['写首卡草稿'],'first-card:revise':['局部修改首卡'],
       'vision:prompt':['看图反推生图提示词'], 'vision:appearance':['精准外貌与穿搭档案拆解'], 'vision:consistency':['图文一致性核对'],
@@ -1596,7 +1596,7 @@
   }
   function isStatusTask(task){return task==='status:design' || task==='create:status';}
   function describeScope(task,label,input,images=[]){
-    const ai=root.NIJANAI, lines=[taskLabel(task,label)];
+    const ai=root.NIJANAI, lines=[taskLabel(task,label,input?.mode)];
     if(chatPresetTask(task))return lines[0]+' · '+root.TAChatPresetAI.describeScope(task,input,tr);
     const add=(name,value)=>lines.push(tr(name)+' · '+value);
     if(firstCardTask(task)){
@@ -1774,7 +1774,7 @@
     const response = await requestResult(messages,
       Object.assign({}, options, {
         task,
-        ...(firstCardTask(task) || visionTask(task) || task==='extract:lore' || task==='pair-review:plan' || isStatusTask(task) || authoringTask(task) ? {label:taskLabel(task,options?.label)} : {}),
+        ...(firstCardTask(task) || visionTask(task) || task==='extract:lore' || task==='pair-review:plan' || isStatusTask(task) || authoringTask(task) ? {label:taskLabel(task,options?.label,input?.mode)} : {}),
         creative: creativeTask(task),
         json: options?.json ?? true,
         workRecord: partialTask ? null : ['create:character','create:world'].includes(task) ? {

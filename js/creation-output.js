@@ -276,17 +276,25 @@
       const bare=id.slice(1);
       return ids.has(bare) && !ambiguous.has(bare)?bare:id;
     }
-    const references=(key,fields)=>{
+    const references=(key,fields,scalars=[])=>{
       if(!Array.isArray(result[key]))return;
       result[key]=result[key].map(row=>{
         if(!object(row))return row;
         root.NIJANAI.checkPresetControl(row);
         const copy={...row};
         for(const field of fields)if(Array.isArray(row[field]))copy[field]=row[field].map(visibleId);
+        for(const field of scalars)if(own(row,field))copy[field]=visibleId(row[field]);
         return copy;
       });
     };
-    if(format==='revise'){
+    if(format==='prescribe'){
+      references('prescriptions',[],['target','anchorId']);
+      if(Array.isArray(result.prescriptions))for(const item of result.prescriptions)
+        root.NIJANAI.checkPresetControl(item?.samplingHint);
+    }else if(format==='stitch_advisor'){
+      references('placements',[],['anchorId']);
+      references('conflicts',['targetIdentifiers']);
+    }else if(format==='revise'){
       if(Array.isArray(result.changes))result.changes=result.changes.map(row=>{
         root.NIJANAI.checkPresetControl(row);
         return object(row)?{...row,identifier:visibleId(row.identifier)}:row;

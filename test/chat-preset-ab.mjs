@@ -330,6 +330,34 @@ test('independent immutable A/B snapshots compare two presets, two scopes, legac
   assert.match(JSON.stringify(ab.compareSides(a,other({presetId:0}),msg).b.modelMessages),/Changed/);
 });
 
+test('explicit same-ID snapshots survive later saves and deletion without reading a large extension',()=>{
+  const doc=preset([prompt(0,'Original voice'),marker('chatHistory')]);
+  const raw={top_p:0.55,extensions:{script:'z'.repeat(Math.ceil(3.16*1024**2))}};
+  doc.rawParams=new Proxy(raw,{
+    ownKeys(){throw Error('enumerated parameters');},
+    get(o,k){assert.equal(k,'top_p');return o[k];},
+  });
+  const before=ab.freezePresetSnapshot(doc);
+  doc.prompts[0].content='Revised voice';raw.top_p=0.85;
+  const after=ab.freezePresetSnapshot(doc);
+  assert.ok(Object.isFrozen(before) && Object.isFrozen(before.prompts[0]) &&
+    Object.isFrozen(after.meta.lockedIdentifiers) && Object.isFrozen(after.prompt_order[0].order));
+  assert.deepEqual(plain(before.rawParams),{top_p:0.55});
+  assert.throws(()=>ab.freezePresetSnapshot({...doc,prompts:[doc.prompts[0],doc.prompts[0]]}),/chatPreset.invalid/);
+  const lib={characters:[actor(note('same'))],worldBooks:[],chatPresets:[doc]};
+  const side=chatPreset=>ab.captureSideSnapshot(lib,{cardId:'0',presetKind:'native',presetId:'0',scopeId:'0',chatPreset});
+  const a=side(before),b=side(after);
+  doc.prompts[0].content='Third version';raw.top_p=0.1;lib.chatPresets=[];
+  for(const comparison of [ab.compareSides(a,b,'Hello'),ab.compareSides(side(before),side(after),'Hello')]){
+    assert.match(JSON.stringify(comparison.a.modelMessages),/Original voice/);
+    assert.match(JSON.stringify(comparison.b.modelMessages),/Revised voice/);
+    assert.doesNotMatch(JSON.stringify(comparison),/Third version/);
+    assert.deepEqual([comparison.a.sampling.top_p,comparison.b.sampling.top_p],[0.55,0.85]);
+    assert.equal(comparison.samplingDiff.find(r=>r.key==='top_p').changed,true);
+  }
+  assert.throws(()=>side(null),/playtest.missing/);
+});
+
 test('native sampling only probes its own allowed scalars and keeps frozen A/B inputs small',()=>{
   const doc=preset([prompt(0,'Before'),marker('chatHistory')]);
   const huge='z'.repeat(3*1024**2);

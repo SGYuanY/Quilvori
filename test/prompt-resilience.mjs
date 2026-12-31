@@ -108,6 +108,8 @@ test('Stage 0: all library prompts use structured 4-section fictional literary f
     ['chat-preset:diagnose', {}],
     ['chat-preset:architect', {brief:{genre:'Mystery'}}],
     ['chat-preset:reconcile', {mode:'organize_ui'}],
+    ['chat-preset:reconcile', {mode:'stitch_advisor'}],
+    ['chat-preset:prescribe', {symptoms:['impersonation']}],
     ['chat-preset:revise', {}],
     ...['slim','positive','sharpen','adapt_style','split','custom'].map(mode=>['chat-preset:revise',{mode}]),
     ['world-blueprint:outline', {}],
@@ -146,9 +148,24 @@ test('Stage 0: all library prompts use structured 4-section fictional literary f
         assert.match(text,/可观察.*写作指令/);
         assert.equal(JSON.parse(text.split('\n').at(-1)).blocks[0].placement,'main');
       }
-      if(task==='chat-preset:reconcile'){
+      if(task==='chat-preset:reconcile' && ctx.mode==='organize_ui'){
         assert.match(text,/严禁输出正文、修改提示块/);
         assert.equal(JSON.parse(text.split('\n').at(-1)).mode,'organize_ui');
+      }
+      if(task==='chat-preset:prescribe' || ctx.mode==='stitch_advisor'){
+        assert.equal(text.match(/^【/gm).length,4);
+        assert.equal(text.match(/^\{/gm).length,1);
+        const sample=JSON.parse(text.split('\n').at(-1));
+        if(ctx.mode==='stitch_advisor'){
+          assert.match(text,/严禁输出正文、修改提示块/);
+          assert.match(text,/before.*after.*anchorId.*at_depth.*rename.*overwrite/);
+          assert.equal(sample.mode,ctx.mode);assert.equal(sample.placements[0].candidateIndex,0);
+          assert.ok(!('content' in sample.placements[0]));
+        }else{
+          assert.match(text,/1 至 4 项 prescriptions.*未截断.*chatSamples.*observed.*unverified/);
+          assert.match(text,/edit.*toggle_hint 只读/);assert.match(text,/add 加/);assert.match(text,/sampling_hint/);
+          assert.equal(sample.prescriptions[0].action,'edit');
+        }
       }
       if(task==='chat-preset:revise' && ctx.mode){
         assert.equal(text.match(/^【/gm).length,4);

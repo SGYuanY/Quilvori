@@ -229,10 +229,10 @@
     })));
   }
   const drafts=new Map();
-  let library,selected,feedback,queued,view='shelf',mode='easy',shelfQuery='';
+  let library,selected,feedback,queued,recentPair,view='shelf',mode='easy',shelfQuery='';
   function reset(){
     if(library!==owner()){
-      library=owner();drafts.clear();selected=feedback=queued=undefined;view='shelf';mode='easy';shelfQuery='';
+      library=owner();drafts.clear();selected=feedback=queued=recentPair=undefined;view='shelf';mode='easy';shelfQuery='';
     }
   }
   function guard(expected,identity){
@@ -240,7 +240,7 @@
     if(identity!==owner() || !live || !sameValue(live,expected))throw Error('chatPreset.stale');
     return live;
   }
-  async function save(next,expected,reason,identity,notice){
+  async function save(next,expected,reason,identity,notice,scopeId){
     if(identity!==owner())throw Error('chatPreset.stale');
     const live=expected?guard(expected,identity):null;
     if(!core.valid(next) || live && !same(live.id,next.id) || !live && find(lib().chatPresets,next.id))
@@ -249,7 +249,17 @@
     if(live && reason!=='恢复预设快照')doc.meta.updatedAt=new Date().toISOString();
     const chatPresets=live?lib().chatPresets.map(p=>p===live?doc:p):[doc,...lib().chatPresets];
     const snapshots=live?[history.createSnapshot(live,t(reason))]:[];
+    const before=live && root.TAAbPlaytest.freezePresetSnapshot(live);
     await ui().commitLibrary({...lib(),chatPresets},[],false,null,{chatPresetSnapshots:snapshots});
+    if(identity!==owner())return;
+    if(before){
+      const saved=find(lib().chatPresets,doc.id);
+      // A stitch can explicitly target a non-active scope. A manual save
+      // can change the active scope itself, so preserve each side's choice.
+      recentPair=saved && sameValue(saved,doc)?Object.freeze({identity,presetId:doc.id,reason,before,
+        beforeScopeId:scopeId ?? scope(before)?.character_id,scopeId:scopeId ?? scope(saved)?.character_id,
+        after:root.TAAbPlaytest.freezePresetSnapshot(saved)}):undefined;
+    }
     drafts.delete(String(doc.id));selected=doc.id;feedback=notice;view='editor';
     if(ui().state.route==='prompts')ui().renderStage();
     ui().toast(t('预设已保存。'),{kind:'success'});
@@ -971,7 +981,7 @@
     const makeQuickCtx=doc=>({
       doc,identity,
       guard(){if(!pane.isConnected)throw Error('chatPreset.stale');return guard(doc,identity);},
-      commit(next,reason){return save(next,doc,reason,identity);},
+      commit(next,reason,scopeId){return save(next,doc,reason,identity,null,scopeId);},
       locate(id){selected=doc.id;view='editor';render(pane,id);listFocus(pane,id);},
       target(targetId,block){selected=targetId;queued=block;view='editor';render(pane);},
     });
@@ -1067,7 +1077,7 @@
     const ctx={doc:draft.base,identity,
       guard(){if(!pane.isConnected || draft.dirty)throw Error(draft.dirty?'请先保存或放弃编辑。':'chatPreset.stale');
         return guard(draft.base,identity);},
-      commit(next,reason){ctx.guard();return save(next,draft.base,reason,identity);},
+      commit(next,reason,scopeId){ctx.guard();return save(next,draft.base,reason,identity,null,scopeId);},
       locate(id){view='editor';render(pane,id);listFocus(pane,id);},
       target(targetId,block){
         const other=drafts.get(String(targetId));
@@ -1119,6 +1129,7 @@
       action('sync','比对与同步',invoke(tools.sync)));
     const utilBar=el('div','cp-secondary-actions',
       action('revise','AI 局部改稿',invoke(tools.revise)),
+      action('prescribe','AI 症状处方',invoke(root.TAChatPresetAIPanel.prescribe)),
       architectButton(pane,identity,'architect',ctx),
       action('duplicate','派生副本',invoke(duplicate)),
       action('export','导出 ST JSON',invoke(()=>download(doc,ctx.guard))),
@@ -1133,6 +1144,11 @@
         el('div','cp-editor-id',backBtn,libraryMenu,name),
         el('div','cp-save-cluster',modeToggle,status,submit,discard)),
       el('div','cp-toolbar-split',focusBar,utilBar));
+    const pair=recentPair;
+    if(pair && pair.identity===identity && same(pair.presetId,doc.id)){
+      headCard.append(el('div','cp-compare-bar',badge(t(pair.reason),'ok'),
+        action('preset-ab','去 A/B 试聊对比改前 vs 改后',()=>root.TAChatPresetAIPanel.compare(pair))));
+    }
 
     const host=el('section','paper stack');
     pane.replaceChildren(headCard);

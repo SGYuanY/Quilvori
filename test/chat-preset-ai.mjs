@@ -79,6 +79,25 @@ const blocked={code:'chatPreset.private'};
 const invalid={code:'chatPreset.response'};
 
 const architect='chat-preset:architect',reconcile='chat-preset:reconcile',mode='organize_ui';
+const prescribe='chat-preset:prescribe',advisor='stitch_advisor';
+const remedy={title:'Focus',reason:'Give the player a choice'};
+const edit={...remedy,action:'edit',target:0,content:'Listen.',evidenceStatus:'unverified'};
+const add={...remedy,action:'add',name:'Wait',role:'system',placement:'after',anchorId:'0',content:'Wait for a reply.'};
+const toggle={...remedy,action:'toggle_hint',target:'00',suggestedEnabled:true};
+const tune={...remedy,action:'sampling_hint',samplingHint:{temperature:0.65,note:'Try a lower value.'}};
+const rx={summary:'Make room',prescriptions:[edit]};
+const place={candidateIndex:0,anchor:'before',anchorId:'chatHistory',conflictPolicy:'rename'};
+const advice={mode:advisor,summary:'Put it first',placements:[place],conflicts:[]};
+const sourceBlock=(id=0,source='Coast')=>({prompt:{identifier:id,name:'Source',role:'system',content:source+' original.',
+  vendor:{keep:'EXTENSION_PAYLOAD'}},enabled:true,source,locked:false,noSend:false});
+test('the original benchmark checks real scorers offline and cannot implicitly dispatch paid requests',async()=>{
+  const {evaluate}=await import('../scripts/eval-preset-ai.mjs');
+  const result=await evaluate(['--check'],{});
+  assert.equal(await evaluate([],{}),result);assert.match(result,/Offline only: 5\/5.*No network or model quality verdict/);
+  await assert.rejects(evaluate(['--live'],{}),/--live requires/);
+  await assert.rejects(evaluate(['--check','--live'],{}),/Usage/);
+});
+
 test('the AI panel and feature catalog resolve every phrase and placeholder in six locales',()=>{
   const read=path=>readFileSync(new URL('../'+path,import.meta.url),'utf8');
   const env=vm.createContext({document:{documentElement:{style:{setProperty(){}},dataset:{}},querySelectorAll:()=>[]},
@@ -94,8 +113,10 @@ test('the AI panel and feature catalog resolve every phrase and placeholder in s
     if(ts.isStringLiteralLike(node) && /[\p{Script=Han}]|^chatPreset\./u.test(node.text))keys.add(node.text);
     ts.forEachChild(node,visit);
   }
-  const file='src/authoring/chat-preset-ai-panel.js';
-  visit(ts.createSourceFile(file,read(file),ts.ScriptTarget.Latest));
+  for(const name of ['chat-preset-ai-panel','chat-preset-tools-panel','chat-preset-panel']){
+    const file='src/authoring/'+name+'.js';
+    visit(ts.createSourceFile(file,read(file),ts.ScriptTarget.Latest));
+  }
   assert.ok(keys.has('chatPreset.splitRole'));
   assert.ok(keys.has('AI 搭骨架') && keys.has('AI 整理分组与档位') && keys.has('chatPreset.omittedShortcut'));
   const catalog='src/authoring/chat-preset-phrases.js';
@@ -112,6 +133,9 @@ test('the AI panel and feature catalog resolve every phrase and placeholder in s
   assert.ok(declared.has('chatPreset.architectScope') && declared.has('chatPreset.organizeScope'));
   assert.ok(declared.has('chatPreset.reviseScope') && keys.has('chatPreset.reviseSize') && keys.has('chatPreset.sharedSplit'));
   for(const name of Object.values(env.TAChatPresetAI.reviseModes))assert.ok(declared.has(name),name);
+  for(const name of Object.values(env.TAChatPresetAI.symptoms))assert.ok(declared.has(name),name);
+  for(const key of ['chatPreset.prescribeScope','chatPreset.stitchAdvisorScope','AI 症状处方','AI 缝合顾问'])
+    assert.ok(declared.has(key),key);
   for(const key of keys){
     const template=/^(chatPreset|sampling)\./.test(key),entry=template?templates[key]:phrases[key];
     const zh=template?entry?.zh:key;
@@ -134,7 +158,8 @@ test('registered input and option modes are bound together before preflight or d
   const create=ai.projectArchitect(brief),organize=ai.projectOrganizeUI(doc);
   assert.ok(ai.isPresetTask(architect));assert.ok(ai.isPresetTask(reconcile,mode));
   assert.equal(ai.isPresetTask(reconcile),false);
-  assert.equal(ai.isPresetTask(reconcile,'stitch_advisor'),false);
+  assert.equal(ai.isPresetTask(reconcile,advisor),true);
+  assert.equal(ai.isPresetTask(reconcile,'unknown'),false);
   assert.equal(ai.minimumText(reconcile,mode),1024);assert.equal(ai.minimumText(architect),1024);
   assert.equal(ai.checkInput(reconcile,organize,mode),organize);
   assert.throws(()=>ai.projectOrganizeUI(doc,{mode:'stitch_advisor'}),blocked);
@@ -1003,6 +1028,236 @@ test('private-only text is rejected in dynamic inputs and raw replies before not
   assert.equal(calls.length,3);
 });
 
+test('prescription and placement preflights accept only scoped public inputs and explicit samples',async t=>{
+  const {ai,model,doc,calls,checkPrivacy}=await fixture(t,{contextWindow:0});
+  const sample='在码头，他心头一紧。',hit={term:'心头一紧',count:1,category:'reaction'};
+  const opts={scopeId:'0',symptoms:['cliche','pacing'],chatSamples:[sample],clicheHits:[hit],selectedIdentifiers:['00']};
+  doc.prompt_order[0].order.push({identifier:0,enabled:false});
+  doc.prompts[0].content='a'.repeat(4095)+'🌊END';
+  const input=ai.projectPrescribe(doc,opts),block=sourceBlock();
+  const other=ai.projectStitchAdvisor(doc,[block],{instruction:'Check order'});
+  for(const [task,value,kind,stable,label] of [
+    [prescribe,input,'prescribe',['scopeId','order','prompts','catalog'],'AI 症状处方'],
+    [reconcile,other,advisor,['scopeId','order','catalog'],'AI 缝合顾问'],
+  ]){
+    clean(value);assert.equal(ai.format(task,value.mode),kind);
+    assert.equal(ai.taskLabel(task,value.mode),label);
+    assert.deepEqual(plain(ai.stableKeys(task,value.mode)),stable);
+    assert.equal(ai.outputBudget(task,value),8192);assert.equal(ai.minimumText(task,value.mode),1024);
+    const report=model.inspectRequestBudget(task,value);
+    assert.ok(report.fits && report.uncertainWindow);assert.equal(report.outputCap,8192);
+    assert.equal(report.windowTokens,16384);assert.equal(value.order.filter(r=>String(r.identifier)==='0').length,1);
+    const scope=ai.describeScope(task,value,(key,vars)=>({key,vars}));
+    assert.equal(scope.key,task===prescribe?'chatPreset.prescribeScope':'chatPreset.stitchAdvisorScope');
+    assert.deepEqual(plain(scope.vars),task===prescribe?{scope:0,count:2,catalog:4,symptoms:2,samples:1}:{scope:0,count:1,catalog:6});
+    assert.doesNotMatch(report.scope,/chatPreset\.|\{\w+\}/);
+    const copy=structuredClone(value);
+    for(const [name,body,options] of [[task,copy],['chat-preset:future',value],[task,value,{mode:'unknown'}]]){
+      await assert.rejects(model.runTask(name,body,options),blocked);
+    }
+  }
+  assert.equal(input.trigger,'normal');assert.deepEqual(plain(input.chatSamples),[sample]);
+  assert.deepEqual(plain(input.clicheHits),[hit]);
+  assert.deepEqual(plain(input.prompts.map(p=>p.identifier)),[0,'00']);
+  assert.equal(input.prompts[1].focused,true);assert.ok(!input.prompts[0].focused);
+  assert.equal(input.prompts[0].content.length,4095);assert.equal(input.prompts[0].truncated,true);
+  assert.ok(input.catalog.some(p=>p.identifier==='conditional' && p.excerpt==='RULE_TRIGGER'));
+  assert.ok(input.catalog.some(p=>p.marker && !p.excerpt));
+  assert.equal(other.catalog[0].excerpt.length,160);assert.equal(other.candidates[0].candidateIndex,0);
+  const prompt=ai.projectPrescribe(doc,{instruction:'Try',trigger:'continue'});
+  assert.deepEqual(plain(prompt.chatSamples),[]);assert.ok(prompt.prompts.some(p=>p.identifier==='conditional'));
+  for(const badOption of [{},null,{instruction:' '},{symptoms:['unknown']},{...opts,mode:'unknown'},
+    {...opts,symptoms:['ooc','ooc']},{...opts,trigger:'other'},{...opts,api_key:'secret'},
+    {...opts,instruction:'a'.repeat(2001)},{...opts,selectedIdentifiers:['HIDDEN_ID']},{...opts,selectedIdentifiers:[0,'0']},
+    {...opts,chatSamples:[hidden]},{...opts,instruction:hidden},{...opts,chatSamples:[sample,...Array(4).fill(sample)]},
+    {...opts,chatSamples:['a'.repeat(4001)]},{...opts,clicheHits:[{...hit,count:2}]},{...opts,clicheHits:[{...hit,term:hidden}]},
+    {...opts,clicheHits:[{...hit,extra:true}]},{...opts,clicheHits:[hit,hit]}]){
+    assert.throws(()=>ai.projectPrescribe(doc,badOption),blocked);
+  }
+  for(const blocks of [[],Array(25).fill(block),[{...block,noSend:true}],[{...block,api_key:'secret'}],
+    [{...block,prompt:{...block.prompt,content:hidden}}]]){
+    assert.throws(()=>ai.projectStitchAdvisor(doc,blocks),blocked);
+  }
+  assert.throws(()=>ai.projectStitchAdvisor(doc,[sourceBlock('chatHistory')]),{code:'chatPreset.marker'});
+  for(const option of [{mode:advisor},{instruction:hidden},{extra:true}])assert.throws(()=>ai.projectStitchAdvisor(doc,[block],option),blocked);
+  other.candidates[0].content='Changed';input.symptoms.length=0;
+  await assert.rejects(model.runTask(reconcile,other),blocked);await assert.rejects(model.runTask(prescribe,input),blocked);
+  assert.equal(calls.length,0);checkPrivacy();
+});
+
+test('prescriptions isolate edits and anchors, verify evidence, apply only chosen writes and never toggle',async t=>{
+  const {app,ai,doc,answers,model,last,checkPrivacy}=await fixture(t);
+  delete doc.rawParams.api_key;
+  doc.prompt_order[1].order.push({identifier:'0',vendor:2});
+  doc.prompts.push({identifier:'#0',content:hidden});doc.meta.noSendIdentifiers.push('#0');
+  const original=JSON.stringify(doc),input=ai.projectPrescribe(doc,{symptoms:['conflict'],chatSamples:['A public scene.']});
+  const partial=[{...edit,target:'00',content:bad},{...edit,target:'#0',content:bad},{...add,anchorId:'unlisted',name:bad},
+    {...edit,target:'#conditional',evidence:'invented',evidenceStatus:'observed'}];
+  answers.push(chat({result:{...rx,prescriptions:partial}}));
+  const result=await model.runTask(prescribe,input);
+  assert.equal(last().status,'partial');assert.deepEqual(plain(result.omitted),[
+    {index:0,reason:'locked'},{index:1,reason:'scope'},{index:2,reason:'scope'}]);
+  assert.equal(result.prescriptions[0].target,'conditional');assert.equal(result.prescriptions[0].evidenceStatus,'unverified');
+  const validate=prescriptions=>ai.validateResponse(prescribe,{...rx,prescriptions},input);
+  const observed={evidenceStatus:'observed'};
+  const proposal=validate([{...edit,...observed,evidence:'Watch the tide.'},{...add,...observed,evidence:'public scene'},
+    {...toggle,evidence:'RULE_DISABLED',...observed},tune]);
+  assert.deepEqual(plain(proposal.prescriptions.map(p=>p.evidenceStatus)),['observed','observed','unverified','unverified']);
+  const apply=(indices,p=proposal,d=doc,id='0')=>ai.applyPrescribe(d,id,{proposal:p,indices});
+  const {next,crossScopeImpacts}=apply([0,1,2,3]);
+  assert.ok(app.TAChatPresets.valid(next));assert.equal(JSON.stringify(doc),original);
+  assert.deepEqual(plain(next.prompts[0]),{...doc.prompts[0],content:'Listen.'});
+  assert.deepEqual(plain(crossScopeImpacts),[{id:0,scopeIds:['00']}]);
+  assert.equal(JSON.stringify(next.prompt_order[1]),JSON.stringify(doc.prompt_order[1]));
+  const inserted=next.prompts.at(-1);
+  assert.equal(inserted.content,add.content);assert.equal(next.prompt_order[0].order[1].identifier,inserted.identifier);
+  assert.equal(apply([1]).next.prompts.at(-1).identifier,inserted.identifier);
+  assert.deepEqual(plain(next.rawParams),{...doc.rawParams,temperature:0.65});
+  assert.deepEqual(plain(apply([2,3]).next),{...plain(doc),rawParams:plain(next.rawParams)});
+  assert.throws(()=>apply([2]),{code:'chatPreset.selectProposal'});
+  assert.throws(()=>ai.applyPrescribe(doc,0,{proposal}),{code:'chatPreset.selectProposal'});
+  assert.throws(()=>apply([0],validate([toggle])),{code:'chatPreset.selectProposal'});
+  assert.throws(()=>apply([0],structuredClone(proposal)),invalid);
+  assert.throws(()=>apply([0],proposal,doc,'00'),{code:'chatPreset.stale'});
+  assert.throws(()=>apply([0],proposal,{...doc,name:'Other'}),{code:'chatPreset.stale'});
+  const {anchorId,...depth}=add;
+  const deeper=apply([0],validate([{...depth,placement:'at_depth',depth:'0',order:'1000',enabled:false,triggers:['continue']}])).next;
+  assert.equal(deeper.prompts.at(-1).injection_depth,0);assert.equal(deeper.prompts.at(-1).injection_order,1000);
+  assert.equal(deeper.prompt_order[0].order.at(-1).enabled,false);
+  proposal.prescriptions[0].target='00';assert.throws(()=>apply([0]),invalid);
+  doc.meta.notes='changed';assert.throws(()=>apply([0],result),{code:'chatPreset.stale'});
+  checkPrivacy();
+});
+
+test('prescription structure, counts, sampling, duplicate writes and control objects fail closed',async t=>{
+  const {ai,doc,model,answers,last,checkPrivacy}=await fixture(t);
+  doc.prompts[0].content='Crop here.'+'λ'.repeat(5000);
+  const input=ai.projectPrescribe(doc,{instruction:'Help'});
+  const validate=prescriptions=>ai.validateResponse(prescribe,{...rx,prescriptions},input);
+  assert.equal(validate([{...edit,evidence:'Crop here.',evidenceStatus:'observed'}]).prescriptions[0].evidenceStatus,'unverified');
+  for(const value of [[],Array(5).fill(toggle),[edit,{...edit,target:'0'}],[{...edit,target:'chatHistory'}],
+    [{...edit,target:'sep'}],[{...toggle,target:'unlisted'}],[{...toggle,target:'chatHistory'}],
+    [{...add,anchorId:'HIDDEN_ID'}],[{...edit,action:'run'},edit],[{...toggle,suggestedEnabled:'false'}],
+    [{...add,placement:'at_depth'}],[{...add,marker:false}],[{...add,identifier:'x'}],[{...add,role:'tool'}],
+    [{...add,triggers:['future']}],[{...edit,evidenceStatus:'confirmed'}],[{...edit,content:hidden}],
+    ...[{model:'no'},{temperature:3},{note:'note'},{top_k:0.5},{openai_max_context:1},{token:'s'}].map(samplingHint=>[{...tune,samplingHint}])]){
+    assert.throws(()=>validate(value),invalid);
+  }
+  for(const raw of [{...rx,summary:' '},{...rx,summary:'x'.repeat(2001)},{...rx,content:'no'},{note:hidden,result:rx}]){
+    answers.push(chat(raw));await assert.rejects(model.runTask(prescribe,input),invalid);
+    assert.equal(last().output,'');
+  }
+  answers.push(chat({...rx,prescriptions:[{...edit,error:bad}]}));
+  await assert.rejects(model.runTask(prescribe,input),{code:'model-error'});checkPrivacy();
+});
+
+test('advisor binds immutable sources by index, isolates private anchors and delegates each accepted placement',async t=>{
+  const {app,ai,ops,doc,answers,model,last,checkPrivacy}=await fixture(t);
+  delete doc.rawParams.api_key;doc.prompt_order[1].order.push({identifier:'0'});
+  doc.prompts.push({identifier:'#0',content:hidden});doc.meta.noSendIdentifiers.push('#0');
+  const sources=[sourceBlock(0,'First'),{...sourceBlock('0','Second'),locked:true},sourceBlock('00'),sourceBlock('unlisted')];
+  const input=ai.projectStitchAdvisor(doc,sources),original=JSON.stringify(doc);
+  sources[1].prompt.content='Tampered';sources[1].locked=false;
+  const conflict={candidateIndex:1,targetIdentifiers:['#conditional'],severity:'high',detail:'Repeated',suggestion:'Check priority'};
+  const placements=[{...place,candidateIndex:2,conflictPolicy:'overwrite',rationale:bad},
+    {...place,candidateIndex:3,anchorId:'#0',rationale:bad},{...place,candidateIndex:'1',anchorId:'#conditional'},
+    {candidateIndex:0,anchor:'at_depth',depth:0,order:0,conflictPolicy:'overwrite'}];
+  answers.push(chat({result:{...advice,placements,conflicts:[conflict,{...conflict,targetIdentifiers:['HIDDEN_ID'],detail:bad},
+    {...conflict,candidateIndex:9,detail:bad}]}}));
+  const proposal=await model.runTask(reconcile,input);
+  assert.equal(last().status,'partial');
+  assert.equal(proposal.placements[0].anchorId,'conditional');
+  assert.deepEqual(plain(proposal.conflicts),[{...conflict,targetIdentifiers:['conditional']}]);
+  assert.deepEqual(plain(proposal.omitted),[{section:'placements',index:0,reason:'locked'},
+    {section:'placements',index:1,reason:'scope'},{section:'conflicts',index:1,reason:'scope'},{section:'conflicts',index:2,reason:'scope'}]);
+  const apply=(indices,policyOverrides,p=proposal)=>ai.applyStitchAdvisor(doc,'0',{indices,policyOverrides,proposal:p});
+  const plan=apply([0,1]);
+  assert.equal(JSON.stringify(doc),original);assert.equal(plan.changes.length,2);
+  assert.deepEqual(plain(plan.changes.map(c=>[c.source,c.id,c.after.content])),
+    [['Second','0_2','Second original.'],['First',0,'First original.']]);
+  assert.equal(plan.changes[0].after.vendor.keep,'EXTENSION_PAYLOAD');
+  assert.ok(plan.next.meta.lockedIdentifiers.includes('0_2'));
+  assert.deepEqual(plain(plan.crossScopeImpacts),[{id:0,name:'Zero',scopeIds:['00']}]);
+  assert.deepEqual(plain(plan.next.prompt_order[0].order.map(r=>r.identifier)),['00','0_2','conditional','chatHistory','sep','HIDDEN_ID',0]);
+  assert.equal(JSON.stringify(plan.next.prompt_order[1]),JSON.stringify(doc.prompt_order[1]));
+  assert.ok(app.TAChatPresets.valid(plan.next));
+  const renamed=apply([1],{1:'rename'});
+  assert.deepEqual(plain(renamed.crossScopeImpacts),[]);assert.equal(renamed.changes[0].id,'0_2');
+  assert.deepEqual(plain(renamed.next.prompts[0]),doc.prompts[0]);
+  const sameAnchor=ai.validateResponse(reconcile,{placements:[0,1].map(candidateIndex=>({candidateIndex,anchor:'after',anchorId:0}))},input);
+  const both=apply([1,0],{},sameAnchor);
+  assert.deepEqual(plain(both.changes.map(c=>c.source)),['Second','First']);
+  assert.deepEqual(plain(both.next.prompt_order[0].order.slice(1,3).map(r=>r.identifier)),['0_2','0_3']);
+  assert.throws(()=>apply([]),{code:'chatPreset.selectProposal'});
+  assert.throws(()=>apply([1,1]),invalid);assert.throws(()=>apply([0],{0:'force'}),invalid);
+  assert.throws(()=>ai.applyStitchAdvisor(doc,0,{proposal}),{code:'chatPreset.selectProposal'});
+  assert.throws(()=>apply([0],{},structuredClone(proposal)),invalid);
+  assert.throws(()=>ai.applyStitchAdvisor(doc,'00',{proposal}),{code:'chatPreset.stale'});
+  assert.throws(()=>apply([0,1],{0:'overwrite'}),{code:'chatPreset.collision'});
+  const refused=ai.validateResponse(reconcile,{placements:[{...place,candidateIndex:2}]},input);
+  assert.throws(()=>apply([0],{0:'overwrite'},refused),{code:'chatPreset.locked'});
+  refused.placements[0].candidateIndex=0;assert.throws(()=>apply([0],{},refused),invalid);
+  doc.rawParams.temp=1;assert.throws(()=>apply([0]),{code:'chatPreset.stale'});
+  assert.throws(()=>ops.applyStitch(doc,ops.planStitch(plan.next,[sourceBlock()],{scopeId:0,anchor:'at_depth'})),{code:'chatPreset.stale'});
+  checkPrivacy();
+});
+
+test('advisor cannot smuggle prompt writes, policies, controls or unbound positions',async t=>{
+  const {ai,doc,model,answers,last,checkPrivacy}=await fixture(t);
+  const input=ai.projectStitchAdvisor(doc,[sourceBlock(),sourceBlock('00')]);
+  const deep={candidateIndex:1,anchor:'at_depth'};
+  const validate=placements=>ai.validateResponse(reconcile,{placements},input);
+  for(const rows of [[],[place,{...place,candidateIndex:'0'}],[{...place,candidateIndex:2}],
+    [{...place,anchorId:'unlisted'}],[{...place,anchorId:'HIDDEN_ID'}],[{...place,conflictPolicy:'drop'}],
+    [{...place,anchor:'inside'}],[{...deep,depth:17}],[{...deep,order:-1}],[{...deep,anchorId:0}],[{...deep,depth:1.1}],
+    ...['content','prompt','prompts','rawParams','source','identifier','marker','extensions'].map(key=>[place,{...deep,[key]:bad}])]){
+    assert.throws(()=>validate(rows),invalid);
+  }
+  for(const raw of [{...advice,mode},{...advice,summary:hidden},{...advice,prompts:[]},{...advice,conflicts:[{content:bad}]}]){
+    answers.push(chat(raw));await assert.rejects(model.runTask(reconcile,input),invalid);assert.equal(last().output,'');
+  }
+  answers.push(chat({...advice,placements:[{...place,status:'needs_input',question:bad}]}));
+  await assert.rejects(model.runTask(reconcile,input),{code:'needs-input'});
+  checkPrivacy();
+});
+
+test('local add IDs cannot revive dangling references and multiple additions keep the reviewed order',async t=>{
+  const {ai,app,doc}=await fixture(t);
+  delete doc.rawParams.api_key;
+  doc.prompt_order[1].order.push({identifier:'dangling'});
+  const input=ai.projectPrescribe(doc,{instruction:'Add rules'});
+  const validate=prescriptions=>ai.validateResponse(prescribe,{...rx,prescriptions},input);
+  const original=app.TAStore.uid;
+  for(const id of ['0','HIDDEN_ID','dangling','chatHistory']){
+    app.TAStore.uid=()=>id;assert.throws(()=>validate([add]),invalid);
+  }
+  app.TAStore.uid=()=>'same';assert.throws(()=>validate([add,add]),invalid);
+  app.TAStore.uid=original;
+  const proposal=validate([add,{...add,name:'Second'},{...add,placement:'before',name:'First'}]);
+  const {next}=ai.applyPrescribe(doc,0,{proposal,indices:[0,1,2]});
+  assert.deepEqual(plain(next.prompt_order[0].order.slice(0,4).map(row=>
+    next.prompts.find(p=>p.identifier===row.identifier).name)),['First','Zero','Wait','Second']);
+  assert.deepEqual(plain(next.prompt_order[1]),doc.prompt_order[1]);
+});
+
+test('advisor isolates marker or private overwrites and cannot elevate a safe placement through an override',async t=>{
+  const {ai,doc}=await fixture(t);
+  delete doc.rawParams.api_key;
+  doc.prompts.push({identifier:'custom-slot',marker:true});
+  const blocks=[sourceBlock('custom-slot'),sourceBlock('HIDDEN_ID'),sourceBlock('fresh')];
+  const input=ai.projectStitchAdvisor(doc,blocks);
+  const validate=policy=>ai.validateResponse(reconcile,{placements:blocks.map((_,candidateIndex)=>({
+    ...place,candidateIndex,conflictPolicy:policy}))},input);
+  const proposal=validate('overwrite');
+  assert.deepEqual(plain(proposal.omitted),[{section:'placements',index:0,reason:'locked'},
+    {section:'placements',index:1,reason:'scope'}]);
+  const safe=validate('rename');
+  const apply=(i,policy)=>ai.applyStitchAdvisor(doc,0,{proposal:safe,indices:[i],policyOverrides:{[i]:policy}});
+  assert.throws(()=>apply(0,'overwrite'),{code:'chatPreset.marker'});
+  assert.throws(()=>apply(1,'overwrite'),blocked);
+  assert.equal(apply(1,'rename').next.prompts.find(p=>p.identifier==='HIDDEN_ID').content,hidden);
+});
+
 test('unknown tasks, modes, mutated projections, private pastes and task swaps fail before dispatch',async t=>{
   const {ai,model,ops,doc,project,calls,checkPrivacy}=await fixture(t);
   const input=project(),edit=ops.sanitizeForModel(doc,{selectedIdentifiers:[0]});
@@ -1209,16 +1464,18 @@ function response(protocol,outcome,complete=JSON.stringify(ok)){
     message:{content:[{type:'thinking',thinking:reasoning},{type:'text',text}]}};
 }
 const protocols=['chat','responses','anthropic','gemini','cohere'];
-for(const scenario of [architect,reconcile,...rewriteModes,'split'])for(const protocol of protocols)for(const effort of ['none',protocol==='cohere'?'auto':'high']){
+for(const scenario of [architect,reconcile,prescribe,advisor,...rewriteModes,'split'])for(const protocol of protocols)for(const effort of ['none',protocol==='cohere'?'auto':'high']){
   test(scenario+' / '+protocol+' / '+effort+' validates single-shot replies without leaking raw work',async t=>{
     const {ai,doc,model,calls,answers,budgets,last,checkPrivacy}=await fixture(t,{protocol,reasoningEffort:effort,contextWindow:0});
-    const task=[architect,reconcile].includes(scenario)?scenario:revise,fresh=task===architect;
-    const input=fresh?ai.projectArchitect(brief):task===reconcile?ai.projectOrganizeUI(doc,{instruction:'Group voice'}):
+    const task=scenario===advisor?reconcile:[architect,reconcile,prescribe].includes(scenario)?scenario:revise,fresh=task===architect;
+    const input=task===prescribe?ai.projectPrescribe(doc,{symptoms:['impersonation']}):
+      scenario===advisor?ai.projectStitchAdvisor(doc,[sourceBlock()]):
+      fresh?ai.projectArchitect(brief):task===reconcile?ai.projectOrganizeUI(doc,{instruction:'Group voice'}):
       ai.projectRevise(doc,{...revision(scenario),...(scenario==='adapt_style'?{styleTarget:'Minimal'}:{})});
-    const budget=model.inspectRequestBudget(task,input),cap=fresh?8192:task===reconcile?6144:4096;
+    const budget=model.inspectRequestBudget(task,input),cap=fresh || scenario===advisor || task===prescribe?8192:task===reconcile?6144:4096;
     assert.ok(budget.fits && budget.uncertainWindow);assert.equal(budget.windowTokens,cap+8192);
     assert.equal(budget.outputCap,cap);assert.equal(budget.outputTokens+budget.thinkingTokens,cap);
-    const json=JSON.stringify(fresh?plan:task===reconcile?arrangement:scenario==='split'?splitPlan:
+    const json=JSON.stringify(task===prescribe?rx:scenario===advisor?advice:fresh?plan:task===reconcile?arrangement:scenario==='split'?splitPlan:
       {summary:'Rewrite',mode:scenario,changes:[editLine]});
     for(const [outcome,code] of [['ok'],['fenced'],['duplicate','invalid-output'],['incomplete','incomplete-output'],
       ['safety','safety-blocked'],['thinking','empty-output'],['cancel','cancelled']]){
@@ -1229,7 +1486,7 @@ for(const scenario of [architect,reconcile,...rewriteModes,'split'])for(const pr
       if(!code){
         const result=await request;
         if(fresh)assert.equal(result.blocks[0].content,rule.content);
-        else if(task===reconcile)assert.deepEqual(plain(result.groups),arrangement.groups);
+        else if(scenario===reconcile)assert.deepEqual(plain(result.groups),arrangement.groups);
         else assert.deepEqual(plain(result),JSON.parse(json));
         assert.equal(last().status,'validated');
       }else{
@@ -1247,14 +1504,16 @@ for(const scenario of [architect,reconcile,...rewriteModes,'split'])for(const pr
       checkPrivacy();
     }
     const {body}=calls[0];
-    if(task===revise){
+    if(task===revise || task===prescribe || scenario===advisor){
       const parts=protocol==='gemini'?body.contents[0].parts.map(p=>p.text):
         (body.messages ?? body.input).at(-1).content.split(',\n\n');
       assert.equal(parts.length,2);
       const prefix=JSON.parse(parts[0]+(protocol==='gemini'?'':'}'));
       const tail=JSON.parse((protocol==='gemini'?'':'{')+parts[1]);
       const {scopeId,order,catalog,...dynamic}=input;
-      assert.deepEqual(prefix,plain({scopeId,order,catalog}));
+      const stable={scopeId,order,catalog};
+      if(task===prescribe){stable.prompts=dynamic.prompts;delete dynamic.prompts;}
+      assert.deepEqual(prefix,plain(stable));
       assert.deepEqual(tail,plain(dynamic));
     }
     if(protocol==='anthropic'){

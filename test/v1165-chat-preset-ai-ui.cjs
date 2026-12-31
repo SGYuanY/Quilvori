@@ -22,6 +22,7 @@ const server=http.createServer(async(req,res)=>{
   requests.push({url:req.url,body:Buffer.concat(chunks).toString()});
   const answer=answers.shift();
   if(!answer){res.writeHead(500);return res.end();}
+  if(typeof answer==='function')return answer(req,res,JSON.parse(requests.at(-1).body));
   res.writeHead(200,{'Content-Type':'application/json'});
   res.end(JSON.stringify({choices:[{message:{content:JSON.stringify(answer)},finish_reason:'stop'}]}));
 });
@@ -158,7 +159,7 @@ app.whenReady().then(async()=>{
   async function layout(label){
     const overflow=await run(async()=>{
       await document.fonts.ready;
-      return [...document.querySelectorAll('html,.cp-native,.cp-hero,.cp-secondary-actions,.cp-scope-bar,.cp-dialog,.cp-body,.cp-dialog-foot,.cp-grid,.cp-actions,.cp-source,[data-cp-proposal]')]
+      return [...document.querySelectorAll('html,.cp-native,.cp-hero,.cp-secondary-actions,.cp-scope-bar,.cp-dialog,.cp-body,.cp-dialog-foot,.cp-grid,.cp-actions,.cp-source,[data-cp-proposal],.cp-compare-bar,.cp-sampling-pair,[data-ab-reply],[data-ab-messages]')]
         .filter(el=>el.clientWidth && el.scrollWidth>el.clientWidth+1)
         .map(el=>[el.className,el.clientWidth,el.scrollWidth]);
     });
@@ -484,6 +485,219 @@ app.whenReady().then(async()=>{
   }
   assert.equal(roleHints.size,6);assert.equal(requests.length,60);assert.deepEqual(answers,[]);
   assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
+  await act('preset-ab');
+  assert.ok(await run(()=>document.querySelector('[data-cp-dialog=preset-ab]').textContent.includes(
+    TAUI.t('请先添加角色卡或世界书，再来对比试聊。')) && !document.querySelector('[data-cp=run-preset-ab]')));
+  await act('close');assert.equal(requests.length,60);
+  await run(async id=>{
+    const lib=structuredClone(TAUI.state.lib),doc=lib.chatPresets.find(p=>p.id===id);
+    doc.prompts[0].role='system';
+    doc.prompt_order[0].order.push({identifier:'chatHistory'});
+    doc.rawParams.temperature=0.4;
+    const donor=TAChatPresets.importNativePreset({prompts:[
+      {identifier:'donor',name:'Signal',content:'A brass bell.',vendor:{kept:1}},
+      {identifier:0,name:'Harbor',content:'A semaphore.'},
+      {identifier:'hush',name:'Secret',content:'PRIVATE_SOURCE'}],
+      prompt_order:[{character_id:0,order:[{identifier:'donor'},{identifier:0},{identifier:'hush'}]}]},
+      {id:'advice-source',name:'Dock'}).preset;
+    donor.meta.noSendIdentifiers=['hush'];donor.meta.lockedIdentifiers=['donor'];
+    lib.chatPresets=[doc,donor];lib.promptPresets=[];lib.authoringPresets=[];
+    lib.characters=[{...TACharacterEditor.create(),id:0,name:'Mira',first_mes:'At the gate.',alternate_greetings:['At the pier.']}];
+    lib.worldBooks=[{id:0,name:'Quay',entries:[]}];
+    await TAUI.commitLibrary(TAStore.verify(lib));TAUI.renderStage();
+  },original.id);
+  const base={title:'Room for a reply',reason:'Allow a choice.'};
+  const hint={...base,action:'toggle_hint',target:'#00',suggestedEnabled:true};
+  const actions=[hint,{...base,action:'edit',target:'#0',content:'Ask about the cargo.',evidence:'Wait for high tide.',evidenceStatus:'observed'},
+    {...base,action:'sampling_hint',samplingHint:{temperature:0.7}},
+    {...base,action:'add',name:'Skip',content:'Discard this.',role:'system',placement:'before',anchorId:'chatHistory'}];
+  const placements=[{candidateIndex:0,anchor:'before',anchorId:'#0'},
+    {candidateIndex:1,anchor:'at_depth',depth:0,order:11,conflictPolicy:'overwrite'}];
+  const buttonCount=key=>run(key=>document.querySelectorAll('dialog [data-cp="'+key+'"]').length,key);
+  await act('prescribe');await act('inspect-prescribe');assert.equal(await buttonCount('request-prescribe'),0);
+  await toggle('symptom');await field('chat-sample','Avoid PRIVATE_BODY');
+  await act('inspect-prescribe');assert.equal(await buttonCount('request-prescribe'),0);
+  await field('chat-sample','');await act('inspect-prescribe');assert.equal(requests.length,60);
+  answers.push({summary:'Manual only',prescriptions:[hint]});await act('request-prescribe');
+  assert.deepEqual(revisionWire().chatSamples,[]);
+  assert.ok(await run(()=>document.querySelector('[data-cp=apply-prescribe]')?.disabled && !document.querySelector('[data-cp-hint] input')),await message());
+  const untouched=await state();
+  await act('locate-prescription');
+  assert.equal(await run(()=>document.querySelector('[data-cp-block][aria-pressed=true]').dataset.cpBlock),'00');
+  assert.deepEqual(await state(),untouched);
+  const labels64=new Set();
+  for(const width of [390,1440]){
+    await api.sendCommand('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});
+    for(const lang of locales){
+      const start=requests.length,tag=lang+' '+width,before=await state();
+      const scheme=await run((lang,width)=>{
+        TAI18n.save({lang});TAI18n.apply();
+        const theme=TAUI.ensureTheme();theme.useRoomPalette=false;
+        Object.assign(theme.vars,TARoomTheme.presets.find(p=>p.id===(width===390?'ivory-frost':'noir-couture')).vars);
+        TAUI.applyTheme();TAUI.renderStage();return document.body.dataset.pageScheme;
+      },lang,width);
+      assert.equal(scheme,width===390?'light':'dark');
+      await act('prescribe');await toggle('symptom',1);
+      await field('chat-sample','心头一紧，灯灭了。');
+      assert.match(await run(()=>document.querySelector('[data-cp-radar]').textContent),/心头一紧 × 1/);
+      labels64.add(await run(()=>document.querySelector('dialog h2').textContent));
+      await act('inspect-prescribe');
+      assert.ok(await run(()=>document.querySelector('[data-cp-budget]')?.textContent.includes('8192')),await message());
+      await layout(tag+' prescribe preflight');assert.equal(requests.length,start);
+      answers.push({summary:'One rule',prescriptions:actions});await act('request-prescribe');
+      const wire=revisionWire();assert.deepEqual(wire.symptoms,['cliche']);
+      assert.deepEqual(wire.clicheHits,[{term:'心头一紧',count:1,category:'reaction'}]);
+      assert.doesNotMatch(requests.at(-1).body,/HIDDEN_ID|PRIVATE_BODY|PRIVATE_SOURCE|NOT_FOR_WIRE|BACKUP_ID/);
+      assert.ok(await run(()=>document.querySelector('[data-cp-impact="0"]') && document.querySelector('[data-cp-hint="0"]') &&
+        document.querySelector('[data-cp-proposal=prescribe]').textContent.includes(TAUI.t('已核对原文'))),await message());
+      await toggle('prescription',1);await toggle('prescription',2);
+      await layout(tag+' prescriptions');await act('apply-prescribe');
+      const updated=await state(),expected=structuredClone(active(before));
+      expected.prompts[0].content=actions[1].content;expected.rawParams.temperature=0.7;
+      expected.meta.updatedAt=active(updated).meta.updatedAt;
+      assert.equal(updated.revision,before.revision+1,await message());assert.deepEqual(active(updated),expected);
+      await act('preset-ab');await field('ab-greeting','1');await field('ab-message','My cargo?');
+      const comparison=await run(()=>({
+        texts:[...document.querySelectorAll('[data-ab-messages]')].map(el=>el.textContent),
+        changed:document.querySelectorAll('[data-ab-messages] mark').length,
+        temperature:document.querySelector('[data-ab-param=temperature][data-ab-changed]')?.textContent,
+        count:document.querySelectorAll('[data-ab-lore]').length,delta:document.querySelector('[data-ab-delta]')?.dataset.abDelta,
+        notice:document.querySelector('dialog').textContent.slice(0,600),
+      }));
+      assert.equal(comparison.changed,2,comparison.notice);
+      assert.match(comparison.texts[0],/Wait for high tide/);assert.match(comparison.texts[1],/Ask about the cargo/);
+      assert.ok(comparison.texts.every(text=>text.includes('At the pier.') && text.includes('My cargo?')));
+      assert.match(comparison.temperature,/0\.4.*0\.7/);assert.equal(comparison.count,5);
+      assert.ok(Number.isInteger(Number(comparison.delta)));
+      await layout(tag+' offline A/B');assert.equal(requests.length,start+1);
+      await act('close');await undo(before);
+      await act('stitch');await toggle('source',2);await act('advisor');
+      assert.equal(await buttonCount('inspect-advisor'),0);assert.equal(await message(),await run(()=>TAUI.t('请先取消勾选不送模的源块。')));
+      await toggle('source',2);await toggle('source',0);await toggle('source',1);
+      await act('advisor');await act('inspect-advisor');assert.equal(requests.length,start+1);
+      if(lang==='en'){
+        await run(()=>TAUI.state.lib.chatPresets.find(p=>p.id==='advice-source').meta.noSendIdentifiers.push(0));
+        await act('request-advisor');
+        assert.equal(await message(),await run(()=>TAUI.t('chatPreset.stale')));
+        assert.equal(requests.length,start+1,'a newly private source must invalidate the old preflight');
+        await run(()=>TAUI.state.lib.chatPresets.find(p=>p.id==='advice-source').meta.noSendIdentifiers.pop());
+        await toggle('source',1);assert.equal(await buttonCount('request-advisor'),0);
+        await toggle('source',1);await act('advisor');await act('inspect-advisor');
+      }
+      answers.push({mode:'stitch_advisor',summary:'Move the bell',placements,
+        conflicts:[{candidateIndex:1,targetIdentifiers:['#0'],severity:'high',detail:'Voice clash',suggestion:'Choose one'}]});
+      await act('request-advisor');
+      const advisor=revisionWire();
+      assert.deepEqual(advisor.candidates.map(c=>c.identifier),['donor',0]);
+      assert.doesNotMatch(requests.at(-1).body,/PRIVATE_SOURCE|PRIVATE_BODY|HIDDEN_ID|BACKUP_ID|NOT_FOR_WIRE/);
+      assert.equal(await run(()=>document.querySelectorAll('[data-cp-field=advisor-policy]')[1]?.value),'rename',await message());
+      await run(()=>{
+        const policy=document.querySelectorAll('[data-cp-field=advisor-policy]')[1];
+        policy.value='overwrite';policy.dispatchEvent(new Event('change',{bubbles:true}));
+      });
+      assert.ok(await run(()=>document.querySelector('[data-cp-proposal=advisor]')?.textContent.includes('Voice clash') &&
+        !!document.querySelector('dialog [data-cp-impact="0"]')),await message());
+      await layout(tag+' advisor');
+      if(lang==='zh'){
+        await act('apply-advisor');assert.deepEqual((await state()).documents,before.documents);
+        await field('references','keep');await act('apply-advisor');
+        const after=active(await state());assert.equal(after.prompts[0].content,'A semaphore.',await message());
+        assert.deepEqual(after.prompts.find(p=>p.identifier==='donor').vendor,{kept:1});
+        assert.ok(after.meta.lockedIdentifiers.includes('donor'));
+        assert.deepEqual(after.prompt_order[1],active(before).prompt_order[1]);
+        await undo(before);
+      }else await act('close');
+      assert.equal(requests.length,start+2);
+    }
+  }
+  assert.equal(labels64.size,6);assert.equal(requests.length,85);
+  assert.deepEqual(answers,[]);assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
+
+  const beforeLive=await state();
+  await field('scope','00');await act('save');
+  await poll(()=>run(id=>TAUI.state.lib.chatPresets.find(p=>p.id===id).meta.activeScopeId==='00' &&
+    !document.getElementById('app').inert,original.id),'manual scope save');
+  await act('preset-ab');
+  const switched=await run(()=>[...document.querySelectorAll('[data-ab-messages]')].map(el=>el.textContent));
+  assert.match(switched[0],/Wait for high tide/);assert.doesNotMatch(switched[1],/Wait for high tide/);
+  await act('close');await undo(beforeLive);
+  await run(()=>{
+    document.querySelector('[data-cp-block="0"]').click();
+  });
+  await field('content','Manual change');
+  await act('save');
+  await poll(()=>run(id=>TAUI.state.lib.chatPresets.find(p=>p.id===id)?.prompts[0].content==='Manual change' &&
+    !!document.querySelector('[data-cp=preset-ab]') && !document.getElementById('app').inert,original.id),'manual save');
+  await act('preset-ab');
+  const manual=await run(()=>[...document.querySelectorAll('[data-ab-messages]')].map(el=>el.textContent));
+  assert.match(manual[0],/Wait for high tide/);assert.match(manual[1],/Manual change/);
+  await act('close');
+  await field('content','Not committed');
+  await run(()=>{
+    window.savedCommit=TAUI.commitLibrary;
+    TAUI.commitLibrary=async()=>{window.testRejected=true;throw Error('chatPreset.stale');};
+  });
+  await act('save');
+  assert.ok(await run(()=>{TAUI.commitLibrary=window.savedCommit;delete window.savedCommit;return window.testRejected;}));
+  await act('discard');await act('preset-ab');
+  assert.deepEqual(await run(()=>[...document.querySelectorAll('[data-ab-messages]')].map(el=>el.textContent)),manual);
+  await act('close');await undo(beforeLive);
+  await act('prescribe');await toggle('symptom');await act('inspect-prescribe');
+  answers.push({summary:'Frozen versions',prescriptions:actions});await act('request-prescribe');
+  await toggle('prescription',1);await toggle('prescription',2);await act('apply-prescribe');
+  await act('preset-ab');
+  await run(async id=>{
+    const saved=structuredClone(TAUI.state.lib),doc=saved.chatPresets.find(p=>p.id===id);
+    doc.prompts[0].content='LATER_EDIT';doc.rawParams.temperature=1.5;
+    await TAUI.commitLibrary(saved);
+    const deleted=structuredClone(TAUI.state.lib);
+    deleted.chatPresets=deleted.chatPresets.filter(p=>p.id!==id);
+    await TAUI.commitLibrary(deleted);
+  },original.id);
+  await field('ab-message','Is the quay open?');await field('ab-greeting','1');
+  assert.equal(requests.length,86);
+  const respond=(_req,res,body)=>{
+    const left=body.temperature===0.4;
+    const content=left?'心头一紧。<status>HP: 4</status>':'A lantern moves. <status>HP: 3</status>';
+    res.writeHead(200,{'Content-Type':'application/json'});
+    res.end(JSON.stringify({choices:[{message:{content},finish_reason:'stop'}],usage:{prompt_tokens:left?37:41,completion_tokens:13}}));
+  };
+  answers.push(respond,respond);await act('run-preset-ab');
+  assert.equal(requests.length,88,await message());
+  const turns=requests.slice(-2).map(r=>JSON.parse(r.body)).sort((a,b)=>a.temperature-b.temperature);
+  assert.deepEqual(turns.map(r=>r.temperature),[0.4,0.7]);
+  assert.match(JSON.stringify(turns[0].messages),/Wait for high tide/);
+  assert.match(JSON.stringify(turns[1].messages),/Ask about the cargo/);
+  for(const turn of turns){
+    assert.match(JSON.stringify(turn.messages),/At the pier.*Is the quay open/);
+    assert.doesNotMatch(JSON.stringify(turn),/PRIVATE_SOURCE|LATER_EDIT|PRIVATE_BODY|NOT_FOR_WIRE/);
+  }
+  const replies=await run(()=>({
+    usage:[...document.querySelectorAll('[data-ab-usage]')].map(el=>el.textContent),
+    radar:[...document.querySelectorAll('[data-ab-radar]')].map(el=>el.textContent),
+    diff:document.querySelectorAll('[data-ab-reply] mark').length,status:document.querySelector('[data-ab-status]').textContent,
+  }));
+  assert.equal(replies.diff,2,JSON.stringify(replies));assert.match(replies.status,/HP.*A · 4 → B · 3/);
+  assert.match(replies.radar[0],/心头一紧 × 1/);assert.match(replies.radar[1],/0/);
+  assert.match(replies.usage[0],/37/);assert.match(replies.usage[1],/41/);await layout('frozen replies');
+  const closed=[];
+  const held=(_req,res)=>{res.on('close',()=>closed.push(true));res.writeHead(200,{'Content-Type':'text/event-stream'});
+    res.write('data: '+JSON.stringify({choices:[{delta:{content:'Streaming'}}]})+'\n\n');};
+  answers.push(held,held);
+  await run(()=>document.querySelector('[data-cp=run-preset-ab]').click());
+  await poll(()=>run(()=>[...document.querySelectorAll('[data-ab-reply]')].every(el=>el.textContent==='Streaming')),'two streams');
+  await act('close');await poll(()=>closed.length===2,'closing the comparison cancels both requests');
+  assert.equal(requests.length,90);assert.deepEqual(answers,[]);assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
+  assert.equal(active(await state()),undefined);assert.ok(active(beforeLive));
+  await run(async doc=>{
+    const library=TAStore.emptyLibrary();library.chatPresets=[doc];
+    await TAUI.commitLibrary(TAStore.verify(library),[],true);TAUI.renderStage();
+    document.querySelector('[data-cp-open]').click();
+  },active(beforeLive));
+  assert.ok(await run(()=>document.querySelector('[data-cp=prescribe]') && !document.querySelector('[data-cp=preset-ab]')),
+    'another library cannot see the previous pair even for the same preset ID');
+  console.log('Prescribe, read-only navigation, source privacy, advisor, exact undo and frozen A/B after edit and deletion passed in six locales. 30 additional loopback requests, including both cancelled streams.');
+
   console.log('Six localized role hints, empty-role splits and both cleanup choices with unrelated legacy mode conflicts passed, including exact undo. 6 loopback requests.');
   console.log('Revisions: six modes in six locales at 390/1440, 24 loopback requests, local sizes, selective edits, shared split, both reference choices and exact undo.');
   console.log('Architect and organizer: six locales at 390/1440, 24 loopback requests, private slot off/on, selective adoption, exact undo, invalid shortcuts blocked before sending, no external requests or console/CSP errors.');
