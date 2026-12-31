@@ -84,7 +84,10 @@ app.whenReady().then(async()=>{
   assert.equal(await depthState(),'unedited');
   await click('[data-fold=depth_prompt] .fold-name');
   assert.ok(await run(()=>document.querySelector('[data-depth-prompt][data-no-translate]').getClientRects().length>0));
-  await edit('[data-depth-value]',0);await edit('[data-depth-role]','assistant');await edit('[data-depth-prompt]','Remember {{char}}');
+  await click('[data-depth-quick="0"]');
+  assert.equal(await run(()=>document.querySelector('[data-depth-value]').value),'0');
+  assert.equal(await run(()=>document.querySelector('[data-depth-quick="0"]').getAttribute('aria-pressed')),'true');
+  await edit('[data-depth-role]','assistant');await edit('[data-depth-prompt]','Remember {{char}}');
   assert.equal(await depthState(),'set');
   async function exportCard(prompt){
     const result=await run(async()=>{
@@ -186,7 +189,12 @@ app.whenReady().then(async()=>{
   assert.match(initial[0],/Left draft/);assert.match(initial[1],/Right draft/);
   assert.doesNotMatch(initial.join(''),/PRIVATE_SENTINEL/);
   assert.ok(await run(()=>document.querySelector('[data-ab-param=top_p][data-ab-changed]') &&
+    document.querySelector('.ab-sampling')?.classList.contains('ab-diff-only') &&
     document.querySelectorAll('[data-ab-param=top_k] [data-sampling-status=saved-inactive]').length===2));
+  await click('[data-ab-sampling-toggle]');
+  assert.equal(await run(()=>document.querySelector('.ab-sampling')?.classList.contains('ab-diff-only')),false);
+  await click('[data-ab-sampling-toggle]');
+  assert.equal(await run(()=>document.querySelector('.ab-sampling')?.classList.contains('ab-diff-only')),true);
   await edit(ab('b'),'native:0');await edit(ab('b','scope'),'00');
   const scopes=await compare();assert.equal(scopes[0],initial[0]);assert.match(scopes[1],/Other scope/);
   await edit(ab('b'),'');assert.match((await compare())[1],/Card only/);
@@ -215,6 +223,8 @@ app.whenReady().then(async()=>{
   console.log('Verified independent A/B snapshots, dual presets, dual scopes, legacy and direct chat, request sampling and actual usage.');
 
   await open('prompts');
+  await present('[data-cp-view=shelf]');
+  await click('[data-cp-open]');
   await present('.cp-params');
   await click('.cp-params > summary');
   const status=()=>run(()=>[...document.querySelectorAll('.cp-params [data-sampling-status]')].map(el=>[el.dataset.samplingStatus,el.textContent]));

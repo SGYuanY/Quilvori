@@ -68,11 +68,13 @@
     const note=depthNote(character);
     const text=host.querySelector('[data-depth-prompt]'),depth=host.querySelector('[data-depth-value]');
     const role=host.querySelector('[data-depth-role]'),status=host.querySelector('[data-depth-state]');
+    const presets=[...host.querySelectorAll('[data-depth-quick]')];
     text.value=note.prompt;depth.value=String(note.depth);role.value=note.role;
     function paint(){
       status.dataset.depthState=character.depthPromptState ?? 'unedited';
       status.textContent=UI.t(character.depthPromptState==='cleared'?'已主动清空':
         character.depthPromptState==='set'?'已设置':'未编辑');
+      for(const btn of presets)btn.setAttribute('aria-pressed',String(Number(btn.dataset.depthQuick)===note.depth));
     }
     function update(clear=false){
       if(clear)text.value='';
@@ -88,7 +90,10 @@
     }
     text.oninput=role.onchange=()=>update();
     depth.oninput=()=>{if(depth.validity.valid && Number.isSafeInteger(depth.valueAsNumber))update();};
-    depth.onblur=()=>{depth.value=String(note.depth);};
+    depth.onblur=()=>{depth.value=String(note.depth);paint();};
+    for(const btn of presets)btn.onclick=()=>{
+      note.depth=Number(btn.dataset.depthQuick);depth.value=String(note.depth);paint();update();
+    };
     host.querySelector('[data-clear-depth-prompt]').onclick=()=>update(true);
     paint();
   }
@@ -412,12 +417,19 @@
         ${UI.fold('creator_notes', '创作者备注', UI.area('creator_notes', character.creator_notes, 3))}
         ${UI.fold('system_prompt', UI.t('workPage.mainPrompt'), UI.area('system_prompt', character.system_prompt, 3) + '<a class="work-page-link" href="sections.html?part=style">'+UI.esc(UI.t('workPage.studioStyle'))+'</a>', UI.t('workPage.promptHelp'))}
         ${UI.fold('depth_prompt',UI.t('角色深度注'),`
-          <p class="help" data-depth-state role="status"></p>
-          <label class="field">${UI.esc(UI.t('提示块正文'))}<textarea rows="4" data-no-translate data-depth-prompt></textarea></label>
-          <div class="grid-2"><label class="field">${UI.esc(UI.t('注入深度'))}<input data-depth-value type="number" min="0" step="1" required></label>
-          <label class="field">${UI.esc(UI.t('角色'))}<select data-depth-role>${[['system','系统消息'],['user','用户消息'],['assistant','助手消息']]
+          <p class="cp-depth-intro">${UI.esc(UI.t('每轮发给 AI 前都会自动塞进聊天里的「贴身提醒」，用来防 OOC、稳文风或强调当下规矩。'))}</p>
+          <div class="cp-depth-head"><p class="cp-depth-state" data-depth-state role="status"></p>
+            <div class="cp-depth-presets" role="group" aria-label="${UI.esc(UI.t('快捷深度'))}">
+              <button type="button" class="btn btn-small" data-depth-quick="0">${UI.esc(UI.t('紧贴最新一句'))} (@D0)</button>
+              <button type="button" class="btn btn-small" data-depth-quick="2">${UI.esc(UI.t('chatPreset.depthAgo',{depth:2}))} (@D2)</button>
+              <button type="button" class="btn btn-small" data-depth-quick="4">${UI.esc(UI.t('聊天中段提醒'))} (@D4)</button>
+            </div></div>
+          <label class="field"><span class="field-label">${UI.esc(UI.t('贴身叮嘱内容'))}</span><textarea rows="4" data-no-translate data-depth-prompt></textarea></label>
+          <div class="grid-2"><label class="field"><span class="field-label">${UI.esc(UI.t('注入深度'))}</span><input data-depth-value type="number" min="0" step="1" required></label>
+          <label class="field"><span class="field-label">${UI.esc(UI.t('角色'))}</span><select data-depth-role>${[['system','系统消息'],['user','用户消息'],['assistant','助手消息']]
             .map(([value,key])=>'<option value="'+value+'">'+UI.esc(UI.t(key))+'</option>').join('')}</select></label></div>
-          <button type="button" class="btn btn-small" data-clear-depth-prompt>${UI.esc(UI.t('清空角色深度注'))}</button>`)}
+          <div class="cp-depth-foot"><small class="help">${UI.esc(UI.t('清空后同步酒馆不会再被旧值复活。'))}</small>
+            <button type="button" class="btn btn-small btn-danger" data-clear-depth-prompt>${UI.esc(UI.t('清空角色深度注'))}</button></div>`)}
         ${UI.fold('post_history_instructions', UI.t('workPage.postHistory'), UI.area('post_history_instructions', character.post_history_instructions, 3), '放在对话历史之后，给模型的补充指令。')}
       </div>
       <aside class="paper card-preview" id="char-preview"></aside>

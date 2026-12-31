@@ -148,6 +148,72 @@
     'Top K':["Top K","Top K","Top K","Top K","Top K","Top K"],
     'Top P':["Top P","Top P","Top P","Top P","Top P","Top P"],
     'Min P':["Min P","Min P","Min P","Min P","Min P","Min P"],
+
+    // Hybrid A+B Bookshelf Hall, Easy/Pro Mode & Plain-Language UI
+    '对话预设工坊':["对话预设工坊","Chat preset studio","会話プリセット工房","Мастерская пресетов чата","대화 프리셋 공방","สตูดิโอพรีเซ็ตแชต"],
+    '管理 AI 怎么说话，拼装顺手的规则积木':["管理 AI 怎么说话，拼装顺手的规则积木","Shape how AI writes and assemble reusable rule blocks","AI の語り口を整え、ルールブロックを自由に組み立てる","Настройте стиль ответов ИИ и собирайте нужные блоки правил","AI의 문체를 다듬고 규칙 블록을 자유롭게 조립하세요","ปรับสไตล์การเขียนของ AI และประกอบบล็อกกฎที่ถนัดมือ"],
+    '导入酒馆预设会自动剥离密钥与接口信息；随时一键同步回 SillyTavern。':["导入酒馆预设会自动剥离密钥与接口信息；随时一键同步回 SillyTavern。","Imported SillyTavern presets strip keys and endpoints automatically, and sync back safely.","酒場プリセットの読み込み時に認証情報を自動除去し、安全に書き戻せます。","Импорт автоматически очищает ключи и прокси; синхронизация с SillyTavern безопасна.","가져온 프리셋의 키와 프록시는 자동 제거되며 SillyTavern으로 안전하게 동기화됩니다.","พรีเซ็ตที่นำเข้าจะลบคีย์และพร็อกซีอัตโนมัติ และซิงก์กลับ SillyTavern ได้อย่างปลอดภัย"],
+    '酒馆兼容 · 自动剥离密钥':["酒馆兼容 · 自动剥离密钥","ST-native · Keys auto-stripped","酒場互換・鍵を自動除去","Совместимо с ST · без ключей","ST 호환 · 키 자동 제거","รองรับ ST · ลบคีย์อัตโนมัติ"],
+    '继续上次编辑':["继续上次编辑","Continue editing","前回の続きを編集","Продолжить правку","이어서 편집","แก้ไขต่อจากครั้งก่อน"],
+    '进入编辑':["进入编辑","Open editor","編集を開く","Открыть редактор","편집 열기","เปิดแก้ไข"],
+    '打开编辑':["打开编辑","Open","編集する","Открыть","열기","เปิดแก้"],
+    '返回预设书架':["返回预设书架","Back to shelf","書棚へ戻る","К полке пресетов","책장으로 돌아가기","กลับไปชั้นพรีเซ็ต"],
+    '搜索预设名称或规则内容…':["搜索预设名称或规则内容…","Search preset names or rules…","プリセット名やルールを検索…","Поиск по названию и правилам…","프리셋 이름이나 규칙 검색…","ค้นหาชื่อพรีเซ็ตหรือกฎ…"],
+    '没有匹配的预设':["没有匹配的预设","No matching presets","一致するプリセットがありません","Подходящих пресетов нет","일치하는 프리셋이 없습니다","ไม่พบพรีเซ็ตที่ตรงกัน"],
+    '轻松模式':["轻松模式","Easy mode","かんたん表示","Простой режим","간편 모드","โหมดง่าย"],
+    '专业模式':["专业模式","Pro mode","詳細モード","Режим профи","전문 모드","โหมดโปร"],
+    '全部角色通用':["全部角色通用","All characters","全キャラクター共通","Для всех персонажей","모든 캐릭터 공통","ใช้ได้กับทุกตัวละคร"],
+    '角色专属':["角色专属","Character scope","キャラ専用範囲","Для персонажа","캐릭터 전용","เฉพาะตัวละคร"],
+    '文风速调':["文风速调","Quick style","文体クイック調整","Быстрый стиль","문체 빠른 조절","ปรับสไตล์ด่วน"],
+    '贴合设定':["贴合设定","Faithful","設定重視","Точный","설정 충실","ตรงตามเนื้อเรื่อง"],
+    '细腻长文':["细腻长文","Rich prose","丁寧な長文","Выразительный","섬세한 장문","บรรยายละเอียด"],
+    '灵动创意':["灵动创意","Creative","発想重視","Творческий","창의적 전개","สร้างสรรค์อิสระ"],
+    '清爽少重复':["清爽少重复","Less repetition","重複を軽減","Меньше повторов","반복 줄이기","ลดการพูดซ้ำ"],
+    '默认配置':["默认配置","Standard","標準設定","Стандартный","기본 설정","ค่ามาตรฐาน"],
+    '编辑中':["编辑中","Editing","編集中","Изменено","편집 중","กำลังแก้ไข"],
+    '已保护':["已保护","Protected","保護済み","Защищено","보호됨","ปกป้องแล้ว"],
+    '隐私备注':["隐私备注","Private note","非公開メモ","Личная заметка","비공개 메모","บันทึกส่วนตัว"],
+    '更多酒馆高级参数':["更多酒馆高级参数","More SillyTavern parameters","酒場の詳細パラメーター","Дополнительные параметры ST","SillyTavern 고급 매개변수","พารามิเตอร์ขั้นสูงของ SillyTavern"],
+    '越高文笔越放飞，越低越稳重':["越高文笔越放飞，越低越稳重","Higher = bolder prose; lower = steadier replies","高いほど発想が豊かに、低いほど堅実になります","Выше — свободнее стиль, ниже — стабильнее","높을수록 자유롭고 낮을수록 안정적입니다","สูงขึ้นยิ่งอิสระ ต่ำลงยิ่งคงที่"],
+    '数值越小用词越保守聚焦':["数值越小用词越保守聚焦","Lower values keep word choice tighter","小さいほど語彙が堅実に絞られます","Меньше значение — строже выбор слов","낮을수록 단어 선택이 보수적입니다","ค่าน้อยลงทำให้เลือกคำกระชับขึ้น"],
+    '控制 AI 每次最多写多长':["控制 AI 每次最多写多长","Caps the length of each AI reply","1 回の返答の最大長を制限します","Ограничивает длину каждого ответа ИИ","AI의 1회 답변 최대 길이를 제한합니다","จำกัดความยาวคำตอบแต่ละครั้งของ AI"],
+    '提高后少用重复句式与老词':["提高后少用重复句式与老词","Higher values discourage repeated phrasing","上げると同じ言い回しの繰り返しを減らせます","Снижает повторы выражений и клише","높이면 반복되는 표현을 줄여줍니다","เพิ่มค่าเพื่อลดวลีและคำซ้ำ"],
+    '发送给 AI 的规则顺序':["发送给 AI 的规则顺序","Rule order sent to AI","AI に送るルールの順番","Порядок правил для ИИ","AI에게 보내는 규칙 순서","ลำดับกฎที่ส่งให้ AI"],
+    '酒馆自动填入':["酒馆自动填入","Filled by SillyTavern","酒場が自動挿入","Заполняет SillyTavern","SillyTavern 자동 채움","SillyTavern เติมอัตโนมัติ"],
+    '这里由 SillyTavern 自动填入角色卡、世界书或聊天记录，无需手写正文。':["这里由 SillyTavern 自动填入角色卡、世界书或聊天记录，无需手写正文。","SillyTavern inserts your character card, world book or chat history here automatically.","キャラクター設定・ワールドブック・会話履歴が酒場側で自動挿入されます。","SillyTavern автоматически подставляет сюда карточку, книгу мира или историю чата.","여기는 SillyTavern이 캐릭터 카드, 월드북, 대화 기록을 자동으로 채워 넣습니다.","SillyTavern จะเติมการ์ดตัวละคร หนังสือโลก หรือประวัติแชตในตำแหน่งนี้โดยอัตโนมัติ"],
+    '这条规则放在哪？':["这条规则放在哪？","Where should this rule go?","このルールをどこに置く？","Куда поместить это правило?","이 규칙을 어디에 둘까요?","ควรวางกฎนี้ไว้ตรงไหน?"],
+    '按顺序定调':["按顺序定调","Follow order","順番どおりに配置","По общему порядку","순서대로 배치","วางตามลำดับ"],
+    '按左侧顺序发给 AI，适合总规矩与文风':["按左侧顺序发给 AI，适合总规矩与文风","Sent in list order — best for overall style and rules","左の順番で送信。全体の指針や文体向き","Отправляется по списку — для общих правил","목록 순서대로 전송 · 전체 지침과 문체에 적합","ส่งตามลำดับด้านซ้าย เหมาะกับกฎหลักและสไตล์"],
+    '聊天中段提醒':["聊天中段提醒","Mid-chat reminder","会話の途中で念押し","Напоминание в чате","대화 중간 상기","เตือนกลางบทสนทนา"],
+    '插在倒数第 4 句，防 AI 忘设定':["插在倒数第 4 句，防 AI 忘设定","Inserted 4 messages back to prevent drift","直近 4 件前に差し込み、設定忘れを防止","На 4 реплики от конца, чтобы ИИ не забывал правила","최근 4번째 대사 앞에 넣어 설정 이탈 방지","แทรกก่อนข้อความล่าสุด 4 ข้อความ กัน AI ลืมเนื้อเรื่อง"],
+    '紧贴最新一句':["紧贴最新一句","Right at latest turn","最新メッセージ直前","В самый конец чата","최신 대사 바로 앞","ติดข้อความล่าสุด"],
+    '最强贴身叮嘱，每轮回复前必看':["最强贴身叮嘱，每轮回复前必看","Strongest reminder right before every reply (@D0)","返答直前に必ず効かせる最強リマインダー（@D0）","Самое сильное напоминание перед ответом (@D0)","매 답변 직전 가장 강하게 적용 (@D0)","เตือนแรงที่สุดก่อน AI ตอบทุกรอบ (@D0)"],
+    '高级酒馆选项（触发时机 · 同层排序 · 内部标识）':["高级酒馆选项（触发时机 · 同层排序 · 内部标识）","Advanced SillyTavern options (triggers · depth order · ID)","詳細オプション（発動条件・同深度順・ID）","Расширенные параметры ST (условия · вес · ID)","고급 SillyTavern 옵션 (트리거 · 깊이 순서 · ID)","ตัวเลือกขั้นสูงของ SillyTavern (เงื่อนไข · ลำดับความลึก · ID)"],
+    '正常回复':["正常回复","Normal reply","通常返信","Обычный ответ","일반 답변","ตอบปกติ"],
+    '续写':["续写","Continue","続きを書く","Продолжить","이어 쓰기","เขียนต่อ"],
+    '重生成':["重生成","Regenerate","再生成","Перегенерировать","재생성","สร้างใหม่"],
+    '代写':["代写","Impersonate","代筆","От лица игрока","대신 쓰기","เขียนแทนผู้เล่น"],
+    '静默':["静默","Quiet","静かに実行","Тихий режим","조용히 실행","ทำงานเงียบ"],
+    '挑选要拼入的规则':["挑选要拼入的规则","Pick blocks to stitch in","取り込むブロックを選ぶ","Выберите блоки для добавления","합칠 규칙 블록 선택","เลือกบล็อกกฎที่จะนำมารวม"],
+    '选择放入位置':["选择放入位置","Choose where to insert","差し込む位置を選ぶ","Выберите место вставки","삽입 위치 선택","เลือกตำแหน่งที่จะวาง"],
+    '核对变更并确认':["核对变更并确认","Review changes and confirm","変更内容を確認して確定","Проверьте изменения и подтвердите","변경 사항 확인 및 적용","ตรวจสอบความเปลี่ยนแปลงและยืนยัน"],
+    '新增规则':["新增规则","New rule","新規追加","Новый блок","새 규칙 추가","เพิ่มกฎใหม่"],
+    '覆盖现有块':["覆盖现有块","Replaces existing","既存を上書き","Заменит существующий","기존 블록 덮어쓰기","เขียนทับบล็อกเดิม"],
+    '查看原始 JSON 数据':["查看原始 JSON 数据","View raw JSON data","元の JSON を表示","Показать исходный JSON","원본 JSON 보기","ดูข้อมูล JSON ดิบ"],
+    '发给 AI 的占比一览（点击色块定位）':["发给 AI 的占比一览（点击色块定位）","Token share overview (click a bar to inspect)","AI 送信分の割合（クリックで詳細へ）","Доля токенов для ИИ (нажмите для просмотра)","AI 전송 비중 한눈에 보기 (클릭해 확인)","สัดส่วนโทเคนที่ส่งให้ AI (คลิกเพื่อดูรายละเอียด)"],
+    '按从上到下的顺序发给 AI':["按从上到下的顺序发给 AI","Sent top-to-bottom","上から順に送信","Сверху вниз","위에서 아래로 전송","ส่งจากบนลงล่าง"],
+    '固定插在最近几轮对话中':["固定插在最近几轮对话中","Injected near recent turns","直近の会話に差し込み","Вставка в недавние реплики","최근 대화에 고정 삽입","แทรกใกล้ข้อความล่าสุด"],
+    '暂未启用或未编入当前顺序':["暂未启用或未编入当前顺序","Disabled, conditional or unlisted","無効・条件付き・未配置","Отключено или вне списка","비활성·조건부·미배치","ปิดใช้งานหรือไม่อยู่ในลำดับ"],
+    '勾选要改的规则':["勾选要改的规则","Select blocks to revise","修正するブロックを選択","Выберите блоки для правки","수정할 블록 선택","เลือกบล็อกที่จะให้แก้"],
+    '写下修改方向':["写下修改方向","Describe your changes","修正の方向性を記入","Опишите желаемые правки","수정 방향 작성","ระบุแนวทางการแก้ไข"],
+    '离线 JSON 文件比对':["离线 JSON 文件比对","Offline JSON file comparison","ローカル JSON 比較","Сравнение локальных JSON","오프라인 JSON 파일 비교","เปรียบเทียบไฟล์ JSON ออฟไลน์"],
+    '按顺序生效':["按顺序生效","In order","順序どおり","По порядку","순서대로 적용","ตามลำดับ"],
+    '每轮发给 AI 前都会自动塞进聊天里的「贴身提醒」，用来防 OOC、稳文风或强调当下规矩。':["每轮发给 AI 前都会自动塞进聊天里的「贴身提醒」，用来防 OOC、稳文风或强调当下规矩。","Automatically slipped into recent chat turns before every reply to prevent OOC or reinforce style.","毎回の返答前に会話へ自動挿入されるリマインダー。口調維持や OOC 防止に役立ちます。","Автоматически вставляется в недавние реплики перед ответом — удерживает стиль и характер.","매 답변 직전 대화에 자동 삽입되어 OOC를 막고 문체와 규칙을 유지합니다.","แทรกในบทสนทนาล่าสุดก่อน AI ตอบทุกรอบ ช่วยกันหลุดคาร์และคุมสไตล์การเขียน"],
+    '贴身叮嘱内容':["贴身叮嘱内容","Reminder text","リマインダー本文","Текст напоминания","알림 내용","ข้อความเตือน"],
+    '快捷深度':["快捷深度","Quick depth","よく使う深度","Быстрая глубина","빠른 깊이","ความลึกด่วน"],
+    '清空后同步酒馆不会再被旧值复活。':["清空后同步酒馆不会再被旧值复活。","Once cleared, syncing with SillyTavern will not bring back the old disk value.","消去すると、酒場同期時に古い値が復活しなくなります。","После очистки синхронизация с SillyTavern не вернёт старый текст с диска.","비운 뒤 SillyTavern과 동기화해도 디스크의 옛 값이 되살아나지 않습니다.","เมื่อล้างแล้ว การซิงก์กับ SillyTavern จะไม่ดึงค่าเก่าบนดิสก์กลับมาอีก"],
+
+    // Templates
     'chatPreset.invalid':["请检查预设格式、参数与顺序。","Check the preset format, parameters and order.","形式、パラメーター、順序を確認してください。","Проверьте формат, параметры и порядок пресета.","프리셋 형식, 매개변수 및 순서를 확인하세요.","ตรวจสอบรูปแบบ พารามิเตอร์ และลำดับพรีเซ็ต"],
     'chatPreset.scope':["找不到指定作用域。","Scope not found.","指定した範囲がありません。","Указанная область не найдена.","지정한 범위가 없습니다.","ไม่พบขอบเขตที่ระบุ"],
     'chatPreset.anchor':["请在当前序列中选择锚点。","Choose an anchor in the current order.","現在の順序から基準点を選択してください。","Выберите точку привязки в текущем порядке.","현재 순서에서 기준점을 선택하세요.","เลือกจุดอ้างอิงในลำดับปัจจุบัน"],
@@ -165,6 +231,22 @@
     'chatPreset.markers':["已排除 {count} 个系统占位块","System markers excluded · {count}","除外したシステムマーカー {count} 件","Исключено системных маркеров · {count}","시스템 마커 {count}개 제외","ยกเว้นมาร์กเกอร์ระบบ {count} รายการ"],
     'chatPreset.sizeShare':["{chars} 字符 · 约 {tokens} Token · 占 {share}%","{chars} characters · ~{tokens} tokens · {share}%","{chars} 文字 · 約 {tokens} トークン · {share}%","Символов · {chars} · ≈ {tokens} токенов · {share}%","{chars}자 · 약 {tokens} 토큰 · {share}%","{chars} อักขระ · ประมาณ {tokens} โทเคน · {share}%"],
     'chatPreset.changes':["共 {count} 项差异","Differences · {count}","差分 {count} 件","Различий · {count}","차이 {count}개","ความแตกต่าง {count} รายการ"],
+    'chatPreset.shelfCount':["共 {count} 份对话预设","{count} chat presets","会話プリセット {count} 件","Пресеты чата · {count}","대화 프리셋 {count}개","พรีเซ็ตแชต {count} ชุด"],
+    'chatPreset.shelfMeta':["{rules} 条规则 · {depth} 条贴身提醒 · 温度 {temp}","{rules} rules · {depth} depth notes · temp {temp}","ルール {rules} 件 · 深度 {depth} 件 · 温度 {temp}","Правил · {rules} · на глубине · {depth} · t={temp}","규칙 {rules}개 · 깊이 알림 {depth}개 · 온도 {temp}","{rules} กฎ · เตือนความลึก {depth} · อุณหภูมิ {temp}"],
+    'chatPreset.depthAgo':["插在倒数第 {depth} 句","{depth} turns back","直近 {depth} 件前","За {depth} репл. до конца","뒤에서 {depth}번째 대사","ก่อนหน้า {depth} ข้อความ"],
+    'chatPreset.ruleCount':["{count} 条自写规则","{count} custom rules","自作ルール {count} 件","Своих правил · {count}","직접 쓴 규칙 {count}개","กฎที่เขียนเอง {count} ข้อ"],
+    'chatPreset.toneSummary':["发散度 {temp} · 最大输出 {max}","Temp {temp} · Max output {max}","温度 {temp} · 最大出力 {max}","Темп. {temp} · Лимит {max}","온도 {temp} · 최대 출력 {max}","อุณหภูมิ {temp} · เอาต์พุตสูงสุด {max}"],
+    'chatPreset.stitchPlacement':["来源：{source} → {where}","From: {source} → {where}","元：{source} → {where}","Источник: {source} → {where}","출처: {source} → {where}","จาก: {source} → {where}"],
+    'chatPreset.privateCount':["含 {count} 条隐私备注","{count} private notes","非公開メモ {count} 件","Личных заметок · {count}","비공개 메모 {count}개","บันทึกส่วนตัว {count} รายการ"],
+    'chatPreset.marker.worldInfoBefore':["世界书（前）","World Info (before)","ワールド情報（前）","Книга мира (до)","월드북 (앞)","หนังสือโลก (ก่อน)"],
+    'chatPreset.marker.personaDescription':["用户人设","Persona Description","ユーザー設定","Персонаж игрока","사용자 페르소나","ข้อมูลผู้เล่น"],
+    'chatPreset.marker.charDescription':["角色描述","Character Description","キャラ説明","Описание персонажа","캐릭터 설명","คำอธิบายตัวละคร"],
+    'chatPreset.marker.charPersonality':["角色性格","Character Personality","キャラ性格","Характер персонажа","캐릭터 성격","บุคลิกตัวละคร"],
+    'chatPreset.marker.scenario':["场景设定","Scenario","シナリオ設定","Сценарий","시나리오","สถานการณ์"],
+    'chatPreset.marker.dialogueExamples':["对话示例","Chat Examples","会話サンプル","Примеры диалогов","대화 예시","ตัวอย่างบทสนทนา"],
+    'chatPreset.marker.worldInfoAfter':["世界书（后）","World Info (after)","ワールド情報（後）","Книга мира (после)","월드북 (뒤)","หนังสือโลก (หลัง)"],
+    'chatPreset.marker.chatHistory':["聊天记录","Chat History","チャット履歴","История чата","대화 기록","ประวัติแชต"],
+    '展开或收起全部采样参数':["展开或收起全部采样参数","Expand or hide sampling parameters","サンプリング設定を開閉","Показать или скрыть параметры","샘플링 매개변수 펼치기/접기","ขยายหรือซ่อนพารามิเตอร์การสุ่ม"],
   };
   const labels={},templates={};
   for(const [key,values] of Object.entries(phrases)){
@@ -187,6 +269,23 @@
   const scope=doc=>doc.prompt_order.length?stitch.scopeOf(doc):null;
   const roles=new Map([['system','系统消息'],['user','用户消息'],['assistant','助手消息']]);
   const roleText=(role='system')=>roles.has(role)?t(roles.get(role)):role;
+  const scopeLabel=id=>String(id)==='100001'?t('全部角色通用')+' (100001)':t('角色专属')+' · '+id;
+  const stockMarkers={
+    worldInfoBefore:['World Info (before)','chatPreset.marker.worldInfoBefore'],
+    personaDescription:['Persona Description','chatPreset.marker.personaDescription'],
+    charDescription:['Char Description','chatPreset.marker.charDescription'],
+    charPersonality:['Char Personality','chatPreset.marker.charPersonality'],
+    scenario:['Scenario','chatPreset.marker.scenario'],
+    dialogueExamples:['Chat Examples','chatPreset.marker.dialogueExamples'],
+    worldInfoAfter:['World Info (after)','chatPreset.marker.worldInfoAfter'],
+    chatHistory:['Chat History','chatPreset.marker.chatHistory'],
+  };
+  function markerName(p){
+    const id=String(p.identifier);
+    if(Object.hasOwn(stockMarkers,id) && (!p.name || p.name===stockMarkers[id][0] || p.name===id))
+      return t(stockMarkers[id][1]);
+    return p.name || id;
+  }
   const sameValue=(a,b)=>root.TAStore.sameValue(a,b);
   const textError=error=>t(error.message || 'chatPreset.invalid');
   const warn=error=>ui().toast(textError(error),{kind:'warning'});
@@ -203,6 +302,10 @@
   const group=(...items)=>el('div','cp-grid',...items);
   const label=(title,input)=>el('label','field',el('span','field-label',t(title)),input);
   const info=(key,vars)=>el('p','help',t(key,vars));
+  function badge(text,kind='',authored=false){
+    const node=authored?raw('span',text,'cp-badge'+(kind?' is-'+kind:'')):el('span','cp-badge'+(kind?' is-'+kind:''),text);
+    return node;
+  }
   function action(key,title,fn,primary=false){
     const btn=el('button','btn btn-small'+(primary?' btn-primary':''),t(title));
     btn.type='button';btn.dataset.cp=key;
@@ -231,12 +334,14 @@
     node.onchange=()=>change(node.checked);
     return el('label','check',node,el('span',null,t(title)));
   }
-  function modal(title,kind){
+  function modal(title,kind,subtitle=''){
     const dialog=el('dialog','cp-dialog'),body=el('div','cp-body stack'),status=el('p','cp-message');
     dialog.dataset.cpDialog=kind;dialog.setAttribute('aria-label',t(title));
     status.setAttribute('role','status');status.hidden=true;
     const close=action('close','关闭',dismiss);
-    dialog.append(el('header','cp-header',el('h2',null,t(title)),close),status,body);
+    const headLeft=el('div','cp-dialog-head-left',el('h2',null,t(title)));
+    if(subtitle)headLeft.append(badge(subtitle,'soft',true));
+    dialog.append(el('header','cp-header',headLeft,close),status,body);
     const abort=new AbortController();
     function dismiss(){
       abort.abort();
@@ -280,10 +385,10 @@
       el('div','cp-diff',info('修改后'),raw('pre',text(after))));
   }
   const drafts=new Map();
-  let library,selected,feedback,queued;
+  let library,selected,feedback,queued,view='shelf',mode='easy',shelfQuery='';
   function reset(){
     if(library!==owner()){
-      library=owner();drafts.clear();selected=feedback=queued=undefined;
+      library=owner();drafts.clear();selected=feedback=queued=undefined;view='shelf';mode='easy';shelfQuery='';
     }
   }
   function guard(expected,identity){
@@ -301,7 +406,7 @@
     const chatPresets=live?lib().chatPresets.map(p=>p===live?doc:p):[doc,...lib().chatPresets];
     const snapshots=live?[history.createSnapshot(live,t(reason))]:[];
     await ui().commitLibrary({...lib(),chatPresets},[],false,null,{chatPresetSnapshots:snapshots});
-    drafts.delete(String(doc.id));selected=doc.id;feedback=notice;
+    drafts.delete(String(doc.id));selected=doc.id;feedback=notice;view='editor';
     if(ui().state.route==='prompts')ui().renderStage();
     ui().toast(t('预设已保存。'),{kind:'success'});
   }
@@ -309,36 +414,37 @@
     return core.createDefaultChatPreset(name || t('新建预设')+' '+(lib().chatPresets.length+1));
   }
   function fromFragment(fragment){
-    reset();queued=fragment;
+    reset();queued=fragment;view='editor';
     ui().openAddress('prompts.html?tab=native');
   }
   function newPreset(identity){
     const box=modal('新建预设','new'),name=input('name',create().name);
-    box.body.append(label('预设名称',name),box.button('create','新建预设',async()=>{
+    box.body.append(label('预设名称',name),el('div','cp-dialog-foot',box.button('create','新建预设',async()=>{
       await save(create(name.value.trim()),null,'新建预设',identity);box.close();
-    },true));
+    },true)));
     name.focus();name.select();
   }
   async function importJson(identity){
     const data=await pick();if(!data || identity!==owner())return;
     const {preset,stripped,warnings}=core.importNativePreset(data.json,{name:data.name});
-    const box=modal('导入 ST JSON','import');
-    box.body.append(raw('strong',preset.name),report(stripped,warnings),box.button('import-confirm','导入',async()=>{
-      await save(preset,null,'导入',identity,{stripped,warnings});box.close();
-    },true));
+    const box=modal('导入 ST JSON','import',preset.name);
+    box.body.append(raw('strong',preset.name),report(stripped,warnings),el('div','cp-dialog-foot',
+      box.button('import-confirm','导入',async()=>{
+        await save(preset,null,'导入',identity,{stripped,warnings});box.close();
+      },true)));
   }
   function convert(identity){
     const box=modal('复制旧预设','convert'),rows=lib().promptPresets;
-    const select=menu('legacy',rows.map(p=>[p.id,p.name])),summary=el('div');
+    const select=menu('legacy',rows.map(p=>[p.id,p.name])),summary=el('div','stack');
     const update=()=>{
       const source=find(rows,select.value);
       const {preset,changes}=core.convertLegacyPromptPreset(source);
       summary.replaceChildren(info('chatPreset.converted',{markers:changes.addedMarkers.length,
         params:Object.keys(changes.parameters).length,renamed:changes.renamed.length}),report(changes.stripped),
-        box.button('convert-confirm','复制为原生预设',async()=>{
+        el('div','cp-dialog-foot',box.button('convert-confirm','复制为原生预设',async()=>{
           if(!sameValue(source,find(lib().promptPresets,source.id)))throw Error('chatPreset.stale');
           await save(preset,null,'复制旧预设',identity);box.close();
-        },true));
+        },true)));
     };
     select.onchange=update;
     if(rows.length){box.body.append(label('旧提示词块兼容',select),summary);update();}
@@ -356,7 +462,7 @@
       if(!rows.length)throw Error('暂无预设快照');
       return commit(rows[0].value,'恢复预设快照');
     }
-    const box=modal('快照历史','history'),limit=input('limit',state.limits.find(r=>same(r.presetId,doc.id))?.keep ?? '','number');
+    const box=modal('快照历史','history',doc.name),limit=input('limit',state.limits.find(r=>same(r.presetId,doc.id))?.keep ?? '','number');
     limit.min=1;limit.step=1;
     box.body.append(row(label('保留快照数',limit),box.button('limit','保存上限',async()=>{
       guard(doc,identity);
@@ -367,51 +473,121 @@
     for(const item of rows){
       const details=el('details','cp-version',raw('summary',new Date(item.time).toLocaleString()+' · '+item.reason+' · '+item.label));
       details.append(raw('pre',JSON.stringify(core.exportNativePreset(item.value),null,2)),
-        box.button('restore','恢复预设快照',async()=>{await commit(item.value,'恢复预设快照');box.close();}));
+        el('div','cp-dialog-foot',box.button('restore','恢复预设快照',async()=>{await commit(item.value,'恢复预设快照');box.close();})));
       box.body.append(details);
     }
   }
-  const params=[
-    ['temperature','温度'],['top_p','Top P'],['top_k','Top K'],['min_p','Min P'],
-    ['presence_penalty','存在惩罚'],['frequency_penalty','频率惩罚'],['repetition_penalty','重复惩罚'],
-    ['openai_max_context','上下文长度'],['openai_max_tokens','最大输出'],['seed','随机种子'],
+  const coreParams=[
+    ['temperature','温度','越高文笔越放飞，越低越稳重'],
+    ['top_p','Top P','数值越小用词越保守聚焦'],
+    ['openai_max_tokens','最大输出','控制 AI 每次最多写多长'],
+    ['presence_penalty','存在惩罚','提高后少用重复句式与老词'],
+  ];
+  const extraParams=[
+    ['top_k','Top K',''],['min_p','Min P',''],
+    ['frequency_penalty','频率惩罚',''],['repetition_penalty','重复惩罚',''],
+    ['openai_max_context','上下文长度',''],['seed','随机种子',''],
+  ];
+  const tonePresets=[
+    {id:'faithful',label:'贴合设定',values:{temperature:0.65,top_p:0.85,presence_penalty:0}},
+    {id:'prose',label:'细腻长文',values:{temperature:0.92,top_p:0.90,presence_penalty:0.15}},
+    {id:'creative',label:'灵动创意',values:{temperature:1.08,top_p:0.95,presence_penalty:0.25}},
+    {id:'clean',label:'清爽少重复',values:{frequency_penalty:0.25,presence_penalty:0.20}},
+  ];
+  const triggerChoices=[
+    ['normal','正常回复'],['continue','续写'],['regenerate','重生成'],['impersonate','代写'],['quiet','静默'],
   ];
   let refreshParameters;
   root.addEventListener?.('quilvori-credential-status',()=>refreshParameters?.());
+  function styleTag(doc){
+    const temp=doc.rawParams?.temperature;
+    if(typeof temp!=='number' || !Number.isFinite(temp))return {label:'默认配置',kind:'soft'};
+    if(temp<0.78)return {label:'贴合设定',kind:'ok'};
+    if(temp>1.02)return {label:'灵动创意',kind:'warn'};
+    return {label:'细腻长文',kind:''};
+  }
+  function docStats(doc){
+    const custom=doc.prompts.filter(p=>!stitch.isMarker(p));
+    const depth=custom.filter(p=>p.injection_position===1).length;
+    const priv=doc.meta.noSendIdentifiers.length;
+    const locked=doc.meta.lockedIdentifiers.length;
+    const temp=doc.rawParams?.temperature;
+    const excerpt=custom.find(p=>p.content?.trim() && !has(doc.meta.noSendIdentifiers,p.identifier))?.content?.trim() || '';
+    return {rules:custom.length,depth,priv,locked,temp:temp!=null?String(temp):'—',excerpt};
+  }
   function parameters(doc,changed){
-    const details=el('details','cp-params paper',el('summary',null,t('采样与上下文')));
-    const inputs=group(),hints=new Map(),edited=new Set();
+    const shell=el('section','paper cp-tone-shell');
+    const details=el('details','cp-params',el('summary',null,el('span',null,t('采样与上下文')),el('small','cp-params-cue',t('展开或收起全部采样参数')+' ▾')));
+    const coreGrid=group(),extraGrid=group();
+    const extraWrap=el('details','cp-params-advanced',el('summary',null,t('更多酒馆高级参数')),extraGrid);
+    extraWrap.open=mode==='pro';
+    const hints=new Map(),inputs=new Map(),edited=new Set();
+    const tonePills=el('div','cp-tone-pills'),toneRead=el('span','cp-tone-summary');
+    const toneButtons=[];
+    function syncTones(){
+      const temp=doc.rawParams?.temperature ?? '—',max=doc.rawParams?.openai_max_tokens ?? '—';
+      toneRead.textContent=t('chatPreset.toneSummary',{temp:String(temp),max:String(max)});
+      for(const {btn,preset} of toneButtons){
+        const active=Object.entries(preset.values).every(([k,v])=>doc.rawParams?.[k]===v);
+        btn.setAttribute('aria-pressed',String(active));
+      }
+    }
+    for(const preset of tonePresets){
+      const btn=el('button','cp-tone-btn',t(preset.label));
+      btn.type='button';btn.dataset.cpTone=preset.id;
+      btn.onclick=()=>{
+        for(const [k,v] of Object.entries(preset.values)){
+          doc.rawParams[k]=v;edited.add(k);
+          const ctrl=inputs.get(k);if(ctrl)ctrl.value=String(v);
+        }
+        refresh();syncTones();changed();
+      };
+      tonePills.append(btn);toneButtons.push({btn,preset});
+    }
     function refresh(){
       const config=root.NIJANModel?.load() ?? {};
       const support=root.TAChatPresetAssembly.resolveSamplingSupport(doc,config.protocol,config.providerId,config);
       for(const [key,hint] of hints){
-        const row=support.rows.find(item=>item.key===key);
-        hint.dataset.samplingStatus=row?.status ?? '';
-        const state=edited.has(key)?'待保存':row?'已保存':'可编辑';
-        const value=row?.wireValue!=null?' · '+row.wireField+' = '+row.wireValue:'';
-        hint.textContent=key+' · '+t(state)+(row?' · '+support.protocol+' · '+t(row.reasonKey)+value:'');
+        const item=support.rows.find(row=>row.key===key);
+        hint.dataset.samplingStatus=item?.status ?? '';
+        const state=edited.has(key)?'待保存':item?'已保存':'可编辑';
+        const wire=item?.wireValue!=null?' · '+item.wireField+' = '+item.wireValue:'';
+        hint.textContent=item?t(item.reasonKey)+(wire || ' · '+support.protocol+' · '+key):key+' · '+t(state);
       }
     }
     refreshParameters=()=>{if(details.isConnected)refresh();else refreshParameters=null;};
     details.ontoggle=()=>{if(details.open)refresh();};
-    details.append(info('参数随预设保存。实际生效取决于酒馆使用的协议与模型。'),inputs);
-    for(const [key,title] of params){
+    function addParam(host,[key,title,desc]){
       const value=doc.rawParams[key],control=input(key,value ?? '','number');
-      control.step='any';
-      const hint=raw('small','');hints.set(key,hint);
+      control.step='any';inputs.set(key,control);
+      const hint=raw('small','','cp-param-hint');hints.set(key,hint);
       control.oninput=()=>{
         if(control.value==='')delete doc.rawParams[key];
         else doc.rawParams[key]=control.valueAsNumber;
-        edited.add(key);refresh();changed();
+        edited.add(key);refresh();syncTones();changed();
       };
-      const field=label(title,control);field.append(hint);inputs.append(field);
+      const card=el('div','cp-param-card',label(title,control));
+      if(desc)card.append(el('span','cp-param-desc',t(desc)));
+      card.append(hint);host.append(card);
     }
-    const stream=raw('small','');hints.set('stream_openai',stream);
-    details.append(check('stream_openai','流式输出',doc.rawParams.stream_openai===true,on=>{
+    for(const item of coreParams)addParam(coreGrid,item);
+    for(const item of extraParams)addParam(extraGrid,item);
+    const streamHint=raw('small','','cp-param-hint');hints.set('stream_openai',streamHint);
+    extraWrap.append(el('div','cp-param-card',check('stream_openai','流式输出',doc.rawParams.stream_openai===true,on=>{
       doc.rawParams.stream_openai=on;edited.add('stream_openai');refresh();changed();
-    }),stream);
-    refresh();
-    return details;
+    }),streamHint));
+    details.append(info('参数随预设保存。实际生效取决于酒馆使用的协议与模型。'),coreGrid,extraWrap);
+    shell.append(el('div','cp-tone-bar',el('span','cp-tone-label',t('文风速调')),tonePills,toneRead),details);
+    refresh();syncTones();
+    return shell;
+  }
+  function posSummary(p,marker){
+    if(marker)return t('酒馆自动填入');
+    if(p.injection_position===1){
+      const d=p.injection_depth ?? 4;
+      return d===0?t('紧贴最新一句'):t('chatPreset.depthAgo',{depth:d});
+    }
+    return mode==='pro'?roleText(p.role):t('按顺序生效');
   }
   function editor(host,draft,changed){
     const doc=draft.value,order=scope(doc)?.order;
@@ -419,54 +595,83 @@
     const unlisted=doc.prompts.filter(p=>!ordered.some(r=>r.p===p));
     const list=el('div','cp-sequence'),form=el('div','stack cp-block-editor');
     const items=[...ordered,...unlisted.map(p=>({p}))];
-    const active=items.find(r=>same(r.p?.identifier,draft.focus)) ?? items.find(r=>r.p);
+    const active=items.find(r=>same(r.p?.identifier,draft.focus)) ?? items.find(r=>r.p && !stitch.isMarker(r.p)) ?? items.find(r=>r.p);
     draft.focus=active?.p.identifier;
     const paint=()=>editor(host,draft,changed);
-    const put=(p,row)=>{
+    const put=(p,ref)=>{
       if(!order)return;
-      if(row)order.splice(order.indexOf(row),1);
+      if(ref)order.splice(order.indexOf(ref),1);
       else order.push({identifier:p.identifier,enabled:true});
       changed();paint();
     };
     const add=action('add','添加提示块',()=>{
       const p={identifier:core.uid('prompt'),name:t('新提示块'),role:'system',content:'',marker:false,injection_position:0};
       doc.prompts.push(p);order?.push({identifier:p.identifier,enabled:true});draft.focus=p.identifier;changed();paint();
-    });
-    const choices=menu('scope',doc.prompt_order.map(s=>[s.character_id,'character_id · '+s.character_id]),doc.meta.activeScopeId);
+    },true);
+    const choices=menu('scope',doc.prompt_order.map(s=>[s.character_id,scopeLabel(s.character_id)]),doc.meta.activeScopeId);
     choices.onchange=()=>{
       doc.meta.activeScopeId=stitch.scopeOf(doc,choices.value).character_id;changed();paint();
     };
     const addScope=action('new-scope','添加作用域',()=>{
       const box=modal('添加作用域','scope'),id=input('character_id');
-      box.body.append(label('角色 ID',id),box.button('scope-confirm','添加作用域',()=>{
+      box.body.append(label('角色 ID',id),el('div','cp-dialog-foot',box.button('scope-confirm','添加作用域',()=>{
         const value=id.value.trim();
         if(!value || doc.prompt_order.some(s=>same(s.character_id,value)))throw Error('chatPreset.collision');
         doc.prompt_order.push({character_id:value,order:structuredClone(order ?? [])});doc.meta.activeScopeId=value;
         box.close();changed();paint();
-      },true));
+      },true)));
     });
-    const layout=el('div','cp-editor',list,form);
-    host.replaceChildren(row(label('执行作用域',choices),addScope,add),info('主序列按作用域排列。深度内的排序权重由 injection_order 决定。'),layout);
+    const scopeField=label('执行作用域',choices);
+    scopeField.classList.add('cp-pro-only');addScope.classList.add('cp-pro-only');
+    const easyScopePill=mode==='easy'?badge(scopeLabel(doc.meta.activeScopeId ?? '100001'),'soft',true):null;
+    const scopeBar=el('div','cp-scope-bar',
+      row(easyScopePill,scopeField,addScope),
+      add);
+    const customCount=doc.prompts.filter(p=>!stitch.isMarker(p)).length;
+    const seqCol=el('div','cp-seq-col',
+      el('div','cp-seq-head',el('strong',null,t('发送给 AI 的规则顺序')),badge(t('chatPreset.ruleCount',{count:customCount}),'soft')),
+      list);
+    const layout=el('div','cp-editor',seqCol,form);
+    const proHint=info('主序列按作用域排列。深度内的排序权重由 injection_order 决定。');
+    proHint.classList.add('cp-pro-only');
+    host.replaceChildren(scopeBar,proHint,layout);
     for(const [i,item] of items.entries()){
       const {p,row:ref}=item;
       if(!p){list.append(raw('span','? '+ref.identifier));continue;}
       const marker=stitch.isMarker(p),locked=has(doc.meta.lockedIdentifiers,p.identifier);
-      const badge=marker?t('系统占位块'):p.injection_position===1?'@D'+(p.injection_depth ?? 4):roleText(p.role);
-      const btn=el('button','cp-select',raw('strong',p.name || p.identifier),
-        raw('small',[badge,!ref?t('未编入'):(ref.enabled ?? p.enabled)===false?t('已禁用'):'',locked?t('已锁定'):'',
-          has(doc.meta.noSendIdentifiers,p.identifier)?t('不送模'):''].filter(Boolean).join(' · ')));
-      btn.type='button';btn.dataset.cpBlock=String(p.identifier);
+      const noSend=has(doc.meta.noSendIdentifiers,p.identifier);
+      const isOff=!ref || (ref.enabled ?? p.enabled)===false;
+      const dotKind=marker?'mute':noSend?'danger':locked?'warn':isOff?'mute':'';
+      const titleRow=el('div','cp-select-row',
+        raw('strong',marker?(mode==='easy'?t('酒馆自动填入')+' · '+markerName(p):markerName(p)):(p.name || p.identifier)),
+        marker?null:el('span','cp-dot'+(dotKind?' is-'+dotKind:'')));
+      const metas=[posSummary(p,marker)];
+      if(mode==='pro' && p.injection_position===1)metas.push('@D'+(p.injection_depth ?? 4));
+      if(!ref)metas.push(t('未编入'));
+      else if((ref.enabled ?? p.enabled)===false)metas.push(t('已禁用'));
+      if(locked)metas.push(t('已锁定'));
+      if(noSend)metas.push(t('不送模'));
+      const btn=el('button','cp-select'+(isOff && !marker?' is-off':''),titleRow,
+        marker && mode==='easy'?null:raw('small',metas.filter(Boolean).join(' · '),'cp-select-meta'));
+      btn.type='button';btn.dataset.cpBlock=String(p.identifier);btn.dataset.marker=String(marker);
       btn.setAttribute('aria-pressed',String(item===active));
       btn.onclick=()=>{draft.focus=p.identifier;paint();listFocus(host,draft.focus);};
       const line=el('div','cp-line',btn);
+      if(marker)line.dataset.markerLine='true';
       if(ref){
+        const moves=el('div','cp-move-group');
         for(const by of [-1,1]){
-          const move=action(by<0?'up':'down',by<0?'上移':'下移',()=>{
-            order.splice(i,1);order.splice(i+by,0,ref);draft.focus=p.identifier;changed();paint();listFocus(host,draft.focus);
-          });
+          const title=t(by<0?'上移':'下移');
+          const move=el('button','btn cp-move-btn',by<0?'↑':'↓');
+          move.type='button';move.dataset.cp=by<0?'up':'down';
+          move.title=title;move.setAttribute('aria-label',title);
           move.disabled=locked || !order[i+by] || has(doc.meta.lockedIdentifiers,order[i+by].identifier);
-          line.append(move);
+          move.onclick=()=>{
+            order.splice(i,1);order.splice(i+by,0,ref);draft.focus=p.identifier;changed();paint();listFocus(host,draft.focus);
+          };
+          moves.append(move);
         }
+        line.append(moves);
       }
       list.append(line);
     }
@@ -474,7 +679,7 @@
     const {p,row:ref}=active,id=p.identifier,marker=stitch.isMarker(p),locked=has(doc.meta.lockedIdentifiers,id);
     const enabled=check('enabled','启用',!!ref && (ref.enabled ?? p.enabled ?? true),on=>{ref.enabled=on;changed();paint();});
     enabled.querySelector('input').disabled=!ref || locked;
-    const tools=row(enabled);
+    const tools=el('div','cp-block-toggles',enabled);
     for(const [key,title] of [['lockedIdentifiers','锁定提示块'],['noSendIdentifiers','不送模']]){
       tools.append(check(key,title,has(doc.meta[key],id),on=>{
         doc.meta[key]=toggle(doc.meta[key],id,on);changed();paint();
@@ -484,64 +689,221 @@
       const move=action('membership',ref?'移出当前序列':'加入当前序列',()=>put(p,ref));
       move.disabled=locked;tools.append(move);
     }
-    form.append(raw('small','ID · '+id),tools);
-    if(marker){form.append(info('系统占位块由酒馆填充，正文只读。'));return;}
+    const idTag=raw('small','ID · '+id,'cp-block-id cp-pro-only');
+    form.append(tools,idTag);
+    if(marker){
+      form.append(el('div','cp-marker-info',raw('strong',markerName(p)),
+        info('这里由 SillyTavern 自动填入角色卡、世界书或聊天记录，无需手写正文。'),
+        info('系统占位块由酒馆填充，正文只读。')));
+      return;
+    }
     const fields=el('fieldset','stack'),name=input('block-name',p.name ?? ''),content=input('content',p.content ?? '','textarea');
     const role=menu('role',[...new Set([p.role ?? 'system',...roles.keys()])].map(r=>[r,roleText(r)]),p.role);
     const position=menu('position',[[0,t('主序列')],[1,t('绝对深度')]],p.injection_position===1?1:0);
-    content.rows=10;fields.disabled=locked;
+    content.rows=9;fields.disabled=locked;
     name.oninput=()=>{p.name=name.value;changed();};
     content.oninput=()=>{p.content=content.value;changed();};
     role.onchange=()=>{p.role=role.value;changed();};
     position.onchange=()=>{p.injection_position=Number(position.value);changed();paint();};
-    fields.append(group(label('提示块名称',name),label('角色',role)),label('提示块正文',content),label('注入位置',position));
+    fields.append(group(label('提示块名称',name),label('角色',role)),label('提示块正文',content));
+
+    // Wheelchair 3-card scenario selector synced with injection_position & depth
+    const curPos=p.injection_position===1?1:0,curDepth=p.injection_depth ?? 4;
+    const posCards=el('div','cp-pos-cards');
+    const scenarios=[
+      {id:'order',title:'按顺序定调',desc:'按左侧顺序发给 AI，适合总规矩与文风',active:curPos===0,
+        apply(){p.injection_position=0;}},
+      {id:'mid',title:'聊天中段提醒',desc:'插在倒数第 4 句，防 AI 忘设定',active:curPos===1 && curDepth!==0,
+        apply(){p.injection_position=1;if(!p.injection_depth)p.injection_depth=4;}},
+      {id:'tail',title:'紧贴最新一句',desc:'最强贴身叮嘱，每轮回复前必看',active:curPos===1 && curDepth===0,
+        apply(){p.injection_position=1;p.injection_depth=0;}},
+    ];
+    for(const item of scenarios){
+      const card=el('button','cp-pos-card',el('strong',null,t(item.title)),el('span',null,t(item.desc)));
+      card.type='button';card.dataset.cpScenario=item.id;card.setAttribute('aria-pressed',String(item.active));
+      card.onclick=()=>{item.apply();changed();paint();};
+      posCards.append(card);
+    }
+    const posField=label('注入位置',position);
+    posField.classList.add('cp-pro-only');
+    fields.append(el('div','stack',el('span','field-label',t('这条规则放在哪？')),posCards),posField);
     if(p.injection_position===1){
       const numbers=group();
       for(const [key,title,value] of [['injection_depth','注入深度',4],['injection_order','深度内排序权重',100]]){
         const number=input(key,p[key] ?? value,'number');number.step='1';
         if(key==='injection_depth')number.min='0';
         number.oninput=()=>{p[key]=number.valueAsNumber;changed();};
-        numbers.append(label(title,number));
+        const f=label(title,number);
+        if(key==='injection_order')f.classList.add('cp-pro-only');
+        numbers.append(f);
       }
       fields.append(numbers);
     }
+
+    // Advanced options: clickable trigger pills + comma input + stitch source + delete
+    const adv=el('details','cp-block-advanced',el('summary',null,t('高级酒馆选项（触发时机 · 同层排序 · 内部标识）')));
+    adv.open=mode==='pro' || !!(p.injection_trigger?.length);
     const trigger=input('injection_trigger',(p.injection_trigger || []).join(', '));
-    trigger.oninput=()=>{p.injection_trigger=trigger.value.split(/[,，]/).map(s=>s.trim()).filter(Boolean);changed();};
-    fields.append(label('触发条件（逗号分隔）',trigger));
-    if(p.quilvori_world_entry)fields.append(raw('pre',JSON.stringify(p.quilvori_world_entry,null,2)));
-    if(p.quilvori_stitch_source?.name)fields.append(raw('small',t('来源')+' · '+p.quilvori_stitch_source.name));
+    const triggerPills=el('div','cp-trigger-pills');
+    const paintTriggerPills=()=>{
+      const set=new Set(p.injection_trigger || []);
+      for(const btn of triggerPills.children)btn.setAttribute('aria-pressed',String(set.has(btn.dataset.cpTrigger)));
+    };
+    for(const [code,caption] of triggerChoices){
+      const pill=el('button','cp-trigger-pill',t(caption));
+      pill.type='button';pill.dataset.cpTrigger=code;
+      pill.onclick=()=>{
+        const set=new Set(p.injection_trigger || []);
+        if(set.has(code))set.delete(code);else set.add(code);
+        p.injection_trigger=[...set];trigger.value=p.injection_trigger.join(', ');
+        paintTriggerPills();changed();
+      };
+      triggerPills.append(pill);
+    }
+    paintTriggerPills();
+    trigger.oninput=()=>{
+      p.injection_trigger=trigger.value.split(/[,，]/).map(s=>s.trim()).filter(Boolean);
+      paintTriggerPills();changed();
+    };
+    adv.append(triggerPills,label('触发条件（逗号分隔）',trigger));
+    if(p.quilvori_world_entry)adv.append(raw('pre',JSON.stringify(p.quilvori_world_entry,null,2)));
+    if(p.quilvori_stitch_source?.name)adv.append(raw('small',t('来源')+' · '+p.quilvori_stitch_source.name));
+    fields.append(adv);
     const remove=action('remove','删除提示块',()=>{
-      const box=modal('删除提示块','remove');
+      const box=modal('删除提示块','remove',p.name || String(id));
       box.body.append(info('将从所有作用域移除这个提示块。'),raw('strong',p.name || id),
-        box.button('remove-confirm','删除',()=>{
+        el('div','cp-dialog-foot',box.button('remove-confirm','删除',()=>{
           doc.prompts=doc.prompts.filter(item=>item!==p);
           for(const s of doc.prompt_order)s.order=s.order.filter(item=>!same(item.identifier,id));
           doc.meta.noSendIdentifiers=toggle(doc.meta.noSendIdentifiers,id,false);
           box.close();changed();paint();
-        }));
+        })));
     });
-    fields.append(remove);form.append(fields);
+    remove.classList.add('btn-danger');
+    fields.append(el('div','cp-actions',remove));
+    form.append(fields);
   }
   function listFocus(host,id){
     const btn=[...host.querySelectorAll('[data-cp-block]')].find(el=>same(el.dataset.cpBlock,id));
     btn?.focus({preventScroll:true});btn?.scrollIntoView({block:'nearest'});
   }
+  function renderShelf(pane,docs,activeDoc,identity){
+    const tools=root.TAChatPresetTools;
+    const bar=el('div','cp-hero-actions',
+      action('new','新建预设',()=>newPreset(identity),true),
+      action('import','导入 ST JSON',()=>importJson(identity)),
+      action('convert','复制旧预设',()=>convert(identity)));
+    const hero=el('header','cp-hero',
+      el('div','cp-hero-copy',
+        el('div','cp-hero-kicker',raw('span','✦ '+t('对话预设工坊')),badge(t('酒馆兼容 · 自动剥离密钥'),'soft')),
+        el('h2',null,t('管理 AI 怎么说话，拼装顺手的规则积木')),
+        el('p',null,t('导入酒馆预设会自动剥离密钥与接口信息；随时一键同步回 SillyTavern。'))),
+      bar);
+    pane.className='cp-native stack';
+    pane.dataset.cpView='shelf';
+    pane.replaceChildren(hero);
+    if(feedback){pane.append(report(feedback.stripped,feedback.warnings));feedback=null;}
+    if(!docs.length){
+      const empty=el('section','paper cp-empty',el('h3',null,t('还没有原生对话预设')),
+        info('从默认预设开始，或导入酒馆的对话补全 JSON。'),
+        row(action('new-empty','新建预设',()=>newPreset(identity),true),action('import-empty','导入 ST JSON',()=>importJson(identity))));
+      pane.append(empty);
+      if(queued)pane.append(info('新建或导入一份目标预设后即可缝合。'));
+      return;
+    }
+    const openDoc=(doc,after)=>{
+      selected=doc.id;view='editor';
+      render(pane);
+      if(after)after();
+    };
+    const makeQuickCtx=doc=>({
+      doc,identity,
+      guard(){if(!pane.isConnected)throw Error('chatPreset.stale');return guard(doc,identity);},
+      commit(next,reason){return save(next,doc,reason,identity);},
+      locate(id){selected=doc.id;view='editor';const d=drafts.get(String(doc.id));if(d)d.focus=id;render(pane);listFocus(pane,id);},
+      target(targetId,block){selected=targetId;queued=block;view='editor';render(pane);},
+    });
+    // Continue-editing banner
+    const latest=activeDoc ?? docs[0],lStats=docStats(latest);
+    const resumeBtn=el('button','btn btn-small btn-primary',t('进入编辑'));
+    resumeBtn.type='button';resumeBtn.dataset.cpOpen=String(latest.id);
+    resumeBtn.onclick=()=>openDoc(latest);
+    const resumeStitch=action('shelf-stitch','积木缝合器',()=>{
+      const ctx=makeQuickCtx(latest);ctx.guard();return tools.stitch(ctx);
+    });
+    const resumeMap=action('shelf-structure','结构拆解',()=>{
+      const ctx=makeQuickCtx(latest);ctx.guard();return tools.structure(ctx);
+    });
+    const resume=el('aside','cp-resume-banner',
+      el('div','cp-resume-lead',
+        el('span','cp-resume-emblem',raw('span','✦')),
+        el('div','cp-resume-meta',
+          el('span','cp-resume-kicker',el('span','cp-dot'),t('继续上次编辑')+' · '+scopeLabel(latest.meta.activeScopeId ?? '100001')),
+          raw('strong',latest.name),
+          raw('small',t('chatPreset.shelfMeta',lStats)))),
+      el('div','cp-actions',resumeBtn,resumeStitch,resumeMap));
+    pane.append(resume);
+
+    // Search & divider
+    const searchInput=el('input');
+    searchInput.type='search';searchInput.dataset.cpShelfSearch='';searchInput.value=shelfQuery;
+    searchInput.placeholder=t('搜索预设名称或规则内容…');searchInput.setAttribute('aria-label',t('搜索预设名称或规则内容…'));
+    const countLabel=badge(t('chatPreset.shelfCount',{count:docs.length}),'soft');
+    const shelfBar=el('div','cp-shelf-bar',countLabel,el('label','cp-shelf-search',raw('span','⌕'),searchInput));
+    const divider=el('div','cp-divider',el('i'),raw('span','✦'),el('i'));
+    const grid=el('div','cp-shelf-grid');
+    pane.append(shelfBar,divider,grid);
+
+    function paintCards(){
+      const q=shelfQuery.trim().toLocaleLowerCase();
+      const filtered=q?docs.filter(d=>{
+        const hay=[d.name,...d.prompts.filter(p=>!has(d.meta.noSendIdentifiers,p.identifier)).map(p=>p.name)].join(' ').toLocaleLowerCase();
+        return hay.includes(q);
+      }):docs;
+      countLabel.textContent=t('chatPreset.shelfCount',{count:filtered.length});
+      grid.replaceChildren();
+      if(!filtered.length){
+        grid.append(el('section','paper cp-empty',el('p','help',t('没有匹配的预设'))));
+        return;
+      }
+      filtered.forEach((doc,index)=>{
+        const stats=docStats(doc),tag=styleTag(doc),dirty=!!drafts.get(String(doc.id))?.dirty;
+        const card=el('article','cp-shelf-card'+(same(doc.id,latest.id)?' is-active':''));
+        card.dataset.cpCard=String(doc.id);card.dataset.cpTone=String(index%4);
+        const topTags=el('div','cp-card-tags',badge(t(tag.label),tag.kind));
+        const rightTags=el('div','cp-actions');
+        if(dirty)rightTags.append(badge(t('编辑中'),'warn'));
+        if(stats.priv)rightTags.append(badge(t('chatPreset.privateCount',{count:stats.priv}),'danger'));
+        else if(stats.locked)rightTags.append(badge(t('已保护'),'ok'));
+        topTags.append(rightTags);
+        const isActive=same(doc.id,latest.id);
+        const openBtn=el('button','btn btn-small'+(isActive?' btn-primary':''),t('打开编辑'));
+        openBtn.type='button';openBtn.dataset.cpOpen=String(doc.id);
+        openBtn.onclick=()=>openDoc(doc);
+        const stitchBtn=action('card-stitch','积木缝合器',()=>{
+          const ctx=makeQuickCtx(doc);ctx.guard();return tools.stitch(ctx);
+        });
+        const expBtn=action('card-export','导出 ST JSON',()=>download(doc));
+        card.append(...[topTags,raw('h3',doc.name),
+          el('small','cp-card-stats',t('chatPreset.shelfMeta',stats)),
+          stats.excerpt?raw('p',stats.excerpt,'cp-card-excerpt'):null,
+          el('div','cp-card-foot',openBtn,stitchBtn,expBtn)].filter(Boolean));
+        grid.append(card);
+      });
+    }
+    searchInput.oninput=()=>{shelfQuery=searchInput.value;paintCards();};
+    paintCards();
+  }
   function render(pane){
     reset();
     const identity=owner(),docs=lib().chatPresets,doc=find(docs,selected) ?? docs[0];
     selected=doc?.id;
+    if(!doc || (view==='shelf' && !queued))return renderShelf(pane,docs,doc,identity);
+    view='editor';
     const tools=root.TAChatPresetTools;
-    const bar=row(action('new','新建预设',()=>newPreset(identity),true),action('import','导入 ST JSON',()=>importJson(identity)),
-      action('convert','复制旧预设',()=>convert(identity)));
     pane.className='cp-native stack';
-    pane.replaceChildren(el('div','cp-header',el('h2',null,t('原生对话预设')),bar));
-    if(feedback){pane.append(report(feedback.stripped,feedback.warnings));feedback=null;}
-    if(!doc){
-      pane.append(el('section','paper cp-empty',el('h3',null,t('还没有原生对话预设')),
-        info('从默认预设开始，或导入酒馆的对话补全 JSON。')));
-      if(queued)pane.append(info('新建或导入一份目标预设后即可缝合。'));
-      return;
-    }
+    pane.dataset.cpView='editor';
+    pane.dataset.cpMode=mode;
     const key=String(doc.id);
     let draft=drafts.get(key);
     if(!draft || !sameValue(draft.base,doc)){
@@ -553,15 +915,29 @@
       guard(){if(!pane.isConnected || draft.dirty)throw Error(draft.dirty?'请先保存或放弃编辑。':'chatPreset.stale');
         return guard(draft.base,identity);},
       commit(next,reason){ctx.guard();return save(next,draft.base,reason,identity);},
-      locate(id){draft.focus=id;render(pane);listFocus(pane,id);},
+      locate(id){draft.focus=id;view='editor';render(pane);listFocus(pane,id);},
       target(targetId,block){
         const other=drafts.get(String(targetId));
         if(other?.dirty)throw Error('请先保存或放弃编辑。');
-        selected=targetId;queued=block;render(pane);
+        selected=targetId;queued=block;view='editor';render(pane);
       }};
-    const name=input('name',draft.value.name),libraryMenu=menu('library',docs.map(p=>[p.id,p.name+(drafts.get(String(p.id))?.dirty?' *':'')]),doc.id);
+
+    const backBtn=action('back-shelf','返回预设书架',()=>{view='shelf';render(pane);});
+    const libraryMenu=menu('library',docs.map(p=>[p.id,p.name+(drafts.get(String(p.id))?.dirty?' *':'')]),doc.id);
+    libraryMenu.setAttribute('aria-label',t('选择预设'));
     libraryMenu.onchange=()=>{selected=libraryMenu.value;render(pane);};
-    const status=el('small','cp-status');status.setAttribute('role','status');
+    const name=input('name',draft.value.name);
+    name.setAttribute('aria-label',t('预设名称'));
+
+    const easyBtn=el('button','cp-mode-btn',t('轻松模式')),proBtn=el('button','cp-mode-btn',t('专业模式'));
+    easyBtn.type=proBtn.type='button';easyBtn.dataset.cpMode='easy';proBtn.dataset.cpMode='pro';
+    easyBtn.setAttribute('aria-pressed',String(mode==='easy'));proBtn.setAttribute('aria-pressed',String(mode==='pro'));
+    easyBtn.onclick=()=>{if(mode!=='easy'){mode='easy';render(pane);}};
+    proBtn.onclick=()=>{if(mode!=='pro'){mode='pro';render(pane);}};
+    const modeToggle=el('div','cp-mode-toggle',easyBtn,proBtn);
+    modeToggle.setAttribute('role','group');
+
+    const status=el('span','cp-status');status.setAttribute('role','status');
     const discard=action('discard','放弃编辑',()=>{drafts.delete(key);render(pane);});
     const submit=action('save','保存预设',async()=>{
       if(!core.valid(draft.value) || pane.querySelector('input:invalid'))throw Error('chatPreset.invalid');
@@ -569,10 +945,12 @@
     },true);
     function update(){
       status.textContent=t(draft.dirty?'待保存':'已保存');
+      status.dataset.dirty=String(!!draft.dirty);
       discard.disabled=submit.disabled=!draft.dirty;
     }
     function changed(){draft.dirty=true;update();}
     name.oninput=()=>{draft.value.name=name.value;changed();};update();
+
     const invoke=fn=>()=>{ctx.guard();return fn(ctx);};
     const duplicate=async()=>{
       const next=structuredClone(doc),now=new Date().toISOString();
@@ -580,36 +958,54 @@
       Object.assign(next.meta,{derivedFrom:doc.id,createdAt:now,updatedAt:now});
       await save(next,null,'派生副本',identity);
     };
-    const actions=row(action('stitch','积木缝合器',invoke(tools.stitch),true),
-      action('structure','结构拆解',invoke(tools.structure)),action('revise','AI 局部改稿',invoke(tools.revise)),
-      action('sync','比对与同步',invoke(tools.sync)),action('duplicate','派生副本',invoke(duplicate)),
-      action('export','导出 ST JSON',invoke(()=>download(doc))),action('history','快照历史',invoke(versions)),
-      action('undo','撤销上次更改',invoke(()=>versions(ctx,true))));
+    const focusBar=el('div','cp-focus-actions',
+      action('stitch','积木缝合器',invoke(tools.stitch),true),
+      action('structure','结构拆解',invoke(tools.structure)),
+      action('sync','比对与同步',invoke(tools.sync)));
+    const utilBar=el('div','cp-secondary-actions',
+      action('revise','AI 局部改稿',invoke(tools.revise)),
+      action('duplicate','派生副本',invoke(duplicate)),
+      action('export','导出 ST JSON',invoke(()=>download(doc))),
+      action('history','快照历史',invoke(versions)),
+      action('undo','撤销上次更改',invoke(()=>versions(ctx,true))),
+      action('new','新建预设',()=>newPreset(identity)),
+      action('import','导入 ST JSON',()=>importJson(identity)),
+      action('convert','复制旧预设',()=>convert(identity)));
+
+    const headCard=el('section','paper cp-editor-head',
+      el('div','cp-editor-top',
+        el('div','cp-editor-id',backBtn,libraryMenu,name),
+        el('div','cp-save-cluster',modeToggle,status,submit,discard)),
+      el('div','cp-toolbar-split',focusBar,utilBar));
+
     const host=el('section','paper stack');
-    pane.append(el('section','paper stack',group(label('选择预设',libraryMenu),label('预设名称',name),
-      row(status,submit,discard)),actions),parameters(draft.value,changed),host);
+    pane.replaceChildren(headCard);
+    if(feedback){pane.append(report(feedback.stripped,feedback.warnings));feedback=null;}
+    pane.append(parameters(draft.value,changed),host);
     editor(host,draft,changed);
     if(queued && !draft.dirty){
       const source=queued;queued=null;
       tools.stitch(ctx,source);
     }else if(queued)pane.append(info('请先保存或放弃编辑。'));
   }
-  root.TAChatPresetPanel={render,fromFragment,helpers:{el,raw,row,group,label,input,menu,check,info,action,modal,pick,report,diff,
-    t,ui,lib,owner,has,toggle,prompt,scope,find,download,sameValue,roleText}};
+  root.TAChatPresetPanel={render,fromFragment,helpers:{el,raw,row,group,label,input,menu,check,info,badge,action,modal,pick,report,diff,
+    t,ui,lib,owner,has,toggle,prompt,scope,find,download,sameValue,roleText,scopeLabel,markerName}};
 })(globalThis);
 (function(root){
   'use strict';
   const core=root.TAChatPresets,ops=root.TAChatPresetStitch,compare=root.TAChatPresetSync;
-  const {el,raw,row,group,label,input,menu,info,modal,pick,report,diff,t,ui,lib,has,toggle,prompt,scope,download,sameValue,roleText}=
+  const {el,raw,row,group,label,input,menu,info,badge,modal,pick,report,diff,t,ui,lib,has,toggle,prompt,scope,download,sameValue,roleText,scopeLabel,markerName}=
     root.TAChatPresetPanel.helpers;
-  const titleOf=p=>p.name || String(p.identifier);
+  const titleOf=p=>ops.isMarker(p)?markerName(p):(p.name || String(p.identifier));
   const titleId=p=>titleOf(p)+' · '+p.identifier;
+  const stepHead=(n,key)=>el('div','cp-step-head',raw('span',String(n),'cp-step-num'),el('span',null,t(key)));
+
   function stitch(ctx,initial){
-    const {doc}=ctx,box=modal('积木缝合器','stitch');
+    const {doc}=ctx,box=modal('积木缝合器','stitch',doc.name);
     if(!doc.prompt_order.length){box.body.append(info('请先添加作用域。'));return;}
     const sources=el('div','cp-sources stack'),query=input('filter','','search');
     const preview=el('section','stack'),chosen=new Set(),blocks=[];
-    const amount=el('strong');
+    const amount=badge(t('chatPreset.chosen',{count:0}),'soft');
     const invalidate=()=>{preview.replaceChildren();amount.textContent=t('chatPreset.chosen',{count:chosen.size});};
     function include(source,type,select=false){
       const {blocks:items,markers,stripped}=source.prompt?{blocks:[source],markers:[],stripped:[]}:ops.extractSourceBlocks(source);
@@ -620,9 +1016,9 @@
       if(markers.length)section.append(info('chatPreset.markers',{count:markers.length}));
       for(const block of items){
         const control=input('source','','checkbox');control.dataset.cpSource=String(block.prompt.identifier);
-        const item=el('label','check',control,raw('span',titleId(block.prompt)));
-        if(block.noSend)item.append(info('不送模'));
-        if(block.locked)item.append(info('已锁定'));
+        const item=el('label','check',control,raw('span',titleOf(block.prompt)));
+        if(block.noSend)item.append(badge(t('不送模'),'danger'));
+        if(block.locked)item.append(badge(t('已锁定'),'warn'));
         control.onchange=()=>{if(control.checked)chosen.add(block);else chosen.delete(block);invalidate();};
         if(select){control.checked=true;chosen.add(block);}
         section.append(item);blocks.push({item,section,match:(name+' '+titleId(block.prompt)).toLocaleLowerCase()});
@@ -647,18 +1043,18 @@
       include(result.preset,'临时文件');sources.lastChild.open=true;
       query.value='';query.oninput();sources.scrollTop=sources.scrollHeight;
     });
-    const scopes=menu('target-scope',doc.prompt_order.map(s=>[s.character_id,'character_id · '+s.character_id]),scope(doc).character_id);
+    const scopes=menu('target-scope',doc.prompt_order.map(s=>[s.character_id,scopeLabel(s.character_id)]),scope(doc).character_id);
     const placement=menu('anchor',[['before',t('插在之前')],['after',t('插在之后')],['at_depth',t('绝对深度')]],'after');
     const target=menu('anchor-id',[]),depth=input('depth',4,'number'),order=input('weight',100,'number');
     const policy=menu('policy',[['rename',t('重名时生成新 ID')],['overwrite',t('覆盖同 ID 的共享块')]]);
     const anchor=label('锚点',target),weights=group(label('注入深度',depth),label('深度内排序权重',order));
     function refresh(){
-      const order=stitchScope().order;
-      target.replaceChildren(...order.map(({identifier})=>{
+      const list=stitchScope().order;
+      target.replaceChildren(...list.map(({identifier})=>{
         const block=prompt(doc,identifier);
-        const opt=new Option(block?titleId(block):String(identifier),String(identifier));opt.dataset.noTranslate='';return opt;
+        const opt=new Option(block?titleOf(block):String(identifier),String(identifier));opt.dataset.noTranslate='';return opt;
       }));
-      if(!order.length)placement.value='at_depth';
+      if(!list.length)placement.value='at_depth';
       placement.onchange();
     }
     const stitchScope=()=>ops.scopeOf(doc,scopes.value);
@@ -666,23 +1062,47 @@
     scopes.onchange=refresh;
     target.onchange=policy.onchange=depth.oninput=order.oninput=invalidate;
     refresh();
+    function whereText(){
+      if(placement.value==='at_depth'){
+        const d=depth.valueAsNumber;
+        return d===0?t('紧贴最新一句'):t('chatPreset.depthAgo',{depth:Number.isFinite(d)?d:4});
+      }
+      const chosenAnchor=target.selectedOptions[0]?.textContent || target.value;
+      return t(placement.value==='before'?'插在之前':'插在之后')+' · '+chosenAnchor;
+    }
     function show(){
       ctx.guard();invalidate();
       const plan=ops.planStitch(doc,[...chosen],{scopeId:scopes.value,anchor:placement.value,anchorId:target.value,
         depth:depth.valueAsNumber,order:order.valueAsNumber,conflictPolicy:policy.value});
+      preview.append(stepHead(3,'核对变更并确认'));
+      const where=whereText();
       for(const c of plan.changes){
-        const title=raw('strong',c.source+' · '+c.from+' → '+c.id);
-        preview.append(title,diff(c.before,c.after));
+        const isReplace=!!c.before;
+        const card=el('article','cp-stitch-card',
+          el('div','cp-stitch-card-head',
+            raw('strong',c.after?.name || c.id),
+            badge(t(isReplace?'覆盖现有块':'新增规则'),isReplace?'warn':'ok')),
+          raw('small',t('chatPreset.stitchPlacement',{source:c.source,where}),'cp-stitch-meta'));
+        if(c.after?.content?.trim())card.append(raw('pre',c.after.content));
+        const rawDetails=el('details','cp-raw-json',el('summary',null,t('查看原始 JSON 数据')),diff(c.before,c.after));
+        card.append(rawDetails);
+        preview.append(card);
       }
       if(plan.changes.some(c=>c.before))preview.append(info('覆盖共享块会影响引用它的所有作用域。'));
       const accept=box.button('apply-stitch','确认缝合',async()=>{
         await ctx.commit(ops.applyStitch(doc,plan),'积木缝合器');box.close();
       },true);
-      preview.append(accept);preview.scrollIntoView({block:'nearest'});
+      preview.append(el('div','cp-dialog-foot',accept));
+      preview.scrollIntoView({block:'nearest'});
     }
-    box.body.append(raw('strong',doc.name),info('可从多个来源选块，按勾选顺序插入。'),row(label('筛选提示块',query),external),sources,
+    box.body.append(
+      stepHead(1,'挑选要拼入的规则'),
+      info('可从多个来源选块，按勾选顺序插入。'),
+      row(label('筛选提示块',query),external),sources,
+      stepHead(2,'选择放入位置'),
       group(label('目标作用域',scopes),label('落位方式',placement),anchor,weights,label('冲突处理',policy)),
-      row(amount,box.button('preview-stitch','预览差异',show,true)),preview);
+      el('div','cp-dialog-foot',amount,box.button('preview-stitch','预览差异',show,true)),
+      preview);
     invalidate();
   }
 
@@ -692,9 +1112,10 @@
     return {picker,options:signal=>({signal,profileId})};
   }
   function revise(ctx){
-    const {doc}=ctx,box=modal('AI 局部改稿','revise'),model=connection(),choices=new Set();
+    const {doc}=ctx,box=modal('AI 局部改稿','revise',doc.name),model=connection(),choices=new Set();
     if(!doc.prompt_order.length){box.body.append(info('请先添加作用域。'));return;}
     const list=el('div','cp-sources'),instruction=input('instruction','','textarea'),preview=el('section','stack');
+    instruction.rows=4;
     for(const p of doc.prompts){
       const id=p.identifier;
       const field=input('revise-id',id,'checkbox');
@@ -702,7 +1123,7 @@
       const reasons=[ops.isMarker(p) && '系统占位块',has(doc.meta.lockedIdentifiers,id) && '已锁定',
         has(doc.meta.noSendIdentifiers,id) && '不送模'].filter(Boolean);
       field.disabled=!!reasons.length;
-      list.append(el('label','check',field,raw('span',titleId(p)),...reasons.map(key=>info(key))));
+      list.append(el('label','check',field,raw('span',titleOf(p)),...reasons.map(key=>badge(t(key),key==='不送模'?'danger':key==='已锁定'?'warn':'soft'))));
     }
     instruction.oninput=()=>preview.replaceChildren();
     const send=box.button('request-revise','生成修改预览',async()=>{
@@ -714,13 +1135,22 @@
       const next=structuredClone(doc);
       for(const change of ops.validateResponse('chat-preset:revise',reply,input).changes){
         const p=prompt(next,change.identifier);
-        preview.append(raw('strong',titleId(p)),diff(p.content,change.content));p.content=change.content;
+        preview.append(raw('strong',titleOf(p)),diff(p.content,change.content));p.content=change.content;
       }
       box.notice(t('预览差异'));
-      preview.append(box.button('apply-revise','确认改稿',async()=>{await ctx.commit(next,'AI 局部改稿');box.close();},true));
+      preview.append(el('div','cp-dialog-foot',box.button('apply-revise','确认改稿',async()=>{
+        await ctx.commit(next,'AI 局部改稿');box.close();
+      },true)));
       preview.scrollIntoView({block:'nearest'});
     },true);
-    box.body.append(info('只改勾选块。模型可见其余可送模块和当前顺序。'),list,label('修改要求',instruction),model.picker,send,preview);
+    box.body.append(
+      stepHead(1,'勾选要改的规则'),
+      info('只改勾选块。模型可见其余可送模块和当前顺序。'),
+      list,
+      stepHead(2,'写下修改方向'),
+      label('修改要求',instruction),
+      el('div','cp-dialog-foot',model.picker,send),
+      preview);
   }
   function connector(){
     const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');
@@ -728,15 +1158,20 @@
     path.setAttribute('d','M5 0V9Q5 16 12 16H18M14 12L18 16L14 20');svg.append(path);return svg;
   }
   function structure(ctx){
-    const {doc}=ctx,box=modal('结构拆解','structure'),model=connection();
+    const {doc}=ctx,box=modal('结构拆解','structure',doc.name+' · '+scopeLabel(scope(doc)?.character_id ?? '100001')),model=connection();
     if(!doc.prompt_order.length){box.body.append(info('请先添加作用域。'));return;}
-    const analysis=ops.analyzePresetStructure(doc),nodes=[],details=el('section','cp-detail stack'),explanation=el('section');
+    const analysis=ops.analyzePresetStructure(doc),nodes=[],segById=new Map();
+    const details=el('section','cp-detail stack'),explanation=el('section');
     const labels={conditional:'条件触发',disabled:'当前作用域已禁用',omitted:'未编入当前序列'};
     const detailTitle=el('h3',null,t('提示块详情'));
     function inspect(node,item){
       for(const btn of nodes)btn.setAttribute('aria-pressed',String(node===btn));
+      for(const [id,seg] of segById)seg.setAttribute('aria-pressed',String(core.sameId(id,item.identifier)));
       const p=prompt(doc,item.identifier);
-      const badges=[item.locked?t('已锁定'):'',item.noSend?t('不送模'):'',...item.reasons.map(r=>t(labels[r]))].filter(Boolean);
+      const badgeWrap=el('div','cp-actions');
+      if(item.locked)badgeWrap.append(badge(t('已锁定'),'warn'));
+      if(item.noSend)badgeWrap.append(badge(t('不送模'),'danger'));
+      for(const r of item.reasons)badgeWrap.append(badge(t(labels[r]),'soft'));
       const tools=row();
       const flag=(key,current,title)=>box.button(key,title,async()=>{
         const next=structuredClone(doc);next.meta[key]=toggle(next.meta[key],p.identifier,!current);
@@ -748,11 +1183,12 @@
       });
       tools.append(flag('lockedIdentifiers',item.locked,item.locked?'解锁提示块':'锁定提示块'),
         flag('noSendIdentifiers',item.noSend,item.noSend?'允许送模':'不送模'),
-        box.button('locate','定位到编辑器',()=>{ctx.guard();box.close();ctx.locate(item.identifier);}));
-      details.replaceChildren(detailTitle,raw('strong',titleId(p)),raw('small',badges.join(' · ')),
+        box.button('locate','定位到编辑器',()=>{ctx.guard();box.close();ctx.locate(item.identifier);},true));
+      const meta=[roleText(item.role),item.index<0?'—':'#'+(item.index+1),
+        item.position===1?'@D'+item.depth+' · '+item.order:'',item.triggers.join(' / ')].filter(Boolean).join(' · ');
+      details.replaceChildren(...[detailTitle,raw('strong',titleOf(p)),badgeWrap.childElementCount?badgeWrap:null,
         info('chatPreset.sizeShare',{chars:item.chars,tokens:item.tokens,share:item.share}),
-        raw('small',[roleText(item.role),item.index<0?'—':'#'+(item.index+1),item.position===1?'@D'+item.depth+' · '+item.order:'',
-          item.triggers.join(' / ')].filter(Boolean).join(' · ')),raw('pre',p.content),tools);
+        raw('small',meta),raw('pre',p.content),tools].filter(Boolean));
       if(!item.marker){
         const targets=lib().chatPresets.filter(other=>!core.sameId(other.id,doc.id));
         if(targets.length){
@@ -766,10 +1202,12 @@
       }
     }
     function node(item){
-      const btn=el('button','cp-node',raw('strong',item.name),raw('small',[
-        item.marker?t('系统占位块'):item.position===1?'@D'+item.depth+' · '+item.order:roleText(item.role),
+      const meta=item.marker?t('酒馆自动填入'):[
+        item.position===1?(item.depth===0?t('紧贴最新一句'):t('chatPreset.depthAgo',{depth:item.depth})):roleText(item.role),
         ...item.reasons.map(key=>t(labels[key])),item.triggers.join(', '),item.locked?t('已锁定'):'',
-        item.noSend?t('不送模'):'',item.tokens+' Token · '+item.share+'%'].filter(Boolean).join(' · ')));
+        item.noSend?t('不送模'):'',item.tokens+' Token · '+item.share+'%'].filter(Boolean).join(' · ');
+      const display=item.marker?markerName({identifier:item.identifier,name:item.name}):item.name;
+      const btn=el('button','cp-node',raw('strong',display),raw('small',meta));
       btn.type='button';btn.dataset.cpNode=String(item.identifier);btn.dataset.marker=String(item.marker);
       btn.onclick=()=>inspect(btn,item);
       btn.onkeydown=e=>{
@@ -780,16 +1218,39 @@
       };
       nodes.push(btn);return btn;
     }
-    const main=el('section','cp-lanes',el('h3',null,t('主序列')),...analysis.leading.map(node));
+    // Interactive token-share flow bar across active custom blocks
+    const palette=['#c2a2ff','#7ea8ff','#72e0bf','#f3ca7c','#f29ac9','#72d2ec'];
+    const activeBlocks=[...analysis.leading,...analysis.lanes.flatMap(l=>l.blocks),...analysis.depth].filter(item=>item.tokens>0);
+    const flowWrap=el('div','cp-flow-wrap',el('small',null,t('发给 AI 的占比一览（点击色块定位）')));
+    const flowBar=el('div','cp-flow-bar');
+    activeBlocks.forEach((item,i)=>{
+      const seg=el('button','cp-flow-seg',item.name);
+      seg.type='button';seg.style.flexGrow=String(Math.max(item.tokens,4));
+      seg.style.setProperty('--cp-seg',item.noSend?'#e589a3':palette[i%palette.length]);
+      seg.title=item.name+' · '+item.tokens+' Token ('+item.share+'%)';
+      seg.onclick=()=>{
+        const target=nodes.find(btn=>core.sameId(btn.dataset.cpNode,item.identifier));
+        if(target){target.click();target.scrollIntoView({block:'nearest'});}
+      };
+      segById.set(item.identifier,seg);flowBar.append(seg);
+    });
+    flowWrap.append(flowBar);
+
+    const main=el('section','cp-lanes',
+      el('h3',null,t('主序列'),el('span','cp-lanes-sub',t('按从上到下的顺序发给 AI'))),
+      ...analysis.leading.map(node));
     for(const lane of analysis.lanes)main.append(el('div','cp-lane',node(lane.marker),
       ...lane.blocks.map(item=>el('div','cp-connected',connector(),node(item)))));
-    const depth=el('section','cp-lanes',el('h3',null,t('绝对深度')));
+    const depth=el('section','cp-lanes',
+      el('h3',null,t('绝对深度'),el('span','cp-lanes-sub',t('固定插在最近几轮对话中'))));
     let last;
     for(const item of analysis.depth){
       if(last!==item.depth)depth.append(raw('strong','@D'+item.depth,'cp-depth'));
       last=item.depth;depth.append(el('div','cp-connected',connector(),node(item)));
     }
-    const bypass=el('section','cp-lanes',el('h3',null,t('旁路块')),...analysis.bypass.map(node));
+    const bypass=el('section','cp-lanes',
+      el('h3',null,t('旁路块'),el('span','cp-lanes-sub',t('暂未启用或未编入当前顺序'))),
+      ...analysis.bypass.map(node));
     const explain=box.button('explain','AI 分组解说',async()=>{
       ctx.guard();box.notice(t('正在生成…'));
       const context=ops.sanitizeForModel(doc);
@@ -797,12 +1258,17 @@
       ctx.guard();box.signal.throwIfAborted();box.notice(t('AI 分组解说'));
       explanation.replaceChildren(raw('pre',reply.explanation));explanation.scrollIntoView({block:'nearest'});
     });
-    box.body.append(raw('strong',doc.name+' · character_id '+analysis.scopeId),
-      info('本地拆解不调用模型。使用方向键切换节点。'),group(el('div','cp-channels',main,depth,bypass),details),
-      info('解说只发送可送模块和当前顺序。'),row(model.picker,explain),explanation);
+    box.body.append(...[
+      info('本地拆解不调用模型。使用方向键切换节点。'),
+      activeBlocks.length?flowWrap:null,
+      el('div','cp-structure-split',el('div','cp-channels',main,depth,bypass),details),
+      info('解说只发送可送模块和当前顺序。'),
+      el('div','cp-dialog-foot',model.picker,explain),
+      explanation].filter(Boolean));
     if(analysis.missing.length)main.append(info('请核对以下未匹配或保留字段'),raw('small',analysis.missing.join(', ')));
-    nodes[0]?.click();
+    (nodes.find(n=>n.dataset.marker==='false') ?? nodes[0])?.click();
   }
+
   const errors={
     'invalid-profile':'themeST.invalidProfile','unknown-user':'themeST.unknownUser',
     'unsafe-path':'路径包含链接或不安全的文件。请选择实际的本地目录。','unsafe-directory':'目标目录包含链接或已经变更',
@@ -820,7 +1286,7 @@
     const {doc,identity}=ctx,db=root.TALibraryDB,bridge=root.nijanDesktop;
     let binding=db.database()?await db.readChatPresetSync(doc.id):null;
     ctx.guard();
-    const box=modal('比对与同步','sync'),work=el('section','stack'),desktop=el('section','stack');
+    const box=modal('比对与同步','sync',doc.name),work=el('section','stack'),desktop=el('section','stack');
     async function remember(value){
       if(!db.database() || db.identity()!==identity)return;
       try{
@@ -847,34 +1313,39 @@
           choice.dataset.cpChange=key;choice.disabled=locked;
           if(selected)choices[key]=selected;
           choice.onchange=()=>{choices[key]=choice.value;};
-          const detail=el('details','cp-version',el('summary',null,t(sides[kind])+' · ',raw('strong',id)),
+          const detail=el('details','cp-version',el('summary',null,
+            badge(t(sides[kind]),kind==='conflict'?'danger':kind==='disk'?'warn':'ok'),' ',raw('strong',id)),
             diff(change.local,change.disk));
           if(change.base!==undefined)detail.append(info('共同基线'),raw('pre',JSON.stringify(change.base,null,2)));
-          changes.append(row(detail,choice,locked?info('已锁定'):null));
+          changes.append(row(detail,choice,locked?badge(t('已锁定'),'warn'):null));
         }
       }
       function merged(){ctx.guard();return compare.merge(preview,choices);}
-      work.append(row(box.button('merge','合并到本地',async()=>{
-        const next=merged();
-        const binding=verify && await verify();
-        ctx.guard();box.signal.throwIfAborted();
-        if(!sameValue(doc,next))await ctx.commit(next,'比对与同步');
-        if(binding)await remember(binding);
-        box.close();
-      },true),box.button('merge-export','导出合并结果',()=>download(merged()))));
+      work.append(el('div','cp-dialog-foot',box.button('merge-export','导出合并结果',()=>download(merged())),
+        box.button('merge','合并到本地',async()=>{
+          const next=merged();
+          const binding=verify && await verify();
+          ctx.guard();box.signal.throwIfAborted();
+          if(!sameValue(doc,next))await ctx.commit(next,'比对与同步');
+          if(binding)await remember(binding);
+          box.close();
+        },true)));
     }
     let offlineBase=null;
-    const offline=row(box.button('base','读取基线 JSON',async()=>{
-      const data=await pick();if(!data)return;
-      const result=core.importNativePreset(data.json);
-      offlineBase=result.preset;
-      work.replaceChildren(raw('strong',t('共同基线')+' · '+data.name),report(result.stripped));
-    }),box.button('compare','比对本地 JSON',async()=>{
-      const data=await pick();if(!data)return;
-      const {preset,stripped}=core.importNativePreset(data.json);
-      differences(preset,offlineBase,stripped);
-    },true));
-    box.body.append(raw('strong',doc.name),info('可先读取共同基线，再比对另一份文件。'),offline,desktop,work);
+    const offline=el('section','cp-source stack',
+      el('h3',null,t('离线 JSON 文件比对')),
+      info('可先读取共同基线，再比对另一份文件。'),
+      row(box.button('base','读取基线 JSON',async()=>{
+        const data=await pick();if(!data)return;
+        const result=core.importNativePreset(data.json);
+        offlineBase=result.preset;
+        work.replaceChildren(raw('strong',t('共同基线')+' · '+data.name),report(result.stripped));
+      }),box.button('compare','比对本地 JSON',async()=>{
+        const data=await pick();if(!data)return;
+        const {preset,stripped}=core.importNativePreset(data.json);
+        differences(preset,offlineBase,stripped);
+      },true)));
+    box.body.append(desktop,offline,work);
     if(!bridge?.stSyncReadPreset)return;
     const remembered=binding?.target || root.TAThemeSTPanel?.remembered?.() || {};
     const path=input('path',remembered.path || ''),users=menu('user',[]),files=menu('file',[]);
@@ -912,10 +1383,10 @@
       if(matches() && binding.rollback && binding.rollback===result.last?.revision){
         operations.append(box.button('rollback','回滚上次写入',()=>{
           work.replaceChildren(raw('strong',binding.file),info('回滚会恢复本次写入前的磁盘文件。'),
-            box.button('confirm-rollback','确认回滚',async()=>{
+            el('div','cp-dialog-foot',box.button('confirm-rollback','确认回滚',async()=>{
               ctx.guard();checked(await bridge.stSyncRollback(target,{revision:binding.rollback}));
               await remember(null);box.close();ui().toast(t('恢复完成。'));
-            },true));
+            },true)));
         }));
       }
     }
@@ -927,20 +1398,20 @@
       const payload={presetFile:file,mode,preset,...(read && {expectedHash:read.hash,readRevision:read.revision})};
       const plan=checked(await bridge.stSyncPlanNativePreset(target,payload));
       work.append(raw('strong',target.user+' / OpenAI Settings / '+file),
-        info('仅写入此预设，覆盖时保留酒馆本机连接设置。'),report(read?.stripped || []),diff(read?.preset,preset));
-      const submit=box.button('write','确认写入酒馆',async()=>{
-        ctx.guard();
-        const result=checked(await bridge.stSyncApplyNativePreset(target,payload,{revision:plan.revision}));
-        const rollback=result.count?result.last.revision:matches() && binding.file===file?binding.rollback:null;
-        await remember({target,file,base:doc,rollback});
-        box.notice(t('stSync.synced',{count:result.count}));
-        await inspect(target.user);
-      },true);
-      work.append(submit);
+        info('仅写入此预设，覆盖时保留酒馆本机连接设置。'),report(read?.stripped || []),diff(read?.preset,preset),
+        el('div','cp-dialog-foot',box.button('write','确认写入酒馆',async()=>{
+          ctx.guard();
+          const result=checked(await bridge.stSyncApplyNativePreset(target,payload,{revision:plan.revision}));
+          const rollback=result.count?result.last.revision:matches() && binding.file===file?binding.rollback:null;
+          await remember({target,file,base:doc,rollback});
+          box.notice(t('stSync.synced',{count:result.count}));
+          await inspect(target.user);
+        },true)));
     }
     path.oninput=reset;
     files.onchange=filename.oninput=()=>work.replaceChildren();
     users.onchange=()=>{inspect(users.value).catch(error=>box.notice(t(error.message)));};
+    desktop.className='cp-source stack';
     desktop.append(el('h3',null,t('酒馆安全同步')),row(label('酒馆目录',path),
       box.button('browse','选择目录',async()=>{
         const folder=await bridge.themePick();if(!folder)return;

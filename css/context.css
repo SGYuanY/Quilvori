@@ -317,28 +317,43 @@ body.room-theme #stage[data-route="characters"] #char-body > .ab-split #char-pre
 }
 .ab-panel h3 { flex:1 1 auto; font-size:1.15em; }
 .ab-panel .ab-connection small { flex:1; color:var(--ink-soft); }
-.ab-panel .ab-controls { align-items:end; gap:.65rem; }
-.ab-panel .ab-controls .field { flex:1 1 6rem; }
-.ab-panel .field-label { font-size:1em; line-height:1.4; letter-spacing:normal; }
-.ab-panel .check { flex:0 1 auto; padding-block:.4rem; }
-.ab-panel .field :is(input,textarea) { width:100%; max-width:100%; padding:.45rem .55rem; }
+.ab-panel .ab-controls { align-items:end; gap:.45rem .55rem; padding:.45rem .6rem; border-radius:.55rem; background:var(--sc-well, var(--paper-2)); border:1px solid var(--qv-well-border, var(--line)); }
+.ab-panel .ab-controls .field { flex:1 1 5.5rem; margin:0; gap:.18rem; }
+.ab-panel .ab-controls .field-label { font-size:.82em; color:var(--muted); }
+.ab-panel .field-label { font-size:.92em; line-height:1.35; letter-spacing:normal; }
+.ab-panel .check { flex:0 1 auto; padding-block:.3rem; font-size:.88em; }
+.ab-panel .field :is(input,textarea) { width:100%; max-width:100%; padding:.4rem .52rem; }
 .ab-panel .ab-actions .btn { flex:1 1 9rem; padding:.45rem; }
 .ab-panel [data-ab-notice] { white-space:pre-wrap; color:var(--ink); }
 .ab-panel [data-ab-notice]:empty, .ab-summary:empty, .ab-status:empty { display:none; }
-.ab-panel :is(.ab-pair,.ab-names) { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.55rem; }
+.ab-panel :is(.ab-pair,.ab-names) { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.5rem; }
 .ab-panel :is(.ab-pair,.ab-names) > div { display:grid; align-content:start; gap:.25rem; }
+.ab-panel [data-ab-side] {
+  grid-template-rows:auto 1fr auto;
+  padding:.58rem .65rem;
+  border-radius:.6rem;
+  border:1px solid var(--line);
+  background:color-mix(in srgb, var(--paper-2) 64%, var(--paper));
+}
+.ab-panel [data-ab-side="a"] { border-top:2px solid var(--qv-edge-cool, #7ea6ff); }
+.ab-panel [data-ab-side="b"] { border-top:2px solid var(--ok, #72e0bf); }
 .ab-panel :is(.ab-names,.ab-total) {
-  display:grid; padding:.55rem .65rem; background:var(--paper-2);
+  display:grid; padding:.5rem .65rem; background:var(--paper-2);
   border-radius:.55rem; border-inline-start:3px solid var(--brass);
 }
-.ab-panel .ab-names span { display:block; color:var(--ink-soft); }
+.ab-panel .ab-names span { display:block; color:var(--ink-soft); font-size:.9em; }
 .ab-panel .ab-pair :is(.field,select) { width:100%; max-width:100%; margin:0; }
-.ab-panel [data-ab-side] { grid-template-rows:auto 1fr auto; }
-.ab-panel [data-ab-freeze][aria-pressed="true"] { border-color:var(--brass); color:var(--ink); }
-.ab-panel .ab-sampling { width:100%; table-layout:fixed; border-collapse:collapse; overflow-wrap:anywhere; }
-.ab-panel .ab-sampling caption { margin-block:.5rem; text-align:start; font-weight:600; }
-.ab-panel .ab-sampling :is(th,td) { padding:.35rem; border-bottom:1px solid var(--line); text-align:start; vertical-align:top; }
-.ab-panel .ab-sampling small { display:block; color:var(--ink-soft); }
+.ab-panel [data-ab-freeze][aria-pressed="true"] { border-color:var(--brass); background:color-mix(in srgb,var(--brass) 16%,var(--paper-2)); color:var(--ink); }
+.ab-panel .ab-sampling-head { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.4rem; margin-top:.45rem; }
+.ab-panel .ab-sampling { width:100%; table-layout:fixed; border-collapse:collapse; overflow-wrap:anywhere; border-radius:.55rem; overflow:hidden; }
+.ab-panel .ab-sampling caption { margin-block:.35rem; text-align:start; font-weight:650; font-size:.92em; }
+.ab-panel .ab-sampling :is(th,td) { padding:.35rem .42rem; border-bottom:1px solid var(--line); text-align:start; vertical-align:top; }
+.ab-panel .ab-sampling thead th { background:color-mix(in srgb,var(--paper-2) 72%,transparent); font-size:.86em; color:var(--ink-soft); }
+.ab-panel .ab-sampling tbody th small { font-family:var(--mono); font-size:.76em; color:var(--muted); font-weight:400; }
+.ab-panel .ab-sampling small { display:block; color:var(--ink-soft); font-size:.82em; }
+.ab-panel .ab-sampling [data-sampling-status="applied"] small { color:var(--ok); }
+.ab-panel .ab-sampling [data-sampling-status="clamped"] small { color:var(--warning); }
+.ab-panel .ab-sampling.ab-diff-only tbody tr:not([data-ab-changed]) { display:none; }
 .ab-panel .ab-pair pre {
   padding:.5rem; background:var(--paper-2); border-radius:.45rem; min-height:2.5rem;
   font:inherit; white-space:pre-wrap; overflow-wrap:anywhere; max-height:32dvh; overflow:auto;

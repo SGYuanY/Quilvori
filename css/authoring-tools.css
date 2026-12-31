@@ -337,6 +337,71 @@ dialog.bp-confirm { width:min(28rem,calc(100vw - 1.5rem)); }
   background:linear-gradient(90deg,var(--brass),color-mix(in srgb,var(--brass) 52%,var(--ok)));
 }
 
+/* Pair-batch failure recovery & progress hierarchy */
+[data-pair-batch-card] { gap:.75rem; }
+.pb-header { display:grid; gap:.5rem; padding-bottom:.65rem; border-bottom:1px solid var(--line); }
+.pb-status-row { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.45rem .65rem; }
+.pb-state-pill {
+  display:inline-flex; align-items:center; gap:.35rem; padding:.18rem .62rem; border-radius:999px;
+  font-size:.82rem; font-weight:650; border:1px solid var(--line);
+  background:color-mix(in srgb,var(--brass) 14%,transparent); color:var(--brass);
+}
+[data-pair-batch-card][data-status="completed"] .pb-state-pill { background:color-mix(in srgb,var(--ok) 15%,transparent); color:var(--ok); border-color:color-mix(in srgb,var(--ok) 35%,transparent); }
+[data-pair-batch-card][data-status="failed"] .pb-state-pill { background:color-mix(in srgb,var(--danger) 15%,transparent); color:var(--danger); border-color:color-mix(in srgb,var(--danger) 35%,transparent); }
+.pb-counts { font-size:.82rem; color:var(--ink-soft); font-variant-numeric:tabular-nums; }
+.pb-bar {
+  display:flex; width:100%; height:.42rem; border-radius:999px; overflow:hidden;
+  background:color-mix(in srgb,var(--ink) 10%,transparent);
+}
+.pb-bar-done { background:var(--ok); }
+.pb-bar-failed { background:var(--danger); }
+.pb-bar-skipped { background:var(--warning); }
+.pb-instruction {
+  margin:0; padding:.45rem .7rem; border-radius:8px; font-size:.85rem; line-height:1.5;
+  background:var(--sc-well,var(--control-bg)); border:1px solid var(--qv-well-border,var(--line)); color:var(--ink);
+}
+.pb-note {
+  margin:0; padding:.45rem .7rem; border-radius:8px; font-size:.8rem; line-height:1.5; color:var(--ink-soft);
+  background:color-mix(in srgb,var(--brass) 9%,transparent); border-inline-start:3px solid var(--brass);
+}
+[data-pair-group] { position:relative; border-inline-start:3px solid var(--line); gap:.48rem; }
+[data-pair-group][data-status="completed"] { border-inline-start-color:var(--ok); }
+[data-pair-group][data-status="failed"] { border-inline-start-color:var(--danger); border-color:color-mix(in srgb,var(--danger) 38%,var(--line)); }
+[data-pair-group][data-status="skipped"] { border-inline-start-color:var(--warning); }
+[data-pair-group][data-status="running"] { border-inline-start-color:var(--brass); }
+.pb-group-head { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.45rem; }
+.pb-seq {
+  display:inline-flex; align-items:center; padding:.06rem .42rem; border-radius:6px;
+  font-family:var(--mono); font-size:.74rem; font-weight:650; flex:none;
+  background:color-mix(in srgb,var(--brass) 16%,transparent); color:var(--brass);
+}
+.pb-group-meta { font-size:.78rem; color:var(--muted); font-variant-numeric:tabular-nums; }
+.pb-targets {
+  display:inline-flex; flex-wrap:wrap; gap:.3rem; font-size:.8rem; color:var(--ink-soft); margin:0;
+}
+.pb-error-box {
+  padding:.48rem .68rem; border-radius:8px; font-size:.82rem; line-height:1.45;
+  background:color-mix(in srgb,var(--danger) 11%,var(--paper)); border:1px solid color-mix(in srgb,var(--danger) 32%,transparent);
+  color:var(--ink); display:grid; gap:.2rem;
+}
+.pb-error-box small { font-family:var(--mono); font-size:.74rem; color:var(--danger); }
+.pb-done-fold > summary {
+  display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.4rem .65rem;
+  cursor:pointer; list-style:none;
+}
+.pb-done-fold > summary::-webkit-details-marker { display:none; }
+.pb-done-fold .pb-done-body { margin-top:.55rem; padding-top:.55rem; border-top:1px solid var(--line); display:grid; gap:.35rem; }
+.pb-done-badge {
+  display:inline-flex; align-items:center; gap:.28rem; padding:.1rem .48rem; border-radius:999px;
+  font-size:.74rem; font-weight:650; background:color-mix(in srgb,var(--ok) 15%,transparent); color:var(--ok);
+}
+[data-pair-batch-settings] {
+  padding:.48rem .68rem; border-radius:9px; border:1px dashed var(--line);
+  background:color-mix(in srgb,var(--paper) 55%,transparent);
+}
+[data-pair-batch-settings] > summary { cursor:pointer; font-size:.82rem; font-weight:600; color:var(--ink-soft); }
+[data-pair-batch-settings][open] > summary { margin-bottom:.55rem; color:var(--ink); }
+
 /* Vision previews use selectable, wrapping source text and independent evidence cards. */
 dialog.vision-tool {
   --vision-pad:clamp(.75rem,2.2vw,1.6rem);

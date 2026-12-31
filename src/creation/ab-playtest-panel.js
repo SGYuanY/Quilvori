@@ -120,18 +120,41 @@
     if(record.transportNote)lines.push(record.transportNote);
     host.textContent=lines.join(' · ');
   }
+  const paramTitles={
+    temperature:'温度',top_p:'Top P',top_k:'Top K',min_p:'Min P',
+    presence_penalty:'存在惩罚',frequency_penalty:'频率惩罚',repetition_penalty:'重复惩罚',
+    openai_max_context:'上下文长度',openai_max_tokens:'最大输出',seed:'随机种子',stream_openai:'流式输出',
+  };
   function paintSampling(host,result){
     if(!result.samplingDiff.length)return;
+    const hasDiff=result.samplingDiff.some(item=>item.changed);
+    const hasSame=result.samplingDiff.some(item=>!item.changed);
     const table=element('table',null,'ab-sampling'),head=table.createTHead().insertRow();
     table.dataset.abSampling='';
-    table.createCaption().textContent=t('采样参数与协议生效差异');
+    if(hasDiff && hasSame)table.classList.add('ab-diff-only');
+    const bar=element('div',null,'ab-sampling-head');
+    bar.append(element('strong',t('采样参数与协议生效差异')));
+    if(hasDiff && hasSame){
+      const toggle=element('button',t('显示全部参数'),'btn btn-small');
+      toggle.type='button';toggle.dataset.abSamplingToggle='';
+      toggle.onclick=()=>{
+        const diffOnly=table.classList.toggle('ab-diff-only');
+        toggle.textContent=t(diffOnly?'显示全部参数':'只看有差异的项');
+      };
+      bar.append(toggle);
+    }
     head.append(element('th',t('采样参数')),...sides.map(key=>element('th',key.toUpperCase()+' · '+result[key].protocol)));
     const body=table.createTBody();
     for(const item of result.samplingDiff){
       const row=body.insertRow();
       if(item.changed)row.dataset.abChanged='';
       row.dataset.abParam=item.key;
-      const name=element('th',item.key);name.scope='row';row.append(name);
+      const name=element('th',null);name.scope='row';
+      const labelKey=paramTitles[item.key];
+      if(labelKey){
+        name.append(element('span',t(labelKey)),element('small',item.key));
+      }else name.textContent=item.key;
+      row.append(name);
       for(const key of sides){
         const cell=row.insertCell(),param=item[key];
         if(!param){cell.textContent='—';continue;}
@@ -141,7 +164,7 @@
           element('small',t(param.reasonKey)+(param.wireValue==null?'':' · '+param.wireField+' = '+param.wireValue)));
       }
     }
-    host.append(table);
+    host.append(bar,table);
   }
   function paintComparison(host,result){
     const {a,b,lore,context,tokenDelta}=result;

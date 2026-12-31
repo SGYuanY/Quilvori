@@ -278,11 +278,18 @@
     // Mount their editor before TASearch.focus runs, including for ID "0".
     const entity=fragment?fragment.get('entity'):location.hash.slice(1);
     const current=Object.hasOwn(tabs,params.get('tab'))?params.get('tab'):entity?'legacy':'native';
+    const counts={
+      native:UI.state.lib.chatPresets?.length ?? 0,
+      legacy:UI.state.lib.promptPresets?.length ?? 0,
+      authoring:(UI.state.lib.authoringPresets?.length ?? 0)+(root.TAAuthoringPresets?.builtins?.().length ?? 0),
+    };
     const navigation=document.createElement('nav'),pane=document.createElement('div');
     navigation.className='cp-tabs';navigation.setAttribute('aria-label',UI.t('预设'));
     for(const [tab,title] of Object.entries(tabs)){
-      const button=document.createElement('button');
-      button.type='button';button.className='btn';button.dataset.promptsTab=tab;button.textContent=UI.t(title);
+      const button=document.createElement('button'),label=document.createElement('span'),badge=document.createElement('small');
+      button.type='button';button.className='btn';button.dataset.promptsTab=tab;
+      label.textContent=UI.t(title);badge.className='cp-tab-count';badge.dataset.noTranslate='';badge.textContent=String(counts[tab]);
+      button.append(label,badge);
       if(tab===current)button.setAttribute('aria-current','page');
       button.onclick=()=>{if(tab!==current)UI.openAddress('prompts.html?tab='+tab);};
       navigation.append(button);
@@ -1131,155 +1138,8 @@
     };
   }
 
-  function chatBackgroundUrl(asset) {
-    const url = UI.imageUrl(asset);
-    if (!url || /["'\\\u0000-\u001f\u007f-\u009f]/u.test(url)) return '';
-    if (url.startsWith('blob:')) return UI.isPreviewBlob(asset,url) ? url : '';
-    const header = /^data:image\/[a-z0-9][\w.+-]*(?:;[\w.-]+=[\w.%+-]+)*(;base64)?,/i.exec(url);
-    if (!header) return '';
-    const payload = url.slice(header[0].length);
-    if (!payload || /%(?![\da-f]{2})/i.test(payload)) return '';
-    if (header[1]) {
-      try { atob(payload.includes('%') ? decodeURIComponent(payload) : payload); }
-      catch { return ''; }
-    }
-    return url;
-  }
-
   function chat(stage) {
-    const lib = UI.state.lib;
-    const chats = lib.chats.filter((item) => UI.matchQuery(item.name + item.characterName));
-    const current = chats.find((item) => item.id === UI.state.sel.chat) || chats[0] || null;
-    if (current) UI.state.sel.chat = current.id;
-    const backgrounds = lib.assets.filter((asset) => asset.kind === 'background' || asset.kind === 'avatar' || Store.sameId(asset.id,lib.settings.chatBackgroundAssetId));
-    stage.innerHTML = `<div class="toolbar">
-      <button type="button" class="btn btn-primary" id="import-chat">导入 JSON / JSONL</button>
-      <button type="button" class="btn" id="export-chat" ${current ? '' : 'disabled'}>导出阅读稿</button>
-      <button type="button" class="btn btn-danger" id="del-chat" ${current ? '' : 'disabled'}>删除</button>
-      <label class="dark-muted">背景<select id="chat-bg"><option value="">无</option>${backgrounds.map((asset) => `<option data-no-translate value="${UI.esc(asset.id)}"${Store.sameId(lib.settings.chatBackgroundAssetId,asset.id) ? ' selected' : ''}>${UI.esc(asset.name)}</option>`).join('')}</select></label>
-      ${hint('导入 jsonl 或消息数组，也可拖进来。背景只影响这页。导出的阅读稿不会写回酒馆。')}
-    </div>${UI.picker(chats, current && current.id, (item) => `${item.messages.length} 条`)}<div id="chat-body"></div>`;
-    UI.bindPicker(stage, (id) => { UI.state.sel.chat = id; UI.renderStage(); });
-    stage.querySelector('#chat-bg').onchange = (event) => {
-      lib.settings.chatBackgroundAssetId = Store.byId(backgrounds,event.target.value)?.id ?? null;
-      UI.markDirty('settings');
-      UI.renderStage();
-    };
-    const importButton = stage.querySelector('#import-chat');
-    const importChat = async (file) => {
-      if (!file) return;
-      try {
-        const text = await UI.readText(file);
-        const parsed = F.chatFromText(text, file.name);
-        await commitCurrentLibrary(candidate => {
-          if (!(typeof parsed.id === 'string' && parsed.id.trim() || Number.isSafeInteger(parsed.id)) ||
-              candidate.chats.some(row => String(row.id) === String(parsed.id))) parsed.id = Store.uid('chat');
-          candidate.chats.unshift(parsed);
-        });
-        if (importButton.isConnected) UI.state.sel.chat = parsed.id;
-        UI.renderStage();
-        UI.toast(`已读入 ${parsed.messages.length} 条消息`,{kind:'success'});
-      } catch (error) { UI.toast(UI.t(error.message || '这份聊天认不出'),{kind:'error'}); }
-    };
-    importButton.onclick = async () => importChat(await UI.pickFile('.json,.jsonl,.txt,application/json'));
-    stage.ondragover = (event) => event.preventDefault();
-    stage.ondrop = (event) => { event.preventDefault(); importChat(event.dataTransfer.files && event.dataTransfer.files[0]); };
-    if (!current) {
-      const empty = UI.empty('还没有聊天', '导入酒馆的 jsonl 或消息数组。示例库里有一场雨夜。', '', null);
-      stage.querySelector('#chat-body').appendChild(empty);
-      return;
-    }
-    stage.querySelector('#export-chat').onclick = () => {
-      const filename = `${UI.safeName(current.name)}.json`;
-      UI.downloadJson(filename, current);
-      UI.showExport(filename, '阅读稿。只供保存查阅，不会写回酒馆的 chats。');
-    };
-    stage.querySelector('#del-chat').onclick = () => deleteWork('chats',current);
-    const body = stage.querySelector('#chat-body');
-    const query = UI.state.passageQuery || '';
-    body.innerHTML = `<div class="chat-wrap"><div class="paper stack">
-      <strong>书签</strong>
-      <div id="bookmark-list">${current.bookmarks.map((mark) => `<button type="button" class="btn btn-small bookmark" data-no-translate data-jump="${mark.index}">#${mark.index} ${UI.esc(mark.excerpt)}</button>`).join('') || '<p class="muted">还没有书签</p>'}</div>
-    </div><div class="paper chat-paper" id="chat-paper">
-      <div class="row"><input id="passage" type="text" placeholder="在这场聊天里找句子" value="${UI.esc(query)}"><button type="button" class="btn btn-small" id="prev-hit">上一处</button><button type="button" class="btn btn-small" id="next-hit">下一处</button><button type="button" class="btn btn-small" id="copy-sel">复制选段</button><button type="button" class="btn btn-small" id="mark-sel">选段做成书签</button></div>
-      ${hint('涂选正文后再复制或做成书签。上一处、下一处在搜索命中之间跳。')}
-      <p class="muted" id="hit-count"></p>
-      <div id="chat-log"></div>
-    </div></div>`;
-    const paper = body.querySelector('#chat-paper');
-    const url = chatBackgroundUrl(UI.assetById(lib.settings.chatBackgroundAssetId));
-    paper.style.backgroundImage = url ? `linear-gradient(rgba(7,9,13,0.82), rgba(7,9,13,0.9)), url("${url}")` : '';
-    if (url.startsWith('blob:')) paper.dataset.previewBlob = url;
-    const log = body.querySelector('#chat-log');
-    let marks = [], hitIndex = null;
-    const renderLog = () => {
-      const needle = (UI.state.passageQuery || '').trim();
-      const pattern = needle ? new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi') : null;
-      log.innerHTML = current.messages.map((message, index) => {
-        const text = String(message.mes ?? '');
-        let html = '', start = 0;
-        if (pattern) {
-          for (const hit of text.matchAll(pattern)) {
-            html += UI.esc(text.slice(start, hit.index)) + `<mark>${UI.esc(hit[0])}</mark>`;
-            start = hit.index + hit[0].length;
-          }
-        }
-        html += UI.esc(text.slice(start));
-        return `<article class="msg ${message.is_user ? 'user' : ''}" data-index="${index}"><header><span class="who" data-no-translate>${UI.esc(message.name)}</span><span data-no-translate>${UI.esc(message.send_date || '')}</span></header><div class="body">${html}</div></article>`;
-      }).join('');
-      root.TAJournal.markChat(log,current);
-      marks = [...log.querySelectorAll('mark')];
-      hitIndex = null;
-      body.querySelector('#hit-count').textContent = needle ? `${marks.length} 处` : `${current.messages.length} 条消息`;
-      if (root.TAI18n) root.TAI18n.localize(body.querySelector('#hit-count'));
-    };
-    renderLog();
-    body.querySelector('#passage').addEventListener('input', (event) => {
-      UI.state.passageQuery = event.target.value;
-      renderLog();
-    });
-    const jump = (delta) => {
-      if (!marks.length) return;
-      const prior = hitIndex ?? (delta > 0 ? -1 : 0);
-      hitIndex = (prior + delta + marks.length) % marks.length;
-      marks[hitIndex].scrollIntoView({ block: 'center' });
-    };
-    body.querySelector('#next-hit').onclick = () => jump(1);
-    body.querySelector('#prev-hit').onclick = () => jump(-1);
-    body.querySelectorAll('[data-jump]').forEach((button) => {
-      button.onclick = () => log.querySelector(`[data-index="${button.dataset.jump}"]`)?.scrollIntoView({ block: 'center' });
-    });
-    const selectionInLog = () => {
-      const selection = window.getSelection();
-      if (!selection?.rangeCount || selection.isCollapsed) return null;
-      const range = selection.getRangeAt(0);
-      if (!log.contains(range.commonAncestorContainer)) return null;
-      const parts = [];
-      let index = null;
-      for (const messageBody of log.querySelectorAll('.msg > .body')) {
-        if (!range.intersectsNode(messageBody)) continue;
-        const part = document.createRange();
-        part.selectNodeContents(messageBody);
-        if (range.compareBoundaryPoints(Range.START_TO_START,part)>0) part.setStart(range.startContainer,range.startOffset);
-        if (range.compareBoundaryPoints(Range.END_TO_END,part)<0) part.setEnd(range.endContainer,range.endOffset);
-        const text = part.toString();
-        if (index === null && text.trim()) index = Number(messageBody.closest('[data-index]').dataset.index);
-        parts.push(text);
-      }
-      return index === null ? null : {text:parts.join('\n').trim(),index};
-    };
-    body.querySelector('#copy-sel').onclick = () => {
-      const picked = selectionInLog();
-      if (!picked || !picked.text) { UI.toast('请先在正文里涂选一段'); return; }
-      UI.copyText(picked.text);
-    };
-    body.querySelector('#mark-sel').onclick = () => {
-      const picked = selectionInLog();
-      if (!picked || !picked.text) { UI.toast('请先在正文里涂选一段'); return; }
-      current.bookmarks.push({ id: Store.uid('bm'), index: picked.index, excerpt: picked.text.slice(0, 80), note: '' });
-      UI.markDirty('chats',current.id,'metadata');
-      UI.renderStage();
-    };
+    root.TAChatReader.render(stage, { commitCurrentLibrary, deleteWork, hint });
   }
 
   function timeline(stage) {

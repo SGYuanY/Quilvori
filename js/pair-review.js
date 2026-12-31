@@ -1991,17 +1991,18 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
     const card=p.batch,{snapshot}=card;
     const live=active.get(p);
     box.replaceChildren();box.dataset.pairBatchCard='';box.className='bp-box';
-    box.append(node('strong',tr('本次规划的修改要求')),node('p',card.instruction || '',true));
-    const action=(key,text,value,disabled=false)=>{
-      const button=node('button',tr(text));button.type='button';button.className='btn btn-small';
+    const action=(key,text,value,disabled=false,primary=false)=>{
+      const button=node('button',tr(text));button.type='button';
+      button.className='btn btn-small'+(primary?' btn-primary':'');
       button.dataset.pairBatch=key;button.disabled=disabled;
       button.onclick=()=>act(p,host,key.replace(/Custom$/,''),value);return button;
     };
     const abandon=action('discard','放弃本次规划',null,host.s.busy);
+    const instructionBox=node('p',card.instruction || '',true);instructionBox.className='pb-instruction';
     const recover=snapshot?.status!=='completed' || snapshot.groups?.some(g=>g?.empty || g?.status==='skipped');
     if(!live && !matchesNote(p) && recover){
       box.dataset.status='stale';
-      box.append(node('p',tr(instructionChanged)),abandon);return;
+      box.append(node('strong',tr('本次规划的修改要求')),instructionBox,node('p',tr(instructionChanged)),abandon);return;
     }
     let state=snapshot;
     try{
@@ -2009,30 +2010,77 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
         throw Error('pair.stale');
       if(!live && recover)state=restored(p,host).state;
     }catch{
-      box.append(node('p',tr('pair.stale')),abandon);return;
+      box.append(node('strong',tr('本次规划的修改要求')),instructionBox,node('p',tr('pair.stale')),abandon);return;
     }
     const {groups,status}=state,waiting=status==='awaiting_confirm';
     box.dataset.status=status;
     const count=key=>groups.filter(g=>g.status===key).length;
-    const failed=count('failed'),skipped=count('skipped');
+    const done=count('completed'),failed=count('failed'),skipped=count('skipped'),total=Math.max(1,groups.length);
     const unfinished=groups.some(g=>g.enabled && g.status==='pending');
-    box.append(node('strong',tr(states[status])),node('p',tr('pair.batchCounts',{done:count('completed'),failed,skipped})),
-      node('p',card.summary,true));
-    if(failed || skipped || status==='stopped' || groups.some(g=>g.empty))
-      box.append(node('p',tr('可先采纳其他批次的修改。请保留下方预览，直到补救结束。放弃规划会移除分组，已生成的预览仍会保留。')));
-    if(card.filtered)box.append(node('p',tr('pair.batchFilter',{count:card.filtered})));
+
+    // Top dashboard header: status pill + counts + visual segmented progress bar + instruction + tip
+    const header=node('div');header.className='pb-header';
+    const statusRow=node('div');statusRow.className='pb-status-row';
+    const statePill=node('strong',tr(states[status]));statePill.className='pb-state-pill';
+    const countBadge=node('span',tr('pair.batchCounts',{done,failed,skipped}));countBadge.className='pb-counts';
+    statusRow.append(statePill,countBadge);
+    const barTrack=node('div');barTrack.className='pb-bar';barTrack.setAttribute('aria-hidden','true');
+    for(const [cls,n] of [['pb-bar-done',done],['pb-bar-failed',failed],['pb-bar-skipped',skipped]]){
+      if(!n)continue;
+      const seg=node('span');seg.className=cls;seg.style.width=((n/total)*100)+'%';barTrack.append(seg);
+    }
+    header.append(statusRow,barTrack,node('small',tr('本次规划的修改要求')),instructionBox);
+    if(card.summary)header.append(node('p',card.summary,true));
+    if(failed || skipped || status==='stopped' || groups.some(g=>g.empty)){
+      const tip=node('p',tr('可先采纳其他批次的修改。请保留下方预览，直到补救结束。放弃规划会移除分组，已生成的预览仍会保留。'));
+      tip.className='pb-note';header.append(tip);
+    }
+    if(card.filtered)header.append(node('small',tr('pair.batchFilter',{count:card.filtered})));
+    box.append(header);
+
     const book=root.TAStore.byId(lib.worldBooks,p.bookId);
+    const titleCounts=new Map();
+    for(const g of groups)titleCounts.set(g.title,(titleCounts.get(g.title) ?? 0)+1);
+    const titleIndex=new Map();
+    const hasIssues=failed>0 || skipped>0 || status==='stopped' || groups.some(g=>g.empty);
     for(const [i,g] of groups.entries()){
-      const row=node('article'),label=node('label'),check=node('input');
-      row.className='bp-box';row.dataset.pairGroup=g.id;row.dataset.status=g.status;
-      label.className='bp-check';check.type='checkbox';check.checked=g.enabled;check.disabled=!waiting || host.s.busy;
-      check.onchange=()=>act(p,host,'toggle',{id:g.id,enabled:check.checked});
-      label.append(check,node('strong',g.title,true));
+      const seen=(titleIndex.get(g.title) ?? 0)+1;
+      titleIndex.set(g.title,seen);
+      const dupTitle=(titleCounts.get(g.title) ?? 0)>1;
+      const seqMatch=String(g.id).match(/^g(\d+)\.(.+)$/);
+      const seqLabel=dupTitle?(seqMatch?'#'+seqMatch[1]+'-'+seqMatch[2]:'#'+(i+1)+'-'+seen):'#'+(i+1);
       const targets=[...g.cardFields.map(f=>tr(root.NIJANAI.CARD_FIELDS[f] || f)),
         ...g.entryIds.map(id=>root.TAStore.byId(book?.entries,id)?.comment || String(id))];
       if(g.allowAddEntries)targets.push(tr('允许新增条目'));
-      row.append(label,node('span',g.rationale,true),node('p',targets.join(' · '),true),
-        node('small',tr(states[g.status])+' · '+tr('pair.batchCost',{count:g.estimatedTokens})));
+      const costText=tr(states[g.status])+' · '+tr('pair.batchCost',{count:g.estimatedTokens});
+
+      const row=node('article');
+      row.className='bp-box';row.dataset.pairGroup=g.id;row.dataset.status=g.status;
+
+      // Completed (non-empty) batches fold into a clean compact green strip when failure recovery is active
+      if(g.status==='completed' && !g.empty && hasIssues){
+        const fold=node('details'),summary=node('summary'),body=node('div');
+        fold.className='pb-done-fold';body.className='pb-done-body';
+        const left=node('span');left.className='bp-check';
+        const badgeDone=node('span','✓ '+tr(states[g.status]));badgeDone.className='pb-done-badge';
+        const seq=node('span',seqLabel,true);seq.className='pb-seq';
+        left.append(badgeDone,seq,node('strong',g.title,true));
+        const meta=node('small',targets.join(' · ')+' · '+tr('pair.batchCost',{count:g.estimatedTokens}),true);
+        meta.className='pb-group-meta';
+        summary.append(left,meta);
+        body.append(node('span',g.rationale,true),node('p',targets.join(' · '),true));
+        fold.append(summary,body);row.append(fold);box.append(row);continue;
+      }
+
+      const label=node('label'),check=node('input'),head=node('div'),seq=node('span',seqLabel,true);
+      head.className='pb-group-head';seq.className='pb-seq';
+      label.className='bp-check';check.type='checkbox';check.checked=g.enabled;check.disabled=!waiting || host.s.busy;
+      check.onchange=()=>act(p,host,'toggle',{id:g.id,enabled:check.checked});
+      label.append(check,seq,node('strong',g.title,true));
+      const meta=node('small',costText);meta.className='pb-group-meta';
+      head.append(label,meta);
+      const targetLine=node('p',targets.join(' · '),true);targetLine.className='pb-targets';
+      row.append(head,node('span',g.rationale,true),targetLine);
       const actions=node('div');actions.className='row';
       if(waiting)for(const by of [-1,1]){
         const ids=groups.map(group=>group.id),at=i+by;
@@ -2045,8 +2093,15 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
         const error=card.groupErrors?.[g.id] ?? (g.status==='failed'?card.error:null);
         if(error || g.error){
           const message=tr(error?.message || errorLabels[g.error] || '模型请求失败');
-          row.append(node('p',[message,g.error].filter(Boolean).join(' · '),true));
-          if(error?.detail)row.append(node('small',error.detail,true));
+          const errBox=node('div');errBox.className='pb-error-box';
+          errBox.append(node('p',[message,g.error].filter(Boolean).join(' · '),true));
+          if(error?.detail)errBox.append(node('small',error.detail,true));
+          row.append(errBox);
+        }
+        actions.append(action('retry',g.empty?'重新执行本批':'重试本批',g.id,host.s.busy,true));
+        if(targets.length>1)actions.append(action('split','折半拆批重试',g.id,host.s.busy));
+        if(pending || g.status==='failed')actions.append(action('skip','跳过本批',g.id,host.s.busy));
+        if(error || g.error){
           const raw=action('messages','在系统消息中心查看');
           raw.onclick=()=>{
             const record=model().history().find(r=>r.id===error?.id);
@@ -2054,20 +2109,17 @@ Object.assign(globalThis, { TAPairReview: createQuilvoriPairReview() });
           };
           actions.append(raw);
         }
-        actions.append(action('retry',g.empty?'重新执行本批':'重试本批',g.id,host.s.busy));
-        if(targets.length>1)actions.append(action('split','折半拆批重试',g.id,host.s.busy));
-        if(pending || g.status==='failed')actions.append(action('skip','跳过本批',g.id,host.s.busy));
       }
       if(actions.childElementCount)row.append(actions);
       if(retry)row.append(adjustments(p,g,action,host.s.busy,targets.length>1));
       box.append(row);
     }
     const bar=node('div');bar.className='row';
-    if(waiting)bar.append(action('confirm','确认并分批执行',null,host.s.busy || !groups.some(g=>g.enabled)));
+    if(waiting)bar.append(action('confirm','确认并分批执行',null,host.s.busy || !groups.some(g=>g.enabled),true));
     if(status==='running')bar.append(action('pause','暂停'));
     if(state.confirmed && unfinished && ['paused','stopped'].includes(status))
-      bar.append(action('resume','继续未完成批次',null,host.s.busy));
-    if(failed)bar.append(action('retryFailed','重试全部失败批',null,host.s.busy));
+      bar.append(action('resume','继续未完成批次',null,host.s.busy,true));
+    if(failed)bar.append(action('retryFailed','重试全部失败批',null,host.s.busy,true));
     if(['running','paused'].includes(status))bar.append(action('stop','停止'));
     if(status!=='running')bar.append(abandon);
     box.append(bar);

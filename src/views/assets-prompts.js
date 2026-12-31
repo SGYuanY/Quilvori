@@ -7,11 +7,18 @@
     // Mount their editor before TASearch.focus runs, including for ID "0".
     const entity=fragment?fragment.get('entity'):location.hash.slice(1);
     const current=Object.hasOwn(tabs,params.get('tab'))?params.get('tab'):entity?'legacy':'native';
+    const counts={
+      native:UI.state.lib.chatPresets?.length ?? 0,
+      legacy:UI.state.lib.promptPresets?.length ?? 0,
+      authoring:(UI.state.lib.authoringPresets?.length ?? 0)+(root.TAAuthoringPresets?.builtins?.().length ?? 0),
+    };
     const navigation=document.createElement('nav'),pane=document.createElement('div');
     navigation.className='cp-tabs';navigation.setAttribute('aria-label',UI.t('预设'));
     for(const [tab,title] of Object.entries(tabs)){
-      const button=document.createElement('button');
-      button.type='button';button.className='btn';button.dataset.promptsTab=tab;button.textContent=UI.t(title);
+      const button=document.createElement('button'),label=document.createElement('span'),badge=document.createElement('small');
+      button.type='button';button.className='btn';button.dataset.promptsTab=tab;
+      label.textContent=UI.t(title);badge.className='cp-tab-count';badge.dataset.noTranslate='';badge.textContent=String(counts[tab]);
+      button.append(label,badge);
       if(tab===current)button.setAttribute('aria-current','page');
       button.onclick=()=>{if(tab!==current)UI.openAddress('prompts.html?tab='+tab);};
       navigation.append(button);

@@ -1,0 +1,791 @@
+/* Frosted-glass paginated chat reader — matches Collection & Preset Workbench surface craft.
+   Zero interference with imported SillyTavern themes; adapts seamlessly to dark, light & narrow viewports. */
+
+#stage[data-route="chat"] .cr-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  margin-bottom: 14px;
+}
+
+#stage[data-route="chat"] .cr-bg-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+  flex: none;
+  margin-inline-start: auto;
+}
+
+#stage[data-route="chat"] .cr-bg-field select {
+  min-width: 112px;
+  max-width: 200px;
+}
+
+/* === 2-Column Editorial Reading Workspace === */
+#stage[data-route="chat"] .chat-wrap.cr-layout {
+  display: grid;
+  grid-template-columns: minmax(256px, 304px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+
+/* === Left Sticky Split Rail (Chat Directory + Bookmarks) === */
+#stage[data-route="chat"] .cr-rail {
+  position: sticky;
+  top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  height: calc(100vh - 8.5rem);
+  min-height: 480px;
+  max-height: 860px;
+  padding: 13px;
+  border-radius: calc(var(--radius, 14px) + 2px);
+  overflow: hidden;
+  min-width: 0;
+}
+
+body.room-theme:not(.st-imported-theme) #stage[data-route="chat"] .cr-rail {
+  border: 1px solid color-mix(in srgb, var(--brass) 24%, var(--qv-glass-border, var(--line)));
+  background:
+    linear-gradient(155deg, color-mix(in srgb, var(--qv-edge-mid, var(--brass)) 8%, transparent), transparent 46%),
+    linear-gradient(164deg, var(--qv-glass-a, var(--paper-2)), var(--qv-glass-b, var(--paper)) 58%, var(--qv-glass-c, var(--paper)));
+  box-shadow: inset 0 1px 0 var(--qv-glass-top, rgba(255, 255, 255, 0.16)), var(--qv-glass-shadow, var(--shadow));
+  backdrop-filter: blur(var(--qv-glass-blur, 14px)) saturate(var(--qv-glass-sat, 165%));
+  -webkit-backdrop-filter: blur(var(--qv-glass-blur, 14px)) saturate(var(--qv-glass-sat, 165%));
+}
+
+#stage[data-route="chat"] .cr-rail-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  min-width: 0;
+}
+
+#stage[data-route="chat"] .cr-dir-section {
+  flex: 1 1 auto;
+}
+
+#stage[data-route="chat"] .cr-bm-section {
+  flex: 0 1 auto;
+  max-height: 38%;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--brass) 18%, var(--line));
+}
+
+#stage[data-route="chat"] .cr-rail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#stage[data-route="chat"] .cr-rail-head strong {
+  font-family: var(--serif);
+  font-size: 0.94rem;
+  letter-spacing: 0.02em;
+  color: var(--ink);
+}
+
+#stage[data-route="chat"] .cr-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--brass);
+  background: color-mix(in srgb, var(--brass) 13%, transparent);
+  border: 1px solid color-mix(in srgb, var(--brass) 26%, var(--line));
+}
+
+#stage[data-route="chat"] .cr-dir-filter {
+  width: 100%;
+  padding: 7px 11px;
+  border-radius: 10px;
+  font-size: 0.84rem;
+}
+
+body.room-theme #stage[data-route="chat"] .cr-dir-list,
+body.room-theme #stage[data-route="chat"] #bookmark-list.cr-bm-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-inline-end: 2px;
+}
+
+body.room-theme #stage[data-route="chat"] .pick.cr-pick {
+  position: relative;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 7px 10px 7px 12px;
+  border-radius: 10px;
+  text-align: left;
+  border: 1px solid color-mix(in srgb, var(--line) 86%, transparent);
+  background: color-mix(in srgb, var(--paper) 68%, transparent);
+  box-shadow: inset 0 1px rgba(255, 255, 255, 0.06);
+  color: var(--ink);
+  cursor: pointer;
+  transition: background 150ms ease, border-color 150ms ease, transform 150ms ease, box-shadow 170ms ease;
+}
+
+body.room-theme #stage[data-route="chat"] .pick.cr-pick::before {
+  content: "";
+  position: absolute;
+  inset-block: 8px;
+  inset-inline-start: 4px;
+  width: 3px;
+  border-radius: 999px;
+  background: transparent;
+  transition: background 150ms ease;
+}
+
+body.room-theme #stage[data-route="chat"] .pick.cr-pick:hover {
+  transform: translateY(-1px);
+  border-color: color-mix(in srgb, var(--brass) 40%, var(--line));
+  background: color-mix(in srgb, var(--paper-2) 78%, transparent);
+}
+
+body.room-theme #stage[data-route="chat"] .pick.cr-pick.on {
+  border-color: color-mix(in srgb, var(--brass) 56%, var(--line));
+  background:
+    radial-gradient(160px circle at 14% 20%, color-mix(in srgb, var(--brass) 18%, transparent), transparent 70%),
+    color-mix(in srgb, var(--paper-2) 88%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--brass) 28%, transparent), 0 8px 18px -10px rgba(0, 0, 0, 0.36);
+}
+
+body.room-theme #stage[data-route="chat"] .pick.cr-pick.on::before {
+  background: var(--brass);
+}
+
+#stage[data-route="chat"] .cr-pick-title {
+  width: 100%;
+  font-weight: 620;
+  font-size: 0.88rem;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#stage[data-route="chat"] .cr-pick.on .cr-pick-title {
+  color: var(--brass);
+}
+
+#stage[data-route="chat"] .cr-pick-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+
+#stage[data-route="chat"] .cr-pick-char {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 55%;
+}
+
+#stage[data-route="chat"] .cr-pick-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  margin-inline-start: auto;
+}
+
+#stage[data-route="chat"] .cr-pick-bm {
+  color: var(--brass);
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+#stage[data-route="chat"] .cr-dir-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 4px;
+}
+
+#stage[data-route="chat"] .cr-dir-page-label {
+  font-size: 0.76rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+#stage[data-route="chat"] .cr-bm-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px;
+  align-items: stretch;
+}
+
+#stage[data-route="chat"] #bookmark-list.cr-bm-list .cr-bm-btn {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  width: 100%;
+  text-align: left;
+  padding: 7px 9px;
+  border-radius: 10px;
+  white-space: normal;
+  line-height: 1.4;
+}
+
+#stage[data-route="chat"] .cr-bm-floor {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: var(--brass);
+  background: color-mix(in srgb, var(--brass) 16%, transparent);
+}
+
+#stage[data-route="chat"] .cr-bm-text {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 0.8rem;
+  color: var(--ink-soft);
+}
+
+#stage[data-route="chat"] .cr-bm-del {
+  width: 26px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 0.95rem;
+  line-height: 1;
+  transition: color 140ms ease, background 140ms ease, border-color 140ms ease;
+}
+
+#stage[data-route="chat"] .cr-bm-del:hover {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  border-color: color-mix(in srgb, var(--danger) 30%, transparent);
+}
+
+#stage[data-route="chat"] .cr-empty-inline {
+  margin: 6px 2px;
+  font-size: 0.84rem;
+}
+
+/* === Right Frosted-Glass Reading Desk === */
+body.room-theme #stage[data-route="chat"] .chat-paper.cr-desk {
+  padding: 0;
+  min-width: 0;
+  min-height: 64vh;
+  border-radius: calc(var(--radius, 14px) + 2px);
+  background-size: cover;
+  background-position: center;
+  background-attachment: local;
+  overflow: visible;
+}
+
+body.room-theme:not(.st-imported-theme) #stage[data-route="chat"] .chat-paper.cr-desk:not(.has-bg) {
+  border: 1px solid color-mix(in srgb, var(--brass) 24%, var(--qv-glass-border, var(--line)));
+  background:
+    linear-gradient(148deg, color-mix(in srgb, var(--qv-edge-warm, var(--brass)) 7%, transparent), transparent 45%, color-mix(in srgb, var(--qv-edge-cool, var(--brass)) 8%, transparent)),
+    linear-gradient(164deg, var(--qv-glass-a, var(--paper-2)), var(--qv-glass-b, var(--paper)) 56%, var(--qv-glass-c, var(--paper)));
+  box-shadow: inset 0 1px 0 var(--qv-glass-top, rgba(255, 255, 255, 0.16)), var(--qv-glass-shadow, var(--shadow));
+  backdrop-filter: blur(var(--qv-glass-blur, 14px)) saturate(var(--qv-glass-sat, 165%));
+  -webkit-backdrop-filter: blur(var(--qv-glass-blur, 14px)) saturate(var(--qv-glass-sat, 165%));
+}
+
+#stage[data-route="chat"] .cr-desk-scrim {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 20px 20px;
+  border-radius: inherit;
+  min-width: 0;
+}
+
+#stage[data-route="chat"] .cr-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--brass) 18%, var(--line));
+}
+
+#stage[data-route="chat"] .cr-head-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  min-width: 0;
+}
+
+#stage[data-route="chat"] .cr-head h2 {
+  margin: 0;
+  font-family: var(--serif);
+  font-size: clamp(1.12rem, 1.8vw, 1.42rem);
+  line-height: 1.3;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+#stage[data-route="chat"] .cr-head-meta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+#stage[data-route="chat"] .cr-meta-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  color: var(--brass);
+  background: color-mix(in srgb, var(--brass) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--brass) 26%, var(--line));
+}
+
+#stage[data-route="chat"] .cr-meta-chip.is-user {
+  color: var(--ink-soft);
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  border-color: var(--line);
+}
+
+#stage[data-route="chat"] .cr-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 11px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-soft);
+  background: color-mix(in srgb, var(--sc-well, var(--control-bg)) 80%, transparent);
+  border: 1px solid var(--qv-well-border, var(--line));
+}
+
+/* === Sticky Frosted Reading Control Deck === */
+#stage[data-route="chat"] .cr-bar {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 11px 13px;
+  border-radius: 13px;
+  border: 1px solid color-mix(in srgb, var(--brass) 28%, var(--qv-glass-border, var(--line)));
+  background: color-mix(in srgb, var(--paper) 94%, transparent);
+  backdrop-filter: blur(18px) saturate(170%);
+  -webkit-backdrop-filter: blur(18px) saturate(170%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 12px 26px -12px rgba(0, 0, 0, 0.62);
+}
+
+#stage[data-route="chat"] .cr-bar-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px 8px;
+}
+
+#stage[data-route="chat"] .cr-search-box {
+  position: relative;
+  flex: 1 1 190px;
+  min-width: 150px;
+}
+
+#stage[data-route="chat"] .cr-search-box input {
+  width: 100%;
+  padding-inline-end: 28px;
+}
+
+#stage[data-route="chat"] .cr-clear-btn {
+  position: absolute;
+  top: 50%;
+  inset-inline-end: 6px;
+  transform: translateY(-50%);
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  font-size: 0.95rem;
+}
+
+#stage[data-route="chat"] .cr-clear-btn:hover {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 10%, transparent);
+}
+
+#stage[data-route="chat"] .cr-count-pill {
+  margin: 0;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  border: 1px solid var(--line);
+}
+
+#stage[data-route="chat"] .cr-hit-pos {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--brass);
+  background: color-mix(in srgb, var(--brass) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--brass) 32%, var(--line));
+}
+
+#stage[data-route="chat"] .cr-btn-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+#stage[data-route="chat"] .cr-nav-row {
+  padding-top: 7px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+  justify-content: space-between;
+}
+
+#stage[data-route="chat"] .cr-inline-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+#stage[data-route="chat"] .cr-inline-field select {
+  width: auto;
+  min-width: 96px;
+  padding: 5px 28px 5px 9px;
+  font-size: 0.8rem;
+}
+
+#stage[data-route="chat"] .cr-floor-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+#stage[data-route="chat"] #chat-jump-floor {
+  width: 94px;
+  padding: 5px 9px;
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+
+#stage[data-route="chat"] .cr-top-pager {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-inline-start: auto;
+}
+
+#stage[data-route="chat"] .cr-page-badge {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  background: color-mix(in srgb, var(--sc-well, var(--control-bg)) 82%, transparent);
+  border: 1px solid var(--qv-well-border, var(--line));
+}
+
+#stage[data-route="chat"] .cr-last-btn:not(:disabled) {
+  border-color: color-mix(in srgb, var(--brass) 40%, var(--line));
+  color: var(--brass);
+}
+
+/* === Refined Dialogue Stream === */
+#stage[data-route="chat"] #chat-log.cr-log {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 4px 2px 6px;
+  min-width: 0;
+}
+
+#stage[data-route="chat"] #chat-log .msg {
+  max-width: min(84%, 760px);
+  width: fit-content;
+  min-width: min(100%, 220px);
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+#stage[data-route="chat"] #chat-log .msg.user {
+  margin-inline-start: auto;
+}
+
+#stage[data-route="chat"] #chat-log .msg.system {
+  max-width: min(92%, 720px);
+  margin-inline: auto;
+}
+
+#stage[data-route="chat"] #chat-log .msg header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin: 0;
+  padding: 0 2px;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+#stage[data-route="chat"] #chat-log .cr-msg-id {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  min-width: 0;
+}
+
+#stage[data-route="chat"] #chat-log .cr-avatar {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  flex: none;
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--brass);
+  background: color-mix(in srgb, var(--brass) 18%, var(--paper-2));
+  border: 1px solid color-mix(in srgb, var(--brass) 38%, var(--line));
+}
+
+#stage[data-route="chat"] #chat-log .msg.user .cr-avatar {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--qv-edge-cool, var(--brass)) 22%, var(--paper-2));
+  border-color: color-mix(in srgb, var(--qv-edge-cool, var(--brass)) 42%, var(--line));
+}
+
+#stage[data-route="chat"] #chat-log .msg .who {
+  font-weight: 660;
+  font-size: 0.86rem;
+  color: var(--ink);
+}
+
+#stage[data-route="chat"] #chat-log .cr-floor {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--brass);
+  background: color-mix(in srgb, var(--brass) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--brass) 24%, var(--line));
+}
+
+#stage[data-route="chat"] #chat-log .cr-time {
+  font-size: 0.74rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+#stage[data-route="chat"] #chat-log .msg .body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 13px 16px;
+  font-size: calc(14.5px * var(--ui-scale, 1));
+  line-height: 1.72;
+  border-radius: 4px 16px 16px 16px;
+}
+
+body.room-theme:not(.st-imported-theme) #stage[data-route="chat"] #chat-log .msg .body {
+  border: 1px solid color-mix(in srgb, var(--brass) 20%, var(--qv-glass-border, var(--line)));
+  border-inline-start: 3px solid color-mix(in srgb, var(--brass) 62%, var(--line));
+  background: color-mix(in srgb, var(--paper) 88%, transparent);
+  color: var(--ink);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 8px 20px -12px rgba(0, 0, 0, 0.42);
+}
+
+#stage[data-route="chat"] #chat-log .msg.user .body {
+  border-radius: 16px 4px 16px 16px;
+}
+
+body.room-theme:not(.st-imported-theme) #stage[data-route="chat"] #chat-log .msg.user .body {
+  border-inline-start: 1px solid color-mix(in srgb, var(--qv-edge-cool, var(--brass)) 28%, var(--qv-glass-border, var(--line)));
+  border-inline-end: 3px solid color-mix(in srgb, var(--qv-edge-cool, var(--brass)) 62%, var(--line));
+  background:
+    linear-gradient(155deg, color-mix(in srgb, var(--brass) 13%, var(--paper-2)), color-mix(in srgb, var(--paper-2) 90%, transparent));
+}
+
+body.room-theme:not(.st-imported-theme) #stage[data-route="chat"] #chat-log .msg.system .body {
+  border-radius: 12px;
+  border-inline-start-width: 1px;
+  border-style: dashed;
+  background: color-mix(in srgb, var(--sc-well, var(--control-bg)) 78%, transparent);
+  color: var(--ink-soft);
+  font-size: calc(13.5px * var(--ui-scale, 1));
+}
+
+#stage[data-route="chat"] #chat-log .msg mark {
+  padding: 0 3px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--warning, #f0c378) 42%, var(--paper));
+  color: var(--ink);
+}
+
+#stage[data-route="chat"] #chat-log .msg mark.is-active-hit {
+  background: var(--brass);
+  color: var(--on-accent, #17121b);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brass) 45%, transparent);
+  font-weight: 650;
+}
+
+#stage[data-route="chat"] #chat-log .msg.cr-flash .body,
+#stage[data-route="chat"] #chat-log .msg[data-journal-target] .body {
+  box-shadow: 0 0 0 2px var(--brass), 0 12px 26px -10px color-mix(in srgb, var(--brass) 40%, transparent);
+}
+
+/* === Bottom Pagination Footer === */
+#stage[data-route="chat"] .cr-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding-top: 14px;
+  border-top: 1px solid color-mix(in srgb, var(--brass) 18%, var(--line));
+}
+
+#stage[data-route="chat"] .cr-pager-summary {
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+}
+
+#stage[data-route="chat"] .cr-pager-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+#stage[data-route="chat"] .cr-pager-nums {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+#stage[data-route="chat"] .cr-page-num {
+  min-width: 32px;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+
+#stage[data-route="chat"] .cr-page-num.on {
+  background: var(--brass);
+  border-color: var(--brass);
+  color: var(--on-accent, #17121b);
+  font-weight: 700;
+}
+
+#stage[data-route="chat"] .cr-ellipsis {
+  padding: 0 4px;
+  color: var(--muted);
+  user-select: none;
+}
+
+/* === Light Scheme Polishing === */
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) #stage[data-route="chat"] .cr-bar {
+  background: rgba(255, 255, 255, 0.84);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.96), 0 8px 20px -12px rgba(48, 34, 96, 0.16);
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) #stage[data-route="chat"] #chat-log .msg .body {
+  background: rgba(255, 255, 255, 0.88);
+  box-shadow: inset 0 1px 0 #ffffff, 0 6px 18px -10px rgba(45, 32, 92, 0.14);
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) #stage[data-route="chat"] #chat-log .msg.user .body {
+  background: linear-gradient(155deg, color-mix(in srgb, var(--brass) 11%, #ffffff), rgba(255, 255, 255, 0.92));
+}
+
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) #stage[data-route="chat"] .chat-paper.cr-desk.has-bg .cr-head h2,
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) #stage[data-route="chat"] .chat-paper.cr-desk.has-bg .cr-head .cr-status-pill,
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) #stage[data-route="chat"] .chat-paper.cr-desk.has-bg .cr-head .cr-meta-chip.is-user,
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) #stage[data-route="chat"] .chat-paper.cr-desk.has-bg .cr-pager-summary,
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) #stage[data-route="chat"] .chat-paper.cr-desk.has-bg .cr-ellipsis {
+  color: #f8f5fc;
+}
+
+/* === Narrow Viewport & Reduced Motion Safety === */
+@media (max-width: 920px) {
+  #stage[data-route="chat"] .chat-wrap.cr-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #stage[data-route="chat"] .cr-rail {
+    position: static;
+    height: auto;
+    min-height: 0;
+    max-height: none;
+  }
+  #stage[data-route="chat"] .cr-dir-list {
+    max-height: 172px;
+  }
+  #stage[data-route="chat"] #bookmark-list.cr-bm-list {
+    max-height: 112px;
+  }
+  #stage[data-route="chat"] .cr-bg-field {
+    margin-inline-start: 0;
+  }
+  #stage[data-route="chat"] .cr-bar {
+    position: static;
+  }
+  #stage[data-route="chat"] #chat-log .msg {
+    max-width: 100%;
+  }
+  #stage[data-route="chat"] .cr-top-pager {
+    margin-inline-start: 0;
+  }
+}
+
+html[data-motion="off"] #stage[data-route="chat"] .cr-pick,
+html[data-motion="off"] #stage[data-route="chat"] .cr-bm-del {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #stage[data-route="chat"] .cr-pick,
+  #stage[data-route="chat"] .cr-bm-del {
+    transition: none;
+  }
+}

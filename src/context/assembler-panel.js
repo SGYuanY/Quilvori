@@ -66,7 +66,10 @@
       const choice=choices.get(pick.value),doc=choice?.kind==='native'?choice.row:null;
       scopes.hidden=!doc;scope.replaceChildren();
       if(doc){
-        for(const {character_id:key} of doc.prompt_order)scope.add(option('character_id · '+key,key,true));
+        for(const {character_id:key} of doc.prompt_order){
+          const text=String(key)==='100001'?tr('全部角色通用')+' (100001)':tr('角色专属')+' · '+key;
+          scope.add(option(text,key,true));
+        }
         const current=id ?? doc.meta.activeScopeId ?? doc.prompt_order[0]?.character_id;
         scope.value=String(current);
         if(scope.selectedIndex<0){
