@@ -375,6 +375,48 @@
     'chatPreset.diagnosticScope':["作用域 {scope} · 有效正文 {count} 块 · 仅目录 {catalog} 块","Scope {scope} · {count} active texts · {catalog} catalog only","範囲 {scope} · 有効な本文 {count} 件 · 一覧のみ {catalog} 件","Область {scope} · Активных текстов {count} · Только в списке {catalog}","범위 {scope} · 활성 본문 {count}개 · 목록만 {catalog}개","ขอบเขต {scope} · เนื้อหาที่ใช้ {count} บล็อก · เฉพาะรายการ {catalog} บล็อก"],
     'chatPreset.diagnosticBudget':["预计输入 {input} + 预留回复 {reply} + 安全余量 {margin} · 窗口 {window} Token","Estimated input {input} + reply reserve {reply} + margin {margin} · Window {window} tokens","入力見積もり {input} + 応答枠 {reply} + 余裕 {margin} · ウィンドウ {window} トークン","Оценка ввода {input} + резерв ответа {reply} + запас {margin} · Окно {window} токенов","예상 입력 {input} + 응답 예약 {reply} + 여유 {margin} · 창 {window} 토큰","อินพุตโดยประมาณ {input} + สำรองคำตอบ {reply} + เผื่อ {margin} · หน้าต่าง {window} โทเคน"],
     'chatPreset.omittedFinding':["已隔离第 {number} 项，原因是{reason}。","Finding {number} was excluded due to {reason}.","項目 {number} を除外しました（{reason}）。","Замечание {number} исключено ({reason}).","{number}번 항목을 제외했습니다({reason}).","แยกรายการที่ {number} ออกเนื่องจาก{reason}"],
+    '预检发送范围':["预检发送范围","Preview request","送信範囲の確認","Проверить запрос","전송 범위 확인","ตรวจขอบเขตก่อนส่ง"],
+    '发送并生成预览':["发送并生成预览","Send and preview","送信してプレビュー","Отправить и посмотреть","보내고 미리 보기","ส่งและดูตัวอย่าง"],
+    '请核对并勾选要采纳的内容。':["请核对并勾选要采纳的内容。","Review the suggestions and select what to keep.","提案を確認し、採用する項目を選んでください。","Проверьте предложения и выберите нужные.","제안을 확인하고 적용할 항목을 선택하세요.","ตรวจข้อเสนอและเลือกรายการที่ต้องการใช้"],
+    '主提示词':["主提示词","Main prompt","メインプロンプト","Основная инструкция","기본 프롬프트","พรอมต์หลัก"],
+    '世界书之前':["世界书之前","Before world info","世界情報の前","До сведений о мире","세계 정보 앞","ก่อนข้อมูลโลก"],
+    '世界书之后':["世界书之后","After world info","世界情報の後","После сведений о мире","세계 정보 뒤","หลังข้อมูลโลก"],
+    '角色性格之后':["角色性格之后","After personality","性格設定の後","После характера персонажа","성격 설정 뒤","หลังบุคลิกตัวละคร"],
+    '聊天记录之前':["聊天记录之前","Before chat history","会話履歴の前","До истории чата","대화 기록 앞","ก่อนประวัติแชต"],
+    '聊天记录之后':["聊天记录之后","After chat history","会話履歴の後","После истории чата","대화 기록 뒤","หลังประวัติแชต"],
+    '深度注入':["深度注入","At depth","深さを指定","На заданной глубине","깊이 지정","แทรกตามความลึก"],
+    'AI 搭骨架':["AI 搭骨架","Build with AI","AI で骨組みを作成","Создать основу с ИИ","AI로 뼈대 만들기","สร้างโครงด้วย AI"],
+    '精简骨架':["精简骨架","Concise outline","簡潔な構成","Краткая основа","간단한 구성","โครงแบบย่อ"],
+    '标准骨架':["标准骨架","Standard outline","標準の構成","Стандартная основа","기본 구성","โครงมาตรฐาน"],
+    '详细骨架':["详细骨架","Detailed outline","詳細な構成","Подробная основа","상세 구성","โครงแบบละเอียด"],
+    '仅发送下方创作需求，确认后另存为新预设。':["仅发送下方创作需求，确认后另存为新预设。","Only the brief below is sent. Confirm to save a new preset.","下の要望のみを送信し、確認後に新しいプリセットとして保存します。","Отправляется только описание ниже. После подтверждения будет создан новый пресет.","아래 요청만 전송하며 확인 후 새 프리셋으로 저장합니다.","ส่งเฉพาะคำขอด้านล่าง เมื่อยืนยันจะบันทึกเป็นพรีเซ็ตใหม่"],
+    '题材（必填）':["题材（必填）","Genre (required)","ジャンル（必須）","Жанр (обязательно)","장르(필수)","แนวเรื่อง (จำเป็น)"],
+    '详细程度':["详细程度","Detail level","詳しさ","Подробность","상세 수준","ระดับรายละเอียด"],
+    '叙述基调':["叙述基调","Narrative tone","語りの調子","Тон повествования","서술 어조","น้ำเสียงการเล่าเรื่อง"],
+    '叙述视角':["叙述视角","Point of view","語りの視点","Точка зрения","서술 시점","มุมมองการเล่าเรื่อง"],
+    '叙事节奏':["叙事节奏","Pacing","物語のテンポ","Темп повествования","전개 속도","จังหวะการเล่าเรื่อง"],
+    '希望遵守的写作规则':["希望遵守的写作规则","Writing rules to follow","守ってほしい執筆ルール","Правила для текста","따라야 할 작문 규칙","กฎการเขียนที่ต้องการ"],
+    '前置空白自留槽位（默认不送模）':["前置空白自留槽位（默认不送模）","Add a blank private block first (not sent by default)","先頭に自分用の空欄を追加（既定では送信しません）","Добавить в начало личный пустой блок (по умолчанию не отправляется)","맨 앞에 비공개 빈 블록 추가(기본적으로 전송 안 함)","เพิ่มบล็อกส่วนตัวว่างไว้แรกสุด (ค่าเริ่มต้นไม่ส่ง)"],
+    '系统会自动加入八个占位块。':["系统会自动加入八个占位块。","Eight system markers will be added automatically.","システムマーカーを自動で 8 個追加します。","Восемь системных маркеров добавятся автоматически.","시스템 마커 8개가 자동으로 추가됩니다.","ระบบจะเพิ่มตัวทำเครื่องหมายทั้งแปดให้โดยอัตโนมัติ"],
+    'chatPreset.architectDepth':["深度 {depth} · 顺序 {order}","Depth {depth} · Order {order}","深さ {depth} · 順序 {order}","Глубина {depth} · Порядок {order}","깊이 {depth} · 순서 {order}","ความลึก {depth} · ลำดับ {order}"],
+    '默认关闭':["默认关闭","Off by default","初期状態はオフ","По умолчанию выключено","기본적으로 꺼짐","ปิดไว้ตามค่าเริ่มต้น"],
+    '采用采样建议':["采用采样建议","Use suggested sampling settings","推奨サンプリング値を使う","Принять параметры сэмплирования","제안된 샘플링 설정 사용","ใช้ค่าการสุ่มที่แนะนำ"],
+    '另存为新预设':["另存为新预设","Save as new preset","新規プリセットとして保存","Сохранить как новый пресет","새 프리셋으로 저장","บันทึกเป็นพรีเซ็ตใหม่"],
+    'AI 整理分组与档位':["AI 整理分组与档位","Organize groups and modes with AI","AI でグループとモードを整理","Группы и режимы с ИИ","AI로 그룹과 모드 정리","จัดกลุ่มและโหมดด้วย AI"],
+    '只发送当前作用域的可见目录、短摘录和快捷配置，不改正文与顺序。':["只发送当前作用域的可见目录、短摘录和快捷配置，不改正文与顺序。","Only the visible list, short excerpts and shortcuts in this scope are sent. Text and order stay unchanged.","現在の範囲の公開一覧、短い抜粋、切替設定のみを送信します。本文と順序は変わりません。","Отправляются только список видимых блоков, отрывки и настройки переключения в этой области. Текст и порядок сохраняются.","현재 범위의 공개 목록과 짧은 발췌문, 전환 설정만 보냅니다. 본문과 순서는 바뀌지 않습니다.","ส่งเฉพาะรายการที่มองเห็น ข้อความสั้น และทางลัดในขอบเขตนี้ เนื้อหาและลำดับจะยังคงเดิม"],
+    '整理偏好（可选）':["整理偏好（可选）","Organization preferences (optional)","整理の希望（任意）","Пожелания к группировке (необязательно)","정리 방식(선택)","ความต้องการในการจัดกลุ่ม (ไม่บังคับ)"],
+    '分组':["分组","Groups","グループ","Группы","그룹","กลุ่ม"],
+    '允许切换的规则':["允许切换的规则","Switchable rules","切り替え可能なルール","Переключаемые правила","전환 가능한 규칙","กฎที่สลับได้"],
+    'chatPreset.omittedShortcut':["已忽略「{section}」第 {number} 项（{reason}）","Skipped item {number} in {section} ({reason})","「{section}」の {number} 番目を除外（{reason}）","В разделе «{section}» пропущен пункт {number} ({reason})","{section}의 {number}번 항목 제외({reason})","ข้ามรายการที่ {number} ใน {section} ({reason})"],
+    '勾选的规则会移入对应分组，同名档位会更新。其他配置保留。':["勾选的规则会移入对应分组，同名档位会更新。其他配置保留。","Selected rules move to their proposed groups. Modes with matching names are updated. Other settings stay intact.","選んだルールは提案先のグループに移動し、同名のモードは更新されます。他の設定は残ります。","Выбранные правила перейдут в предложенные группы. Одноимённые режимы обновятся. Остальные настройки сохранятся.","선택한 규칙은 제안된 그룹으로 옮기고 이름이 같은 모드는 갱신합니다. 다른 설정은 유지합니다.","ย้ายกฎที่เลือกเข้ากลุ่มที่เสนอและอัปเดตโหมดชื่อเดียวกัน การตั้งค่าอื่นจะยังคงเดิม"],
+    '采纳档位时，请一并勾选该档位需要的切换权限。':["采纳档位时，请一并勾选该档位需要的切换权限。","When adopting a mode, select the switches it needs as well.","モードの採用時には、必要な切り替え権限も選択してください。","При выборе режима отметьте и нужные для него переключатели.","모드를 적용하려면 해당 모드에 필요한 전환 권한도 선택하세요.","เมื่อเลือกโหมด โปรดเลือกสิทธิ์สลับกฎที่โหมดนั้นต้องใช้ด้วย"],
+    '确认应用分组与档位':["确认应用分组与档位","Apply groups and modes","グループとモードを適用","Применить группы и режимы","그룹 및 모드 적용","ใช้กลุ่มและโหมด"],
+    'chatPreset.selectProposal':["请至少勾选一项建议。","Select at least one suggestion.","提案を一つ以上選択してください。","Выберите хотя бы одно предложение.","제안을 하나 이상 선택하세요.","เลือกอย่างน้อยหนึ่งข้อเสนอ"],
+    '自留空白块':["自留空白块","Private blank block","自分用の空欄","Личный пустой блок","비공개 빈 블록","บล็อกส่วนตัวว่าง"],
+    'chatPreset.architectScope':["{level} · 仅发送需求表单","{level} · Only the brief is sent","{level} · 要望フォームのみ送信","{level} · Отправляется только описание","{level} · 요청 양식만 전송","{level} · ส่งเฉพาะแบบฟอร์มคำขอ"],
+    'chatPreset.organizeScope':["作用域 {scope} · 候选规则 {count} 条 · 只整理分组与档位，不改正文","Scope {scope} · {count} eligible blocks · Groups and modes only, text unchanged","範囲 {scope} · 候補 {count} 件 · 本文を変えずグループとモードのみ整理","Область {scope} · Доступных блоков {count} · Только группы и режимы, текст сохраняется","범위 {scope} · 대상 규칙 {count}개 · 본문은 유지하고 그룹과 모드만 정리","ขอบเขต {scope} · บล็อกที่ใช้ได้ {count} รายการ · จัดเฉพาะกลุ่มและโหมดโดยไม่เปลี่ยนเนื้อหา"],
+    'chatPreset.badBrief':["请填写题材并检查需求表单。","Enter a genre and check the brief.","ジャンルを入力し、要望を確認してください。","Укажите жанр и проверьте описание.","장르를 입력하고 요청을 확인하세요.","กรอกแนวเรื่องและตรวจแบบฟอร์มคำขอ"],
+    'chatPreset.noCandidates':["此作用域没有可整理的公开规则。","No visible rules to organize in this scope.","この範囲には整理できる公開ルールがありません。","В этой области нет доступных правил для группировки.","현재 범위에 정리할 공개 규칙이 없습니다.","ไม่มีกฎที่มองเห็นได้ให้จัดในขอบเขตนี้"],
     // Templates
     'chatPreset.invalid':["请检查预设格式、参数与顺序。","Check the preset format, parameters and order.","形式、パラメーター、順序を確認してください。","Проверьте формат, параметры и порядок пресета.","프리셋 형식, 매개변수 및 순서를 확인하세요.","ตรวจสอบรูปแบบ พารามิเตอร์ และลำดับพรีเซ็ต"],
     'chatPreset.scope':["找不到指定作用域。","Scope not found.","指定した範囲がありません。","Указанная область не найдена.","지정한 범위가 없습니다.","ไม่พบขอบเขตที่ระบุ"],
@@ -686,6 +728,16 @@
       await save(create(name.value.trim()),null,'新建预设',identity);box.close();
     },true)));
     name.focus();name.select();
+  }
+  function architectButton(pane,identity,key='architect',ctx){
+    return action(key,'AI 搭骨架',()=>{
+      function guard(){
+        if(!pane.isConnected || identity!==owner())throw Error('chatPreset.stale');
+        ctx?.guard();
+      }
+      guard();
+      root.TAChatPresetAIPanel.architect({guard,create:next=>save(next,null,'AI 搭骨架',identity)});
+    });
   }
   async function importJson(identity){
     const data=await pick();if(!data || identity!==owner())return;
@@ -1111,7 +1163,7 @@
       el('div','cp-seq-head',el('strong',null,t('发送给 AI 的规则顺序')),count),search,
       row(only,heads.length?foldButton('全部展开',false):null,heads.length?foldButton('全部折叠',true):null),list);
   }
-  function editor(host,draft,changed){
+  function editor(host,draft,changed,ctx){
     const doc=draft.value,current=scope(doc),order=current?.order;
     const controls=current?metadata.controls(doc,current.character_id):null;
     const config=controls?.scope;
@@ -1126,7 +1178,7 @@
     draft.focus=active?.p.identifier;
     const paint=()=>{
       const scroll=host.querySelector('.cp-sequence')?.scrollTop ?? 0;
-      editor(host,draft,changed);
+      editor(host,draft,changed,ctx);
       host.querySelector('.cp-sequence').scrollTop=scroll;
     };
     const put=(p,ref)=>{
@@ -1173,7 +1225,11 @@
     });
     const status=controls?.status ?? metadata.read(doc).status;
     configure.disabled=!current || status==='unsupported' || status==='invalid';
-    const scopeBar=el('div','cp-scope-bar',row(easyScopePill,scopeField,addScope),row(configure,add));
+    const organize=action('organize','AI 整理分组与档位',()=>{
+      ctx.guard();root.TAChatPresetAIPanel.organize(ctx);
+    });
+    organize.disabled=configure.disabled;
+    const scopeBar=el('div','cp-scope-bar',row(easyScopePill,scopeField,addScope),row(configure,organize,add));
     const modes=row();
     if(status==='unsupported')modes.append(info('分组配置来自其他版本，已按只读保留。'));
     if(status==='invalid')modes.append(info('分组配置格式有误，已保留原始数据并暂停快捷切换。'));
@@ -1346,6 +1402,7 @@
     const tools=root.TAChatPresetTools;
     const bar=el('div','cp-hero-actions',
       action('new','新建预设',()=>newPreset(identity),true),
+      architectButton(pane,identity),
       action('import','导入 ST JSON',()=>importJson(identity)),
       action('convert','复制旧预设',()=>convert(identity)));
     const hero=el('header','cp-hero',
@@ -1361,7 +1418,8 @@
     if(!docs.length){
       const empty=el('section','paper cp-empty',el('h3',null,t('还没有原生对话预设')),
         info('从默认预设开始，或导入酒馆的对话补全 JSON。'),
-        row(action('new-empty','新建预设',()=>newPreset(identity),true),action('import-empty','导入 ST JSON',()=>importJson(identity))));
+        row(action('new-empty','新建预设',()=>newPreset(identity),true),architectButton(pane,identity,'architect-empty'),
+          action('import-empty','导入 ST JSON',()=>importJson(identity))));
       pane.append(empty);
       if(queued)pane.append(info('新建或导入一份目标预设后即可缝合。'));
       return;
@@ -1522,6 +1580,7 @@
       action('sync','比对与同步',invoke(tools.sync)));
     const utilBar=el('div','cp-secondary-actions',
       action('revise','AI 局部改稿',invoke(tools.revise)),
+      architectButton(pane,identity,'architect',ctx),
       action('duplicate','派生副本',invoke(duplicate)),
       action('export','导出 ST JSON',invoke(()=>download(doc,ctx.guard))),
       action('history','快照历史',invoke(versions)),
@@ -1542,7 +1601,7 @@
     if(extraction)pane.append(extraction);
     if(feedback){pane.append(report(feedback.stripped,feedback.warnings));feedback=null;}
     pane.append(parameters(draft.value,changed),host);
-    editor(host,draft,changed);
+    editor(host,draft,changed,ctx);
     if(queued && !draft.dirty){
       const source=queued;queued=null;
       tools.stitch(ctx,source);
@@ -2642,4 +2701,178 @@
     box.body.append(remove,summary,warning(),el('div','cp-dialog-foot',extract));
   }
   root.TAChatPresetTools={stitch,structure,revise,sync,configure,migrate,assets,extractionResult};
+})(globalThis);
+// Both proposal dialogs use the same explicit preflight. Only a local,
+// still-current selection can reach the editor's transactional save path.
+(function(root){
+  'use strict';
+  const ai=root.TAChatPresetAI;
+  const {el,raw,row,group,label,input,menu,check,info,badge,modal,t,scope,prompt,scopeLabel,roleText,triggerChoices}=
+    root.TAChatPresetPanel.helpers;
+
+  function requestPanel(ctx,box,task,kind,fields,project,render){
+    const api=root.NIJANModel,output=el('section','stack');
+    let profileId='',revision=0;
+    function invalidate(){revision++;output.replaceChildren();}
+    fields.addEventListener('input',invalidate);
+    fields.addEventListener('change',invalidate);
+    const picker=root.TAProfilePicker.create({onChange:id=>{profileId=id;invalidate();}});
+    root.addEventListener('quilvori-credential-status',()=>{revision++;},{signal:box.signal});
+    const inspect=box.button('inspect-'+kind,'预检发送范围',()=>{
+      ctx.guard();invalidate();
+      const input=project(),options={signal:box.signal,profileId};
+      const budget=api.inspectRequestBudget(task,input,options);
+      if(!budget)throw Error('模型配置已失效');
+      const initial=revision,connection=api.connectionIdentity();
+      function guard(){
+        box.signal.throwIfAborted();ctx.guard();
+        if(initial!==revision || connection!==api.connectionIdentity())throw Error('chatPreset.stale');
+      }
+      const preview=el('section','cp-source stack',raw('strong',budget.scope),
+        info('chatPreset.diagnosticBudget',{input:budget.inputTokens,reply:budget.reservedTokens,
+          margin:budget.safetyTokens,window:budget.windowTokens}),info(budget.reason));
+      preview.dataset.cpBudget=budget.status;
+      const ready=api.configured(profileId);
+      if(!ready)preview.append(info('请先在设置里连接模型并解锁密钥。'));
+      const send=box.button('request-'+kind,'发送并生成预览',async()=>{
+        guard();box.notice(t('正在生成…'));
+        const proposal=await api.runTask(task,input,options);
+        guard();
+        const view=el('section','stack');
+        view.dataset.cpProposal=kind;
+        render(view,proposal,guard);
+        output.replaceChildren(view);box.notice(t('请核对并勾选要采纳的内容。'));
+        view.scrollIntoView({block:'start'});
+      },true);
+      send.disabled=!ready || !budget.fits;
+      preview.append(row(send));output.append(preview);preview.scrollIntoView({block:'nearest'});
+    });
+    box.body.append(fields,el('div','cp-dialog-foot',picker,inspect),output);
+  }
+
+  function choice(key,index,name,...details){
+    const control=input(key,index,'checkbox');
+    control.checked=true;
+    const card=el('section','cp-source stack',el('label','check',control,raw('strong',name)),...details);
+    return {card,control};
+  }
+  const indices=items=>items.flatMap(({control},i)=>control.checked?[i]:[]);
+  const positions={
+    main:'主提示词',before_world:'世界书之前',after_world:'世界书之后',after_char:'角色性格之后',
+    before_history:'聊天记录之前',after_history:'聊天记录之后',at_depth:'深度注入',
+  };
+  function architect(ctx){
+    const box=modal('AI 搭骨架','architect'),controls={};
+    function field(key,title,max,lines=0){
+      const node=input('brief-'+key,'',lines?'textarea':'text');
+      node.maxLength=max;
+      if(lines)node.rows=lines;
+      controls[key]=node;
+      return label(title,node);
+    }
+    const tier=menu('detail-level',[['concise',t('精简骨架')],['standard',t('标准骨架')],['detailed',t('详细骨架')]],'standard');
+    const fields=el('section','stack',info('仅发送下方创作需求，确认后另存为新预设。'),
+      group(field('genre','题材（必填）',300),field('name','预设名称',120),label('详细程度',tier)),
+      group(field('tone','叙述基调',300),field('pov','叙述视角',200),field('pacing','叙事节奏',300)),
+      field('rules','希望遵守的写作规则',4000,4));
+    controls.genre.required=true;
+    let privateSlot=false;
+    const slot=check('private-slot','前置空白自留槽位（默认不送模）',false,on=>{privateSlot=on;});
+    function project(){
+      const brief={detailLevel:tier.value};
+      for(const [key,node] of Object.entries(controls))if(node.value.trim())brief[key]=node.value;
+      return ai.projectArchitect(brief);
+    }
+    requestPanel(ctx,box,'chat-preset:architect','architect',fields,project,(view,proposal,guard)=>{
+      view.append(raw('h3',proposal.name),raw('p',proposal.summary),info('系统会自动加入八个占位块。'));
+      const blocks=proposal.blocks.map((block,i)=>{
+        const meta=row(badge(roleText(block.role),'soft'),badge(t(positions[block.placement]),'soft'));
+        if(block.depth!=null)meta.append(badge(t('chatPreset.architectDepth',{depth:block.depth,order:block.order}),'soft'));
+        if(!block.enabled)meta.append(badge(t('默认关闭'),'warn'));
+        for(const trigger of block.triggers)meta.append(badge(t(triggerChoices.find(([key])=>key===trigger)[1]),'soft'));
+        const item=choice('architect-block',i,block.name,meta,raw('pre',block.content));
+        view.append(item.card);return item;
+      });
+      let applySamplingHint=false;
+      const hint=proposal.samplingHint;
+      if(hint){
+        const labels={temperature:'温度',top_k:'Top K',top_p:'Top P',min_p:'Min P',presence_penalty:'存在惩罚',
+          frequency_penalty:'频率惩罚',repetition_penalty:'重复惩罚'};
+        const settings=el('section','cp-source stack');
+        const parameters=Object.entries(hint).filter(([key])=>key!=='note');
+        if(parameters.length)settings.append(check('apply-sampling','采用采样建议',false,on=>{applySamplingHint=on;}),
+          row(...parameters.map(([key,value])=>badge(t(labels[key])+' · '+value,'soft',true))));
+        if(hint.note)settings.append(raw('p',hint.note));
+        if(settings.childElementCount)view.append(settings);
+      }
+      const save=box.button('apply-architect','另存为新预设',async()=>{
+        guard();
+        const next=ai.buildArchitectPreset(proposal,{selectedIndices:indices(blocks),includePrivateSlot:privateSlot,applySamplingHint});
+        await ctx.create(next);box.close();
+      },true);
+      view.addEventListener('change',()=>{save.disabled=!indices(blocks).length;});
+      view.append(el('div','cp-dialog-foot',save));
+    });
+    fields.after(slot);controls.genre.focus();
+  }
+
+  function organize(ctx){
+    const doc=ctx.doc,scopeId=scope(doc).character_id;
+    const box=modal('AI 整理分组与档位','organize',scopeLabel(scopeId));
+    const instruction=input('organize-instruction','','textarea');
+    instruction.rows=3;instruction.maxLength=2000;
+    const fields=el('section','stack',info('只发送当前作用域的可见目录、短摘录和快捷配置，不改正文与顺序。'),
+      label('整理偏好（可选）',instruction));
+    const names=ids=>ids.map(id=>{
+      const name=prompt(doc,id)?.name;
+      return name?name+' · '+id:String(id);
+    }).join(' / ');
+    const titles={groups:'分组',presets:'档位',toggleableIdentifiers:'允许切换的规则'};
+    function project(){return ai.projectOrganizeUI(doc,{scopeId,instruction:instruction.value});}
+    requestPanel(ctx,box,'chat-preset:reconcile','organize',fields,project,(view,proposal,guard)=>{
+      if(proposal.summary)view.append(raw('p',proposal.summary));
+      for(const {section,index,reason} of proposal.omitted ?? []){
+        const note=info('chatPreset.omittedShortcut',{section:t(titles[section]),number:index+1,
+          reason:t(reason==='locked'?'已锁定':'引用超出可见范围')});
+        note.dataset.cpOmitted=String(index);view.append(note);
+      }
+      view.append(info('勾选的规则会移入对应分组，同名档位会更新。其他配置保留。'),
+        info('采纳档位时，请一并勾选该档位需要的切换权限。'));
+      const choices=(key,make)=>{
+        const items=proposal[key].map(make);
+        if(items.length)view.append(el('h3',null,t(titles[key])),...items.map(item=>item.card));
+        return items;
+      };
+      const groups=choices('groups',(g,i)=>choice('organize-group',i,g.name,
+        row(g.exclusive?badge(t('互斥'),'warn'):null,raw('span',names(g.members)))));
+      const presets=choices('presets',(p,i)=>choice('organize-preset',i,p.name,
+        p.enable.length?row(badge(t('启用'),'ok'),raw('span',names(p.enable))):null,
+        p.disable.length?row(badge(t('禁用'),'soft'),raw('span',names(p.disable))):null));
+      const toggles=choices('toggleableIdentifiers',(id,i)=>choice('organize-toggle',i,names([id])));
+      const selection=()=>({proposal,groupIndices:indices(groups),presetIndices:indices(presets),toggleIndices:indices(toggles)});
+      const summary=el('p','help');summary.setAttribute('role','status');
+      const apply=box.button('apply-organize','确认应用分组与档位',async()=>{
+        guard();
+        const next=ai.applyOrganizeUI(doc,scopeId,selection());
+        await ctx.commit(next,'AI 整理分组与档位');box.close();
+      },true);
+      const previous=root.TAChatPresetUIMeta.read(doc,scopeId).scope;
+      function update(){
+        const {groupIndices,presetIndices,toggleIndices}=selection();
+        apply.disabled=!groupIndices.length && !presetIndices.length && !toggleIndices.length;
+        if(apply.disabled){summary.textContent=t('chatPreset.selectProposal');return;}
+        try{
+          const next=ai.applyOrganizeUI(doc,scopeId,selection());
+          const after=root.TAChatPresetUIMeta.read(next,scopeId).scope;
+          summary.textContent=Object.entries(titles).map(([key,title])=>
+            t(title)+' '+(previous?.[key].length ?? 0)+' → '+after[key].length).join(' · ');
+        }catch(error){
+          summary.textContent=t(error.message);apply.disabled=true;
+        }
+      }
+      view.append(el('div','cp-dialog-foot',summary,apply));
+      view.addEventListener('change',update);update();
+    });
+  }
+  root.TAChatPresetAIPanel={architect,organize};
 })(globalThis);

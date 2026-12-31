@@ -106,6 +106,8 @@ test('Stage 0: all library prompts use structured 4-section fictional literary f
     ['preset:adapt', {}],
     ['chat-preset:explain', {}],
     ['chat-preset:diagnose', {}],
+    ['chat-preset:architect', {brief:{genre:'Mystery'}}],
+    ['chat-preset:reconcile', {mode:'organize_ui'}],
     ['chat-preset:revise', {}],
     ['world-blueprint:outline', {}],
     ['world-blueprint:entry', {}],
@@ -139,6 +141,14 @@ test('Stage 0: all library prompts use structured 4-section fictional literary f
       assert.match(system,/改稿正文沿用各块原文的语言，除非用户要求翻译/);
       assert.match(system,/新写内容沿用 brief 的语言/);
       assert.match(system,/逐字引用原文，保留 JSON 字段名/);
+      if(task==='chat-preset:architect'){
+        assert.match(text,/可观察.*写作指令/);
+        assert.equal(JSON.parse(text.split('\n').at(-1)).blocks[0].placement,'main');
+      }
+      if(task==='chat-preset:reconcile'){
+        assert.match(text,/严禁输出正文、修改提示块/);
+        assert.equal(JSON.parse(text.split('\n').at(-1)).mode,'organize_ui');
+      }
       if(task==='chat-preset:diagnose'){
         assert.match(text,/catalog.*truncated/);
         assert.match(text,/无逐字引文时可省略或留空 evidence/);

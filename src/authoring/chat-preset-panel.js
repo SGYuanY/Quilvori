@@ -268,6 +268,16 @@
     },true)));
     name.focus();name.select();
   }
+  function architectButton(pane,identity,key='architect',ctx){
+    return action(key,'AI 搭骨架',()=>{
+      function guard(){
+        if(!pane.isConnected || identity!==owner())throw Error('chatPreset.stale');
+        ctx?.guard();
+      }
+      guard();
+      root.TAChatPresetAIPanel.architect({guard,create:next=>save(next,null,'AI 搭骨架',identity)});
+    });
+  }
   async function importJson(identity){
     const data=await pick();if(!data || identity!==owner())return;
     const result=core.classifyImport(data.json,{name:data.name});
@@ -692,7 +702,7 @@
       el('div','cp-seq-head',el('strong',null,t('发送给 AI 的规则顺序')),count),search,
       row(only,heads.length?foldButton('全部展开',false):null,heads.length?foldButton('全部折叠',true):null),list);
   }
-  function editor(host,draft,changed){
+  function editor(host,draft,changed,ctx){
     const doc=draft.value,current=scope(doc),order=current?.order;
     const controls=current?metadata.controls(doc,current.character_id):null;
     const config=controls?.scope;
@@ -707,7 +717,7 @@
     draft.focus=active?.p.identifier;
     const paint=()=>{
       const scroll=host.querySelector('.cp-sequence')?.scrollTop ?? 0;
-      editor(host,draft,changed);
+      editor(host,draft,changed,ctx);
       host.querySelector('.cp-sequence').scrollTop=scroll;
     };
     const put=(p,ref)=>{
@@ -754,7 +764,11 @@
     });
     const status=controls?.status ?? metadata.read(doc).status;
     configure.disabled=!current || status==='unsupported' || status==='invalid';
-    const scopeBar=el('div','cp-scope-bar',row(easyScopePill,scopeField,addScope),row(configure,add));
+    const organize=action('organize','AI 整理分组与档位',()=>{
+      ctx.guard();root.TAChatPresetAIPanel.organize(ctx);
+    });
+    organize.disabled=configure.disabled;
+    const scopeBar=el('div','cp-scope-bar',row(easyScopePill,scopeField,addScope),row(configure,organize,add));
     const modes=row();
     if(status==='unsupported')modes.append(info('分组配置来自其他版本，已按只读保留。'));
     if(status==='invalid')modes.append(info('分组配置格式有误，已保留原始数据并暂停快捷切换。'));
@@ -927,6 +941,7 @@
     const tools=root.TAChatPresetTools;
     const bar=el('div','cp-hero-actions',
       action('new','新建预设',()=>newPreset(identity),true),
+      architectButton(pane,identity),
       action('import','导入 ST JSON',()=>importJson(identity)),
       action('convert','复制旧预设',()=>convert(identity)));
     const hero=el('header','cp-hero',
@@ -942,7 +957,8 @@
     if(!docs.length){
       const empty=el('section','paper cp-empty',el('h3',null,t('还没有原生对话预设')),
         info('从默认预设开始，或导入酒馆的对话补全 JSON。'),
-        row(action('new-empty','新建预设',()=>newPreset(identity),true),action('import-empty','导入 ST JSON',()=>importJson(identity))));
+        row(action('new-empty','新建预设',()=>newPreset(identity),true),architectButton(pane,identity,'architect-empty'),
+          action('import-empty','导入 ST JSON',()=>importJson(identity))));
       pane.append(empty);
       if(queued)pane.append(info('新建或导入一份目标预设后即可缝合。'));
       return;
@@ -1103,6 +1119,7 @@
       action('sync','比对与同步',invoke(tools.sync)));
     const utilBar=el('div','cp-secondary-actions',
       action('revise','AI 局部改稿',invoke(tools.revise)),
+      architectButton(pane,identity,'architect',ctx),
       action('duplicate','派生副本',invoke(duplicate)),
       action('export','导出 ST JSON',invoke(()=>download(doc,ctx.guard))),
       action('history','快照历史',invoke(versions)),
@@ -1123,7 +1140,7 @@
     if(extraction)pane.append(extraction);
     if(feedback){pane.append(report(feedback.stripped,feedback.warnings));feedback=null;}
     pane.append(parameters(draft.value,changed),host);
-    editor(host,draft,changed);
+    editor(host,draft,changed,ctx);
     if(queued && !draft.dirty){
       const source=queued;queued=null;
       tools.stitch(ctx,source);

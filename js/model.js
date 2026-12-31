@@ -616,13 +616,13 @@
   const blueprintTask=task=>['world-blueprint:outline','world-blueprint:entry','world-blueprint:entry-continue'].includes(task);
   const firstCardTask=task=>['first-card:brief','first-card:draft','first-card:revise'].includes(task);
   const creativeTask=task=>task.startsWith('create:') || ['first-card:draft','first-card:revise','world-blueprint:entry','world-blueprint:entry-continue'].includes(task);
-  const chatPresetTask=task=>root.TAChatPresetAI?.isPresetTask(task)===true;
+  const chatPresetTask=task=>root.TAChatPresetAI?.hasTask(task)===true;
   function checkedPreset(task,input,options){
     if(!task?.startsWith('chat-preset:'))return false;
-    if(!chatPresetTask(task) || options?.mode!==undefined || options?.images?.length ||
+    if(!chatPresetTask(task) || options?.images?.length ||
         options?.continuation || options?.semantic || options?.writingSelections?.length)
       throw Object.assign(Error(tr('chatPreset.private')),{code:'chatPreset.private'});
-    root.TAChatPresetAI.checkInput(task,input);
+    root.TAChatPresetAI.checkInput(task,input,options?.mode);
     return true;
   }
   const authoringTask=task=>chatPresetTask(task) || task==='preset:adapt' || blueprintTask(task);
@@ -791,7 +791,7 @@
     'targets','journalSource','sourceBook','authoringPresets']);
   function taskSegments(input,task) {
     if (!object(input) || visionTask(task)) return {content:JSON.stringify(input)};
-    const presetKeys=chatPresetTask(task) && root.TAChatPresetAI.stableKeys(task);
+    const presetKeys=chatPresetTask(task) && root.TAChatPresetAI.stableKeys(task,input.mode);
     const stable=Object.create(null), dynamic=Object.create(null);
     for (const [key,value] of Object.entries(input)) {
       if (volatileKeys.has(key)) continue;
@@ -924,9 +924,9 @@
     else info.maxTokens=task==='world-blueprint:outline'?outputBudget(task,profileId).wireMaxOutput:effectiveOutputLimit(profileId);
     return info;
   }
-  function wireBudget(body,payload,protocol,config,record,info,measuredInputTokens,previousOutputCap){
+  function wireBudget(body,payload,protocol,config,record,info,measuredInputTokens,previousOutputCap,presetMode){
     return providers.checkRequestBudget({body,payload,protocol,config,capabilities:info,task:record.task,
-      reasoningEffort:record.reasoningEffort,measuredInputTokens,previousOutputCap});
+      reasoningEffort:record.reasoningEffort,measuredInputTokens,previousOutputCap,presetMode});
   }
   function inspectRequestBudget(task,context,options={}){
     if(checkedPreset(task,context,options))options={profileId:options.profileId};
@@ -940,7 +940,7 @@
     const body=requestBody(protocol,messages,config,record,creativeTask(task),info.maxTokens,
       options.json ?? true,prefix,false,authoringBudget(task,input,options),info.manual || info.context);
     const payload=JSON.stringify(body);
-    const report=wireBudget(body,payload,protocol,config,record,info,options.measuredInputTokens);
+    const report=wireBudget(body,payload,protocol,config,record,info,options.measuredInputTokens,undefined,input?.mode);
     if(usesStudioBudget(task) && payload.length>requestLimit(info.context))
       Object.assign(report,{fits:false,status:'pause',reason:'本次请求超过字符上限，请减少参考内容或分批处理。'});
     return {...report,model:listProfiles().find(p=>p.id===row.id)?.model,scope:describeScope(task,options.label,input),input};
@@ -1237,7 +1237,7 @@
           if (isCopilot(opts.task) && payload.length > root.TAReferenceScope.requestLimit)throw new Error(tr('copilot.limit'));
           if (payload.length > wireLimit) throw tooLarge(opts.task);
           const budget=wireBudget(body,payload,protocol,config,record,info,
-            attempts===0 ? opts.measuredInputTokens : undefined,previousOutputCap);
+            attempts===0 ? opts.measuredInputTokens : undefined,previousOutputCap,presetInput?.mode);
           previousOutputCap ||= budget.outputCap;
           if(!budget.fits)throw Object.assign(Error(tr(budget.reason)),{
             code:budget.outputCapOmitted || budget.uncertainWindow?'budget-uncertain':'budget-exceeded'});
@@ -1575,6 +1575,7 @@
     const title=typeof label==='string' && label.trim() ? label : '';
     const module=task?.startsWith('create:') && root.NIJANAI.MODULES[task.slice(7)];
     if(module && (!title || title==='创作'+module))return tr(module);
+    if(chatPresetTask(task))return tr(root.TAChatPresetAI.taskLabel(task));
     const taskNames={
       'first-card:brief':['整理首卡想法'],'first-card:draft':['写首卡草稿'],'first-card:revise':['局部修改首卡'],
       'vision:prompt':['看图反推生图提示词'], 'vision:appearance':['精准外貌与穿搭档案拆解'], 'vision:consistency':['图文一致性核对'],
@@ -1582,8 +1583,6 @@
       'pair-review':['pair.title'], 'pair-review:plan':['规划联合精修分组'], 'persona-revise':['persona.aiTitle'],
       'world-blueprint:entry-continue':['续写蓝图条目'],
       'preset:adapt':['预设改配'], 'world-blueprint:outline':['生成目录蓝图'], 'world-blueprint:entry':['按蓝图精写单条'],
-      'chat-preset:revise':['AI 局部改稿'], 'chat-preset:explain':['AI 分组解说'],
-      'chat-preset:diagnose':['AI 体检诊断'],
       'copilot:clarify':['先核对理解'], 'copilot:revise':['请 AI 改稿'],
       'linked-review':['linked.title'],'source-review':['writing.review'],
       edit:['定向改稿','样稿定向调整'], review:['逻辑与人设检查','人设与设定检查'],
@@ -1874,8 +1873,12 @@
       const partial=result.lockedSkipped?.length || incompleteReview || (chatPresetTask(task) && result.omitted?.length) ||
         (['linked-review','source-review'].includes(task) && result.omitted>0);
       response.record.status = partial ? "partial" : "validated";
-      response.record.result = result;
-      if(chatPresetTask(task))response.record.output=JSON.stringify(result);
+      if(chatPresetTask(task)){
+        // History must not own the live proposal's authority or keep its
+        // private source document alive through the validation WeakMap.
+        response.record.output=JSON.stringify(result);
+        response.record.result=JSON.parse(response.record.output);
+      }else response.record.result=result;
       if (task === "review" && !blocks.length) {
         if(filter.authored(serialized)!==serialized)omitSnapshot(response.record);
         else response.record.reviewSource=serialized;

@@ -1736,7 +1736,8 @@ var TAModelProviders;
         const remainingTokens = windowTokens === null ? null : windowTokens - totalTokens;
         const uncertainCap = outputCapOmitted && uncertainWindow && scoped;
         const shortText = task.startsWith('chat-preset:') && typeof TAChatPresetAI !== 'undefined' &&
-            TAChatPresetAI.isPresetTask(task) && textTarget(reservedTokens, thinkingTokens) < TAChatPresetAI.minimumText(task);
+            TAChatPresetAI.isPresetTask(task, request.presetMode) &&
+            textTarget(reservedTokens, thinkingTokens) < TAChatPresetAI.minimumText(task, request.presetMode);
         const fits = (remainingTokens === null || remainingTokens >= 0) && !uncertainCap && !shortText;
         const status = fits ? (uncertainWindow ? 'uncertain' : 'ok') :
             !outputCapOmitted && task.startsWith('world-blueprint:') ? 'shrink' : 'pause';

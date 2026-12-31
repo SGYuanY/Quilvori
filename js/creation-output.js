@@ -241,7 +241,7 @@
     if(remove && own(item,'entryId'))next.entryId=pairId(item.entryId,'entry',context);
     return next;
   }
-  function normalizeDiagnosis(task,parsed,context){
+  function normalizePreset(task,parsed,context,format){
     const ai=root.TAChatPresetAI,ignored=new Set();
     function clean(value){
       ai.checkResponse(task,value,context);
@@ -256,10 +256,14 @@
     }
     let result=clean(parsed);
     if(own(result,'result') && Object.keys(result).length===1)result=clean(result.result);
-    // Findings contain no numeric fields. In particular a numeric-looking
-    // identifier or a quoted number must retain its spelling and type.
+    if(format==='architect'){
+      if(Array.isArray(result.blocks))result.blocks.forEach(root.NIJANAI.checkPresetControl);
+      return {result,ignored:[...ignored]};
+    }
+    // Resolve only references in the projected scope. Keep numeric-looking
+    // identifiers as written, including a literal leading hash.
     const ids=new Set(),ambiguous=new Set();
-    for(const {identifier} of [...context.prompts,...context.catalog]){
+    for(const {identifier} of [...context.prompts ?? [],...context.catalog]){
       const key=String(identifier);
       if(ids.has(key))ambiguous.add(key);
       ids.add(key);
@@ -269,15 +273,26 @@
       const bare=id.slice(1);
       return ids.has(bare) && !ambiguous.has(bare)?bare:id;
     }
-    if(Array.isArray(result.findings))result.findings=result.findings.map(row=>{
-      if(!object(row))return row;
-      root.NIJANAI.checkPresetControl(row);
-      return Array.isArray(row.identifiers)?{...row,identifiers:row.identifiers.map(visibleId)}:row;
-    });
+    const references=(key,fields)=>{
+      if(!Array.isArray(result[key]))return;
+      result[key]=result[key].map(row=>{
+        if(!object(row))return row;
+        root.NIJANAI.checkPresetControl(row);
+        const copy={...row};
+        for(const field of fields)if(Array.isArray(row[field]))copy[field]=row[field].map(visibleId);
+        return copy;
+      });
+    };
+    if(format==='organize_ui'){
+      references('groups',['members']);
+      references('presets',['enable','disable']);
+      if(Array.isArray(result.toggleableIdentifiers))result.toggleableIdentifiers=result.toggleableIdentifiers.map(visibleId);
+    }else references('findings',['identifiers']);
     return {result,ignored:[...ignored]};
   }
   function normalizeTask(task,parsed,context={}){
-    if(root.TAChatPresetAI?.isDiagnostic(task))return normalizeDiagnosis(task,parsed,context);
+    const format=root.TAChatPresetAI?.format(task,context?.mode);
+    if(format && format!=='legacy')return normalizePreset(task,parsed,context,format);
     if(!object(parsed))return {result:parsed,ignored:[]};
     if(task==='status:design' || task==='regex:revise' || task.startsWith('create:'))
       return normalizeModule(task,parsed,context);
