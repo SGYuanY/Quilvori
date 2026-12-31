@@ -340,7 +340,7 @@
       const reply=await root.NIJANModel.runTask('chat-preset:revise',input,model.options(box.signal));
       ctx.guard();box.signal.throwIfAborted();
       const next=structuredClone(doc);
-      for(const change of ops.validateResponse('chat-preset:revise',reply,input).changes){
+      for(const change of reply.changes){
         const p=prompt(next,change.identifier);
         preview.append(raw('strong',titleOf(p)),diff(p.content,change.content));p.content=change.content;
       }
@@ -363,6 +363,76 @@
     const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');
     svg.setAttribute('viewBox','0 0 20 28');svg.setAttribute('aria-hidden','true');
     path.setAttribute('d','M5 0V9Q5 16 12 16H18M14 12L18 16L14 20');svg.append(path);return svg;
+  }
+  function diagnosisReport(ctx,box,result){
+    const report=el('section','stack',raw('strong',result.summary));
+    report.dataset.cpDiagnosis='';
+    const levels=[['high','高优先级','danger'],['medium','中优先级','warn'],['low','低优先级','soft'],['info','信息提示','soft']];
+    const categories={conflict:'指令冲突',redundancy:'内容重复',order:'顺序问题',macro:'宏用法',
+      token_bloat:'令牌占用',cliche:'套话',other:'其他'};
+    for(const {index,reason} of result.omitted ?? []){
+      const note=info('chatPreset.omittedFinding',{number:index+1,reason:t(reason==='scope'?'引用超出可见范围':'条目格式无效')});
+      note.dataset.cpOmitted=String(index);report.append(note);
+    }
+    for(const [level,title,tone] of levels){
+      const items=result.findings.filter(item=>item.severity===level);
+      if(!items.length)continue;
+      const section=el('section','stack',el('h3',null,t(title)));
+      section.dataset.cpSeverity=level;
+      for(const item of items){
+        const observed=item.evidenceStatus==='observed';
+        const card=el('article','cp-detail stack',row(badge(t(categories[item.category]),tone),
+          badge(t(observed?'已核对原文':'待核实'),observed?'ok':'warn')),raw('strong',item.title),raw('p',item.detail));
+        if(item.evidence)card.append(raw('pre',item.evidence));
+        card.append(el('strong',null,t('检查建议')),raw('p',item.suggestion));
+        for(const id of item.identifiers ?? []){
+          const p=prompt(ctx.doc,id);
+          if(!p || has(ctx.doc.meta.noSendIdentifiers,id))continue;
+          const locate=box.button('locate-finding','定位到编辑器',()=>{
+            ctx.guard();box.close();ctx.locate(p.identifier);
+          });
+          locate.dataset.cpTarget=String(id);
+          card.append(row(raw('span',titleId(p)),locate));
+        }
+        section.append(card);
+      }
+      report.append(section);
+    }
+    return report;
+  }
+  function previewDiagnosis(ctx,box,model,trigger,host){
+    ctx.guard();
+    const api=root.NIJANModel,task='chat-preset:diagnose',options=model.options(box.signal);
+    const input=root.TAChatPresetAI.projectDiagnose(ctx.doc,{scopeId:scope(ctx.doc).character_id,trigger:trigger.value});
+    const budget=api.inspectRequestBudget(task,input,options);
+    if(!budget)throw Error('模型配置已失效');
+    const preview=el('section','cp-source stack',raw('strong',budget.scope),
+      info('只读诊断仅发送有效块正文和其他可见块的目录。'),
+      info('chatPreset.diagnosticBudget',{input:budget.inputTokens,reply:budget.reservedTokens,
+        margin:budget.safetyTokens,window:budget.windowTokens}),info(budget.reason));
+    preview.dataset.cpBudget=budget.status;
+    if(input.prompts.some(p=>p.truncated))preview.append(info('长块已截断，摘录仅作线索。'));
+    if(budget.uncertainWindow && budget.fits)preview.append(info('可在模型设置中填写上下文窗口，或先缩小范围。'));
+    const ready=api.configured(options.profileId),initial=api.connectionIdentity();
+    if(!ready)preview.append(info('请先在设置里连接模型并解锁密钥。'));
+    // A one-off profile can change without changing the active connection.
+    let changed=false;
+    root.addEventListener('quilvori-credential-status',()=>{changed=true;},{once:true,signal:box.signal});
+    function guard(){
+      ctx.guard();box.signal.throwIfAborted();
+      if(changed || !preview.isConnected || trigger.value!==input.trigger ||
+        options.profileId!==model.options().profileId || initial!==api.connectionIdentity())throw Error('chatPreset.stale');
+    }
+    const send=box.button('request-diagnose','发送诊断请求',async()=>{
+      guard();box.notice(t('正在生成…'));
+      const result=await api.runTask(task,input,options);
+      guard();box.notice(t('AI 体检诊断'));
+      host.replaceChildren(diagnosisReport(ctx,box,result));
+      host.scrollIntoView({block:'nearest'});
+    },true);
+    send.disabled=!budget.fits || !ready;
+    preview.append(row(send));
+    host.replaceChildren(preview);host.scrollIntoView({block:'nearest'});
   }
   function structure(ctx){
     const {doc}=ctx,box=modal('结构拆解','structure',doc.name+' · '+scopeLabel(scope(doc)?.character_id ?? '100001')),model=connection();
@@ -527,11 +597,14 @@
       if(first)inspect(first);
     }
     trigger.onchange=()=>{
+      explanation.replaceChildren();
       analysis=root.TAChatPresetAssembly.analyzeEffectiveStructure(doc,{trigger:trigger.value,
         card:ctx.card,tokenProfile:ctx.tokenProfile,actualUsage:ctx.actualUsage});
       paint();
     };
     view.onchange=paint;trigger.onchange();
+    model.picker.addEventListener('change',()=>explanation.replaceChildren());
+    const diagnose=box.button('diagnose','AI 体检诊断',()=>previewDiagnosis(ctx,box,model,trigger,explanation));
     const explain=box.button('explain','AI 分组解说',async()=>{
       ctx.guard();box.notice(t('正在生成…'));
       const context=ops.sanitizeForModel(doc);
@@ -544,7 +617,7 @@
       info('本地拆解不调用模型。使用方向键切换节点。'),flow,
       el('div','cp-structure-split',channels,details),
       info('解说只发送可送模块和当前顺序。'),
-      el('div','cp-dialog-foot',model.picker,explain),
+      el('div','cp-dialog-foot',model.picker,explain,diagnose),
       explanation);
   }
 

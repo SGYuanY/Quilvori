@@ -350,6 +350,31 @@
     '快捷深度':["快捷深度","Quick depth","よく使う深度","Быстрая глубина","빠른 깊이","ความลึกด่วน"],
     '清空后同步酒馆不会再被旧值复活。':["清空后同步酒馆不会再被旧值复活。","Once cleared, syncing with SillyTavern will not bring back the old disk value.","消去すると、酒場同期時に古い値が復活しなくなります。","После очистки синхронизация с SillyTavern не вернёт старый текст с диска.","비운 뒤 SillyTavern과 동기화해도 디스크의 옛 값이 되살아나지 않습니다.","เมื่อล้างแล้ว การซิงก์กับ SillyTavern จะไม่ดึงค่าเก่าบนดิสก์กลับมาอีก"],
 
+    'AI 体检诊断':["AI 体检诊断","AI preset check","AI プリセット診断","ИИ-диагностика пресета","AI 프리셋 진단","ตรวจพรีเซ็ตด้วย AI"],
+    '发送诊断请求':["发送诊断请求","Run check","診断を実行","Запустить проверку","진단 요청 보내기","ส่งคำขอตรวจ"],
+    '只读诊断仅发送有效块正文和其他可见块的目录。':["只读诊断仅发送有效块正文和其他可见块的目录。","This read-only check sends the text of active blocks and a list of other visible blocks.","読み取り専用です。有効なブロックの本文と、他の公開ブロックの一覧のみを送信します。","Проверка ничего не меняет. Отправляются тексты активных блоков и список остальных доступных блоков.","읽기 전용 진단입니다. 활성 블록의 본문과 그 외 공개 블록의 목록만 보냅니다.","การตรวจแบบอ่านอย่างเดียวส่งเฉพาะเนื้อหาของบล็อกที่ใช้งานและรายการบล็อกอื่นที่มองเห็นได้"],
+    '长块已截断，摘录仅作线索。':["长块已截断，摘录仅作线索。","Long blocks are clipped. Excerpts are clues only.","長いブロックは省略されています。抜粋は参考情報です。","Длинные блоки сокращены. Отрывки служат лишь подсказками.","긴 블록은 잘렸습니다. 발췌문은 참고용입니다.","บล็อกยาวถูกตัดทอน ใช้ข้อความที่ตัดมาเป็นเพียงเบาะแส"],
+    '可在模型设置中填写上下文窗口，或先缩小范围。':["可在模型设置中填写上下文窗口，或先缩小范围。","Set the context window in model settings or narrow the scope first.","モデル設定でコンテキスト長を入力するか、対象を絞ってください。","Укажите размер контекста в настройках модели или сузьте область проверки.","모델 설정에서 컨텍스트 창 크기를 입력하거나 범위를 줄이세요.","กำหนดขนาดหน้าต่างบริบทในการตั้งค่าโมเดลหรือลดขอบเขตก่อน"],
+    '正文预算不足，请降低推理强度、缩小选择范围或提高回复上限。':["正文预算不足，请降低推理强度、缩小选择范围或提高回复上限。","Too little room for the reply. Lower reasoning effort, narrow the selection or raise the output limit.","本文の容量が不足しています。推論強度を下げるか、選択を絞るか、出力上限を上げてください。","Для текста мало места. Снизьте уровень рассуждений, сузьте выбор или увеличьте лимит ответа.","본문 예산이 부족합니다. 추론 강도를 낮추거나 범위를 줄이거나 응답 한도를 높이세요.","พื้นที่สำหรับคำตอบไม่พอ โปรดลดระดับการให้เหตุผล ลดขอบเขต หรือเพิ่มขีดจำกัดคำตอบ"],
+    '预设回复不完整，请缩小范围后手动重试。':["预设回复不完整，请缩小范围后手动重试。","The preset response is incomplete. Narrow the scope and retry manually.","応答が途中で終了しました。範囲を絞って手動で再試行してください。","Ответ по пресету неполный. Сузьте область и повторите вручную.","프리셋 응답이 불완전합니다. 범위를 줄인 후 직접 다시 시도하세요.","คำตอบเกี่ยวกับพรีเซ็ตไม่ครบ โปรดลดขอบเขตแล้วลองใหม่ด้วยตนเอง"],
+    '高优先级':["高优先级","High priority","優先度・高","Высокий приоритет","높은 우선순위","ความสำคัญสูง"],
+    '中优先级':["中优先级","Medium priority","優先度・中","Средний приоритет","중간 우선순위","ความสำคัญปานกลาง"],
+    '低优先级':["低优先级","Low priority","優先度・低","Низкий приоритет","낮은 우선순위","ความสำคัญต่ำ"],
+    '信息提示':["信息提示","Informational","参考情報","К сведению","참고 정보","ข้อมูลเพิ่มเติม"],
+    '指令冲突':["指令冲突","Conflicting instructions","指示の競合","Конфликт инструкций","지시 충돌","คำสั่งขัดแย้งกัน"],
+    '内容重复':["内容重复","Repetition","内容の重複","Повторы","내용 중복","เนื้อหาซ้ำ"],
+    '顺序问题':["顺序问题","Ordering","順序の問題","Порядок блоков","순서 문제","ปัญหาลำดับ"],
+    '宏用法':["宏用法","Macro usage","マクロの使い方","Использование макросов","매크로 사용","การใช้แมโคร"],
+    '令牌占用':["令牌占用","Token usage","トークン使用量","Расход токенов","토큰 사용량","การใช้โทเคน"],
+    '套话':["套话","Clichés","決まり文句","Клише","상투어","ถ้อยคำซ้ำซาก"],
+    '已核对原文':["已核对原文","Quote verified","原文と照合済み","Цитата сверена","원문 대조 완료","ตรวจสอบกับต้นฉบับแล้ว"],
+    '待核实':["待核实","Unverified","要確認","Требует проверки","확인 필요","รอตรวจสอบ"],
+    '检查建议':["检查建议","Suggested check","確認の提案","Что проверить","확인 제안","ข้อเสนอแนะในการตรวจ"],
+    '引用超出可见范围':["引用超出可见范围","reference outside visible blocks","参照先が公開範囲外","ссылка за пределами видимых блоков","참조가 공개 범위를 벗어남","อ้างถึงบล็อกนอกขอบเขตที่มองเห็นได้"],
+    '条目格式无效':["条目格式无效","invalid finding format","項目の形式が無効","неверный формат замечания","항목 형식 오류","รูปแบบรายการไม่ถูกต้อง"],
+    'chatPreset.diagnosticScope':["作用域 {scope} · 有效正文 {count} 块 · 仅目录 {catalog} 块","Scope {scope} · {count} active texts · {catalog} catalog only","範囲 {scope} · 有効な本文 {count} 件 · 一覧のみ {catalog} 件","Область {scope} · Активных текстов {count} · Только в списке {catalog}","범위 {scope} · 활성 본문 {count}개 · 목록만 {catalog}개","ขอบเขต {scope} · เนื้อหาที่ใช้ {count} บล็อก · เฉพาะรายการ {catalog} บล็อก"],
+    'chatPreset.diagnosticBudget':["预计输入 {input} + 预留回复 {reply} + 安全余量 {margin} · 窗口 {window} Token","Estimated input {input} + reply reserve {reply} + margin {margin} · Window {window} tokens","入力見積もり {input} + 応答枠 {reply} + 余裕 {margin} · ウィンドウ {window} トークン","Оценка ввода {input} + резерв ответа {reply} + запас {margin} · Окно {window} токенов","예상 입력 {input} + 응답 예약 {reply} + 여유 {margin} · 창 {window} 토큰","อินพุตโดยประมาณ {input} + สำรองคำตอบ {reply} + เผื่อ {margin} · หน้าต่าง {window} โทเคน"],
+    'chatPreset.omittedFinding':["已隔离第 {number} 项，原因是{reason}。","Finding {number} was excluded due to {reason}.","項目 {number} を除外しました（{reason}）。","Замечание {number} исключено ({reason}).","{number}번 항목을 제외했습니다({reason}).","แยกรายการที่ {number} ออกเนื่องจาก{reason}"],
     // Templates
     'chatPreset.invalid':["请检查预设格式、参数与顺序。","Check the preset format, parameters and order.","形式、パラメーター、順序を確認してください。","Проверьте формат, параметры и порядок пресета.","프리셋 형식, 매개변수 및 순서를 확인하세요.","ตรวจสอบรูปแบบ พารามิเตอร์ และลำดับพรีเซ็ต"],
     'chatPreset.scope':["找不到指定作用域。","Scope not found.","指定した範囲がありません。","Указанная область не найдена.","지정한 범위가 없습니다.","ไม่พบขอบเขตที่ระบุ"],
@@ -1869,7 +1894,7 @@
       const reply=await root.NIJANModel.runTask('chat-preset:revise',input,model.options(box.signal));
       ctx.guard();box.signal.throwIfAborted();
       const next=structuredClone(doc);
-      for(const change of ops.validateResponse('chat-preset:revise',reply,input).changes){
+      for(const change of reply.changes){
         const p=prompt(next,change.identifier);
         preview.append(raw('strong',titleOf(p)),diff(p.content,change.content));p.content=change.content;
       }
@@ -1892,6 +1917,76 @@
     const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');
     svg.setAttribute('viewBox','0 0 20 28');svg.setAttribute('aria-hidden','true');
     path.setAttribute('d','M5 0V9Q5 16 12 16H18M14 12L18 16L14 20');svg.append(path);return svg;
+  }
+  function diagnosisReport(ctx,box,result){
+    const report=el('section','stack',raw('strong',result.summary));
+    report.dataset.cpDiagnosis='';
+    const levels=[['high','高优先级','danger'],['medium','中优先级','warn'],['low','低优先级','soft'],['info','信息提示','soft']];
+    const categories={conflict:'指令冲突',redundancy:'内容重复',order:'顺序问题',macro:'宏用法',
+      token_bloat:'令牌占用',cliche:'套话',other:'其他'};
+    for(const {index,reason} of result.omitted ?? []){
+      const note=info('chatPreset.omittedFinding',{number:index+1,reason:t(reason==='scope'?'引用超出可见范围':'条目格式无效')});
+      note.dataset.cpOmitted=String(index);report.append(note);
+    }
+    for(const [level,title,tone] of levels){
+      const items=result.findings.filter(item=>item.severity===level);
+      if(!items.length)continue;
+      const section=el('section','stack',el('h3',null,t(title)));
+      section.dataset.cpSeverity=level;
+      for(const item of items){
+        const observed=item.evidenceStatus==='observed';
+        const card=el('article','cp-detail stack',row(badge(t(categories[item.category]),tone),
+          badge(t(observed?'已核对原文':'待核实'),observed?'ok':'warn')),raw('strong',item.title),raw('p',item.detail));
+        if(item.evidence)card.append(raw('pre',item.evidence));
+        card.append(el('strong',null,t('检查建议')),raw('p',item.suggestion));
+        for(const id of item.identifiers ?? []){
+          const p=prompt(ctx.doc,id);
+          if(!p || has(ctx.doc.meta.noSendIdentifiers,id))continue;
+          const locate=box.button('locate-finding','定位到编辑器',()=>{
+            ctx.guard();box.close();ctx.locate(p.identifier);
+          });
+          locate.dataset.cpTarget=String(id);
+          card.append(row(raw('span',titleId(p)),locate));
+        }
+        section.append(card);
+      }
+      report.append(section);
+    }
+    return report;
+  }
+  function previewDiagnosis(ctx,box,model,trigger,host){
+    ctx.guard();
+    const api=root.NIJANModel,task='chat-preset:diagnose',options=model.options(box.signal);
+    const input=root.TAChatPresetAI.projectDiagnose(ctx.doc,{scopeId:scope(ctx.doc).character_id,trigger:trigger.value});
+    const budget=api.inspectRequestBudget(task,input,options);
+    if(!budget)throw Error('模型配置已失效');
+    const preview=el('section','cp-source stack',raw('strong',budget.scope),
+      info('只读诊断仅发送有效块正文和其他可见块的目录。'),
+      info('chatPreset.diagnosticBudget',{input:budget.inputTokens,reply:budget.reservedTokens,
+        margin:budget.safetyTokens,window:budget.windowTokens}),info(budget.reason));
+    preview.dataset.cpBudget=budget.status;
+    if(input.prompts.some(p=>p.truncated))preview.append(info('长块已截断，摘录仅作线索。'));
+    if(budget.uncertainWindow && budget.fits)preview.append(info('可在模型设置中填写上下文窗口，或先缩小范围。'));
+    const ready=api.configured(options.profileId),initial=api.connectionIdentity();
+    if(!ready)preview.append(info('请先在设置里连接模型并解锁密钥。'));
+    // A one-off profile can change without changing the active connection.
+    let changed=false;
+    root.addEventListener('quilvori-credential-status',()=>{changed=true;},{once:true,signal:box.signal});
+    function guard(){
+      ctx.guard();box.signal.throwIfAborted();
+      if(changed || !preview.isConnected || trigger.value!==input.trigger ||
+        options.profileId!==model.options().profileId || initial!==api.connectionIdentity())throw Error('chatPreset.stale');
+    }
+    const send=box.button('request-diagnose','发送诊断请求',async()=>{
+      guard();box.notice(t('正在生成…'));
+      const result=await api.runTask(task,input,options);
+      guard();box.notice(t('AI 体检诊断'));
+      host.replaceChildren(diagnosisReport(ctx,box,result));
+      host.scrollIntoView({block:'nearest'});
+    },true);
+    send.disabled=!budget.fits || !ready;
+    preview.append(row(send));
+    host.replaceChildren(preview);host.scrollIntoView({block:'nearest'});
   }
   function structure(ctx){
     const {doc}=ctx,box=modal('结构拆解','structure',doc.name+' · '+scopeLabel(scope(doc)?.character_id ?? '100001')),model=connection();
@@ -2056,11 +2151,14 @@
       if(first)inspect(first);
     }
     trigger.onchange=()=>{
+      explanation.replaceChildren();
       analysis=root.TAChatPresetAssembly.analyzeEffectiveStructure(doc,{trigger:trigger.value,
         card:ctx.card,tokenProfile:ctx.tokenProfile,actualUsage:ctx.actualUsage});
       paint();
     };
     view.onchange=paint;trigger.onchange();
+    model.picker.addEventListener('change',()=>explanation.replaceChildren());
+    const diagnose=box.button('diagnose','AI 体检诊断',()=>previewDiagnosis(ctx,box,model,trigger,explanation));
     const explain=box.button('explain','AI 分组解说',async()=>{
       ctx.guard();box.notice(t('正在生成…'));
       const context=ops.sanitizeForModel(doc);
@@ -2073,7 +2171,7 @@
       info('本地拆解不调用模型。使用方向键切换节点。'),flow,
       el('div','cp-structure-split',channels,details),
       info('解说只发送可送模块和当前顺序。'),
-      el('div','cp-dialog-foot',model.picker,explain),
+      el('div','cp-dialog-foot',model.picker,explain,diagnose),
       explanation);
   }
 

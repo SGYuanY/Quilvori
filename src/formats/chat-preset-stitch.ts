@@ -202,66 +202,17 @@ namespace TAChatPresetStitch {
     depth.sort((a,b)=>b.depth-a.depth || a.order-b.order || roleIndex(a.role)-roleIndex(b.role));
     return {scopeId:scope.character_id,leading,lanes,depth,bypass,missing,tokens,items};
   }
-  // Only this allowlisted, unmodified projection may enter the model layer.
-  // Never copy arbitrary ST extensions, metadata, or disabled private references.
-  const projections=new WeakMap<object,string>();
+  // Preserve the original editing API. Projection authority lives in one registry.
   export function sanitizeForModel(preset:Document,options:{scopeId?:Id;selectedIdentifiers?:Id[];instruction?:string}={}){
-    const {sanitized}=TAChatPresets.stripSensitiveFields(preset);
-    check(valid(sanitized),'chatPreset.private');
-    const scope=scopeOf(sanitized,options.scopeId);
-    const {noSendIdentifiers,lockedIdentifiers}=sanitized.meta;
-    const privateIds=new Set(noSendIdentifiers.map(String));
-    const hidden=sanitized.prompts.filter(p=>privateIds.has(String(p.identifier)));
-    const visible=new Map(sanitized.prompts.filter(p=>!privateIds.has(String(p.identifier))).map(p=>[String(p.identifier),p]));
-    const prompts=[...visible.values()].map(p=>({
-      identifier:p.identifier,name:p.name ?? '',role:p.role ?? 'system',marker:isMarker(p),
-      content:isMarker(p)?'':p.content ?? '',locked:includes(lockedIdentifiers,p.identifier),
-      injection_position:p.injection_position ?? 0,injection_depth:p.injection_depth ?? 4,
-      injection_order:p.injection_order ?? 100,injection_trigger:[...p.injection_trigger ?? []],
-    }));
-    check(options.selectedIdentifiers===undefined || Array.isArray(options.selectedIdentifiers),'chatPreset.private');
-    const selectedIdentifiers=[...options.selectedIdentifiers ?? []];
-    check(selectedIdentifiers.every(id=>isId(id) && prompts.some(p=>sameId(id,p.identifier) && !p.locked && !p.marker)) &&
-      new Set(selectedIdentifiers.map(String)).size===selectedIdentifiers.length,'chatPreset.private');
-    const order=scope.order.flatMap(row=>{
-      const p=visible.get(String(row.identifier));
-      return p?[{identifier:p.identifier,enabled:row.enabled ?? p.enabled ?? true}]:[];
-    });
-    const input={prompts,order,selectedIdentifiers,instruction:options.instruction ?? ''};
-    check(typeof input.instruction==='string' && !hasSensitiveData(input),'chatPreset.private');
-    // Privacy is per block. Only guard an accidental paste into the instruction
-    // when the text is distinctive and not already shared by a visible body.
-    for(const {content} of hidden){
-      const text=content?.trim();
-      if(!text || text.length<8 || /^\{\{[^{}]+\}\}$/.test(text) || !input.instruction.includes(text))continue;
-      check(prompts.some(p=>p.content.includes(text)),'chatPreset.private');
-    }
-    projections.set(input,JSON.stringify(input));
-    return input;
+    return TAChatPresetAI.projectLegacy(preset,options);
   }
   type Projection=ReturnType<typeof sanitizeForModel>;
   export function checkInput(task:string,input:Projection){
-    check(projections.has(input) && !hasSensitiveData(input) && projections.get(input)===JSON.stringify(input) &&
-      (task==='chat-preset:explain' || task==='chat-preset:revise' && input.selectedIdentifiers.length>0),'chatPreset.private');
-    return input;
+    check(task==='chat-preset:explain' || task==='chat-preset:revise','chatPreset.private');
+    return TAChatPresetAI.checkInput(task,input);
   }
   export function validateResponse(task:string,raw:unknown,input:Projection){
     checkInput(task,input);
-    check(object(raw) && !hasSensitiveData(raw) && Object.keys(raw).length===1,'chatPreset.response');
-    if(task==='chat-preset:explain'){
-      check(typeof raw.explanation==='string' && raw.explanation.trim(),'chatPreset.response');
-      return {explanation:raw.explanation};
-    }
-    check(Array.isArray(raw.changes) && raw.changes.length,'chatPreset.response');
-    const seen=new Set<string>();
-    const changes=raw.changes.map((row:unknown)=>{
-      check(object(row) && Object.keys(row).length===2 && isId(row.identifier) &&
-        typeof row.content==='string' && row.content.trim() && !/[\ud800-\udfff]/u.test(row.content),'chatPreset.response');
-      const id=row.identifier;
-      check(includes(input.selectedIdentifiers,id) && !seen.has(String(id)) &&
-        input.prompts.some(p=>sameId(p.identifier,id) && !p.marker && !p.locked),'chatPreset.response');
-      seen.add(String(id));return {identifier:id,content:row.content};
-    });
-    return {changes};
+    return TAChatPresetAI.validateResponse(task,raw,input);
   }
 }

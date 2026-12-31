@@ -674,11 +674,25 @@ var TAModelProviders;
     function claudeThinking(task, effort, cap) {
         const budget = budgetTable.get(effort) || 0;
         const reserve = cap >= budget + 2048 ? 2048 : 1024;
-        const room = isLongTask(task) || task === 'world-blueprint' || task.startsWith('world-blueprint:') || task === 'pair-review:plan'
+        const room = isLongTask(task) || task.startsWith('chat-preset:') || task === 'world-blueprint' || task.startsWith('world-blueprint:') || task === 'pair-review:plan'
             ? Math.floor(cap / 4) : Math.max(1024, cap - reserve);
         return cap > 1024 && room >= 1024 ? Math.min(budget, room) : 0;
     }
     TAModelProviders.claudeThinking = claudeThinking;
+    function limitClaudeThinking(body, cap, config, record) {
+        if (!body.thinking)
+            return;
+        const thinking = obj(body.thinking);
+        const tokens = Math.min(Number(thinking.budget_tokens), Math.floor(cap / 4));
+        if (cap > 1024 && Number.isSafeInteger(tokens) && tokens >= 1024) {
+            thinking.budget_tokens = tokens;
+            return;
+        }
+        delete body.thinking;
+        body.temperature = TAModelProviders.claudeTemperature(config);
+        record.transportNote = TAModelProviders.thinkingFallback;
+    }
+    TAModelProviders.limitClaudeThinking = limitClaudeThinking;
     function geminiLiterarySafety(config) {
         const threshold = app.TAI18n?.prefs?.adult === true && config.profile !== 'strict' ? 'BLOCK_NONE' : 'BLOCK_ONLY_HIGH';
         return ['HARM_CATEGORY_HARASSMENT', 'HARM_CATEGORY_HATE_SPEECH', 'HARM_CATEGORY_SEXUALLY_EXPLICIT',
@@ -1631,7 +1645,8 @@ var TAModelProviders;
         return estimatePayload(envelope) + count * 1600;
     }
     const positive = (value) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0;
-    const scopedTask = (task) => task.startsWith('first-card:') || task.startsWith('world-blueprint:') || task === 'pair-review:plan';
+    const smallSample = (task) => task.startsWith('first-card:') || task.startsWith('chat-preset:');
+    const scopedTask = (task) => smallSample(task) || task.startsWith('world-blueprint:') || task === 'pair-review:plan';
     function effortReserve(task, effort) {
         const reserves = { none: 0, minimal: 256, low: 512, medium: 2048, high: 4096, xhigh: 8192, max: 8192 };
         const tokens = Object.hasOwn(reserves, effort) ? reserves[effort] : scopedTask(task) ? 1024 : 512;
@@ -1711,21 +1726,25 @@ var TAModelProviders;
         const outputTokens = reservedTokens - thinkingTokens;
         const safetyTokens = Math.max(128, Math.ceil(inputTokens * .05));
         const totalTokens = inputTokens + reservedTokens + safetyTokens;
-        const contextWindow = positive(capabilities.manual) || positive(capabilities.context);
+        const manual = positive(capabilities.manual), reported = positive(capabilities.context);
+        const contextWindow = task.startsWith('chat-preset:') && manual && reported ? Math.min(manual, reported) : manual || reported;
         const uncertainWindow = !contextWindow;
         // Planning reads the same manuscript as a single review (transport guard).
         // A fixed blueprint ceiling lets a smaller reply free space for the input.
-        const windowTokens = contextWindow || (task.startsWith('first-card:') ? Math.min(32768, 8192 + reservedTokens) :
+        const windowTokens = contextWindow || (smallSample(task) ? Math.min(32768, 8192 + reservedTokens) :
             task.startsWith('world-blueprint:') || outputCapOmitted ? 131072 : null);
         const remainingTokens = windowTokens === null ? null : windowTokens - totalTokens;
         const uncertainCap = outputCapOmitted && uncertainWindow && scoped;
-        const fits = (remainingTokens === null || remainingTokens >= 0) && !uncertainCap;
+        const shortText = task.startsWith('chat-preset:') && typeof TAChatPresetAI !== 'undefined' &&
+            TAChatPresetAI.isPresetTask(task) && textTarget(reservedTokens, thinkingTokens) < TAChatPresetAI.minimumText(task);
+        const fits = (remainingTokens === null || remainingTokens >= 0) && !uncertainCap && !shortText;
         const status = fits ? (uncertainWindow ? 'uncertain' : 'ok') :
             !outputCapOmitted && task.startsWith('world-blueprint:') ? 'shrink' : 'pause';
         const reason = !fits && outputCapOmitted ? '接口移除了回复上限，无法确认剩余空间，已暂停。' :
-            !fits && uncertainWindow ? '模型窗口未知，请减少资料或填写模型窗口后重试。' :
-                !fits ? '请求和预留回复超过可用空间，请减少资料或换用更大窗口。' :
-                    uncertainWindow ? '模型窗口未知，按小样估算，实际可能放不下。' : '预计可容纳本次请求和回复。';
+            shortText ? '正文预算不足，请降低推理强度、缩小选择范围或提高回复上限。' :
+                !fits && uncertainWindow ? '模型窗口未知，请减少资料或填写模型窗口后重试。' :
+                    !fits ? '请求和预留回复超过可用空间，请减少资料或换用更大窗口。' :
+                        uncertainWindow ? '模型窗口未知，按小样估算，实际可能放不下。' : '预计可容纳本次请求和回复。';
         return { fits, status, reason, measured, inputTokens, outputTokens, thinkingTokens, reservedTokens, outputCap,
             outputCapOmitted, safetyTokens, totalTokens, contextWindow, windowTokens, remainingTokens, uncertainWindow };
     }

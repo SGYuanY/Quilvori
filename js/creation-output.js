@@ -241,7 +241,43 @@
     if(remove && own(item,'entryId'))next.entryId=pairId(item.entryId,'entry',context);
     return next;
   }
+  function normalizeDiagnosis(task,parsed,context){
+    const ai=root.TAChatPresetAI,ignored=new Set();
+    function clean(value){
+      ai.checkResponse(task,value,context);
+      root.NIJANAI.checkPresetControl(value);
+      const result={...value};
+      for(const [key,item] of Object.entries(value)){
+        if(!safeExtraNotes.has(key) || !isNoteValue(item))continue;
+        ignored.add(key);
+        delete result[key];
+      }
+      return result;
+    }
+    let result=clean(parsed);
+    if(own(result,'result') && Object.keys(result).length===1)result=clean(result.result);
+    // Findings contain no numeric fields. In particular a numeric-looking
+    // identifier or a quoted number must retain its spelling and type.
+    const ids=new Set(),ambiguous=new Set();
+    for(const {identifier} of [...context.prompts,...context.catalog]){
+      const key=String(identifier);
+      if(ids.has(key))ambiguous.add(key);
+      ids.add(key);
+    }
+    function visibleId(id){
+      if(typeof id!=='string' || !id.startsWith('#') || ids.has(id))return id;
+      const bare=id.slice(1);
+      return ids.has(bare) && !ambiguous.has(bare)?bare:id;
+    }
+    if(Array.isArray(result.findings))result.findings=result.findings.map(row=>{
+      if(!object(row))return row;
+      root.NIJANAI.checkPresetControl(row);
+      return Array.isArray(row.identifiers)?{...row,identifiers:row.identifiers.map(visibleId)}:row;
+    });
+    return {result,ignored:[...ignored]};
+  }
   function normalizeTask(task,parsed,context={}){
+    if(root.TAChatPresetAI?.isDiagnostic(task))return normalizeDiagnosis(task,parsed,context);
     if(!object(parsed))return {result:parsed,ignored:[]};
     if(task==='status:design' || task==='regex:revise' || task.startsWith('create:'))
       return normalizeModule(task,parsed,context);

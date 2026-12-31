@@ -484,9 +484,21 @@ namespace TAModelProviders {
   export function claudeThinking(task:string,effort:string,cap:number){
     const budget=budgetTable.get(effort) || 0;
     const reserve=cap>=budget+2048 ? 2048 : 1024;
-    const room=isLongTask(task) || task==='world-blueprint' || task.startsWith('world-blueprint:') || task==='pair-review:plan'
+    const room=isLongTask(task) || task.startsWith('chat-preset:') || task==='world-blueprint' || task.startsWith('world-blueprint:') || task==='pair-review:plan'
       ? Math.floor(cap/4) : Math.max(1024,cap-reserve);
     return cap>1024 && room>=1024 ? Math.min(budget,room) : 0;
+  }
+  export function limitClaudeThinking(body:Dict,cap:number,config:Config,record:Task){
+    if(!body.thinking)return;
+    const thinking=obj(body.thinking);
+    const tokens=Math.min(Number(thinking.budget_tokens),Math.floor(cap/4));
+    if(cap>1024 && Number.isSafeInteger(tokens) && tokens>=1024){
+      thinking.budget_tokens=tokens;
+      return;
+    }
+    delete body.thinking;
+    body.temperature=claudeTemperature(config);
+    record.transportNote=thinkingFallback;
   }
   function geminiLiterarySafety(config:Config){
     const threshold=app.TAI18n?.prefs?.adult===true && config.profile!=='strict'?'BLOCK_NONE':'BLOCK_ONLY_HIGH';

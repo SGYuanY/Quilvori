@@ -48,7 +48,8 @@ namespace TAModelProviders {
     return estimatePayload(envelope)+count*1600;
   }
   const positive=(value:unknown)=>typeof value==='number' && Number.isSafeInteger(value) && value>0 ? value : 0;
-  const scopedTask=(task:string)=>task.startsWith('first-card:') || task.startsWith('world-blueprint:') || task==='pair-review:plan';
+  const smallSample=(task:string)=>task.startsWith('first-card:') || task.startsWith('chat-preset:');
+  const scopedTask=(task:string)=>smallSample(task) || task.startsWith('world-blueprint:') || task==='pair-review:plan';
   function effortReserve(task:string,effort:string){
     const reserves:Record<string,number>={none:0,minimal:256,low:512,medium:2048,high:4096,xhigh:8192,max:8192};
     const tokens=Object.hasOwn(reserves,effort) ? reserves[effort]! : scopedTask(task) ? 1024 : 512;
@@ -122,20 +123,24 @@ namespace TAModelProviders {
     const outputTokens=reservedTokens-thinkingTokens;
     const safetyTokens=Math.max(128,Math.ceil(inputTokens*.05));
     const totalTokens=inputTokens+reservedTokens+safetyTokens;
-    const contextWindow=positive(capabilities.manual) || positive(capabilities.context);
+    const manual=positive(capabilities.manual),reported=positive(capabilities.context);
+    const contextWindow=task.startsWith('chat-preset:') && manual && reported ? Math.min(manual,reported) : manual || reported;
     const uncertainWindow=!contextWindow;
     // Planning reads the same manuscript as a single review (transport guard).
     // A fixed blueprint ceiling lets a smaller reply free space for the input.
     const windowTokens=contextWindow || (
-      task.startsWith('first-card:') ? Math.min(32768,8192+reservedTokens) :
+      smallSample(task) ? Math.min(32768,8192+reservedTokens) :
       task.startsWith('world-blueprint:') || outputCapOmitted ? 131072 : null
     );
     const remainingTokens=windowTokens===null ? null : windowTokens-totalTokens;
     const uncertainCap=outputCapOmitted && uncertainWindow && scoped;
-    const fits=(remainingTokens===null || remainingTokens>=0) && !uncertainCap;
+    const shortText=task.startsWith('chat-preset:') && typeof TAChatPresetAI!=='undefined' &&
+      TAChatPresetAI.isPresetTask(task) && textTarget(reservedTokens,thinkingTokens)<TAChatPresetAI.minimumText(task);
+    const fits=(remainingTokens===null || remainingTokens>=0) && !uncertainCap && !shortText;
     const status=fits ? (uncertainWindow?'uncertain':'ok') :
       !outputCapOmitted && task.startsWith('world-blueprint:')?'shrink':'pause';
     const reason=!fits && outputCapOmitted ? '接口移除了回复上限，无法确认剩余空间，已暂停。' :
+      shortText ? '正文预算不足，请降低推理强度、缩小选择范围或提高回复上限。' :
       !fits && uncertainWindow ? '模型窗口未知，请减少资料或填写模型窗口后重试。' :
       !fits ? '请求和预留回复超过可用空间，请减少资料或换用更大窗口。' :
       uncertainWindow ? '模型窗口未知，按小样估算，实际可能放不下。' : '预计可容纳本次请求和回复。';

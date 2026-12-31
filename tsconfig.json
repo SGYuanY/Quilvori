@@ -25,6 +25,7 @@
     "src/formats/chat-presets.ts",
     "src/storage/chat-preset-history.ts",
     "src/formats/chat-preset-stitch.ts",
+    "src/formats/chat-preset-ai.ts",
     "src/formats/chat-preset-ui-meta.ts",
     "src/formats/chat-preset-assets.ts",
     "src/sync/chat-preset.ts",

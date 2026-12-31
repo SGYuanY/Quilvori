@@ -2120,6 +2120,36 @@ async function backupBlob(packet) {
             return decode(envelope(text, strict, false));
         }
     }
+    // JSON.parse silently overwrites earlier keys. Scan string tokens first,
+    // with a distinct key set per object (including objects inside arrays).
+    // Leave the full grammar, escapes and single-root check to the JSON parser.
+    function parseUniqueObject(raw) {
+        if (!/^[ \r\n\t]*\{/.test(raw))
+            return invalid();
+        const stack = [];
+        for (let i = 0; i < raw.length; i++) {
+            if (raw[i] === '{')
+                stack.push(new Set());
+            else if (raw[i] === '}')
+                stack.pop();
+            else if (raw[i] === '"') {
+                const start = i;
+                while (++i < raw.length && raw[i] !== '"')
+                    if (raw[i] === '\\')
+                        i++;
+                const end = i + 1;
+                while (i + 1 < raw.length && /[ \r\n\t]/.test(raw[i + 1]))
+                    i++;
+                if (raw[i + 1] !== ':')
+                    continue;
+                const keys = stack.at(-1), key = JSON.parse(raw.slice(start, end));
+                if (!keys || keys.has(key))
+                    return invalid();
+                keys.add(key);
+            }
+        }
+        return JSON.parse(raw);
+    }
     // Only decode complete JSON escapes. A trailing high surrogate may be
     // waiting for its second escape; malformed code units elsewhere are errors.
     function passage(fragment) {
@@ -2429,5 +2459,5 @@ async function backupBlob(packet) {
         }
         return pattern.slice(0, matched).join('');
     }
-    Object.assign(globalThis, { TAJsonRecovery: { parse, thoughts, inspect, join, overlap } });
+    Object.assign(globalThis, { TAJsonRecovery: { parse, parseUniqueObject, thoughts, inspect, join, overlap } });
 })();

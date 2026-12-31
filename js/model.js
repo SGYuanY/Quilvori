@@ -616,7 +616,15 @@
   const blueprintTask=task=>['world-blueprint:outline','world-blueprint:entry','world-blueprint:entry-continue'].includes(task);
   const firstCardTask=task=>['first-card:brief','first-card:draft','first-card:revise'].includes(task);
   const creativeTask=task=>task.startsWith('create:') || ['first-card:draft','first-card:revise','world-blueprint:entry','world-blueprint:entry-continue'].includes(task);
-  const chatPresetTask=task=>task==='chat-preset:revise' || task==='chat-preset:explain';
+  const chatPresetTask=task=>root.TAChatPresetAI?.isPresetTask(task)===true;
+  function checkedPreset(task,input,options){
+    if(!task?.startsWith('chat-preset:'))return false;
+    if(!chatPresetTask(task) || options?.mode!==undefined || options?.images?.length ||
+        options?.continuation || options?.semantic || options?.writingSelections?.length)
+      throw Object.assign(Error(tr('chatPreset.private')),{code:'chatPreset.private'});
+    root.TAChatPresetAI.checkInput(task,input);
+    return true;
+  }
   const authoringTask=task=>chatPresetTask(task) || task==='preset:adapt' || blueprintTask(task);
   function usesStudioBudget(task) {
     return firstCardTask(task) || authoringTask(task) || task?.startsWith('create:') || ['edit','pair-review','pair-review:plan','discuss','questions','ideas'].includes(task);
@@ -692,7 +700,9 @@
         ko: "韩语",
         th: "泰语",
       }[root.TAI18n?.prefs?.lang || "zh"] || "中文";
-    text += mode==='pair-review' || mode==='pair-review:plan' || mode==='persona-revise' || mode==='preset:adapt' || isCopilot(mode)
+    text += chatPresetTask(mode)
+      ? `\n用${language}撰写解说和诊断。改稿正文沿用各块原文的语言，除非用户要求翻译。新写内容沿用 brief 的语言。逐字引用原文，保留 JSON 字段名。`
+      : mode==='pair-review' || mode==='pair-review:plan' || mode==='persona-revise' || mode==='preset:adapt' || isCopilot(mode)
       ? `\n用${language}撰写审阅意见，修改后的字段沿用各自原文的语言，除非用户要求翻译。逐字引用原文，保留 JSON 字段名。`
       : `\n默认用${language}填写新正文、沟通答复和检查报告；用户明确指定语言时以用户要求为准。引用原文保持原样，JSON 字段名保持任务规定的格式。`;
     if (mode && mode.startsWith("create:")) {
@@ -781,11 +791,12 @@
     'targets','journalSource','sourceBook','authoringPresets']);
   function taskSegments(input,task) {
     if (!object(input) || visionTask(task)) return {content:JSON.stringify(input)};
+    const presetKeys=chatPresetTask(task) && root.TAChatPresetAI.stableKeys(task);
     const stable=Object.create(null), dynamic=Object.create(null);
     for (const [key,value] of Object.entries(input)) {
       if (volatileKeys.has(key)) continue;
       const presetSource=task==='preset:adapt' && (key==='preset' || key==='references') ||
-        chatPresetTask(task) && (key==='prompts' || key==='order');
+        presetKeys && presetKeys.includes(key);
       const manuscript=task==='pair-review:plan' && key==='manuscripts';
       const world=task==='world-blueprint:entry-continue' && key==='world';
       const priorPass=task==='create:character' && input.characterPass && key==='currentDraft';
@@ -827,7 +838,7 @@
       answers:list(input.answers).map(q=>({question:literal(q?.question),answer:literal(q?.answer)})),lockedQuotes};
   }
   function outgoingInput(task,input,options) {
-    if(chatPresetTask(task))return root.TAChatPresetStitch.checkInput(task,input);
+    if(checkedPreset(task,input,options))return input;
     if(firstCardTask(task))return firstCardInput(task,input);
     if((task==='world-blueprint:entry' || task==='world-blueprint:entry-continue') && object(input.current)){
       const budget=outputBudget(task,options?.profileId);
@@ -861,8 +872,8 @@
       const tier=input.current?.length==='deep'?16384:input.current?.length==='short'?4096:8192;
       return Math.min(tier,tokenLimit(options?.blueprintOutputLimit) || tier);
     }
-    if(task==='chat-preset:explain')return 4096;
-    if(task==='preset:adapt' || task==='chat-preset:revise')return 16384;
+    if(chatPresetTask(task))return root.TAChatPresetAI.outputBudget(task,input);
+    if(task==='preset:adapt')return 16384;
   }
   function requestBody(protocol,turns,config,record,creative,limit,json,prefix,continuation,budget,windowSize,sampling) {
     if(!budget)
@@ -880,8 +891,7 @@
     // selected tier explicitly, bounded by the model's reported output limit.
     const parameters=protocol==='gemini'?body.generationConfig:body;
     parameters[providers.outputLimitField(protocol,config)]=cap;
-    if(protocol==='anthropic' && body.thinking)
-      body.thinking.budget_tokens=Math.min(body.thinking.budget_tokens,Math.floor(cap/4));
+    if(protocol==='anthropic')providers.limitClaudeThinking(body,cap,config,record);
     return body;
   }
   function editEnvelopeSize(context, task='edit', profileId) {
@@ -910,7 +920,8 @@
     const info={...root.NIJANModel.capabilities(profileId)};
     // A catalog window remains authoritative for legacy long-form creation.
     if(task?.startsWith('create:') && info.context)info.manual=0;
-    info.maxTokens=task==='world-blueprint:outline'?outputBudget(task,profileId).wireMaxOutput:effectiveOutputLimit(profileId);
+    if(chatPresetTask(task))info.maxTokens=Math.min(info.maxTokens || Infinity,outputBudget(task,profileId).wireMaxOutput);
+    else info.maxTokens=task==='world-blueprint:outline'?outputBudget(task,profileId).wireMaxOutput:effectiveOutputLimit(profileId);
     return info;
   }
   function wireBudget(body,payload,protocol,config,record,info,measuredInputTokens,previousOutputCap){
@@ -918,6 +929,7 @@
       reasoningEffort:record.reasoningEffort,measuredInputTokens,previousOutputCap});
   }
   function inspectRequestBudget(task,context,options={}){
+    if(checkedPreset(task,context,options))options={profileId:options.profileId};
     const row=profileRow(registry(),options.profileId);
     if(!row)return; // Missing profiles are rejected by requestProfile before dispatch.
     const config=configOf(row.config),info=budgetInfo(row.id,task);
@@ -1093,10 +1105,11 @@
     const {text,record}=await requestResult(messages,options);
     return {text,record};
   }
-  async function requestResult(messages, options) {
+  async function requestResult(messages, options, presetInput) {
     const route = root.TAUI?.state?.route;
     if (unlocking) await ready;
     const opts=options || {},expected=opts.expectedConnection;
+    const preset=checkedPreset(opts.task,presetInput,opts);
     checkConnection(expected);
     const profile=requestProfile(opts.profileId), config=configOf(profile.config);
     if (expected!==undefined && profile.id!==registry().active.id) throw changedConnection();
@@ -1179,6 +1192,15 @@
           echo ||= filter.echoed(text);
         }
       }
+      // A preset response can contain untrusted suggestions or hidden text.
+      // Publish only counters until validation has produced a safe result.
+      if(preset){
+        if(streamRecord.usageStats)record.usageStats=providers.normalizeUsage(streamRecord.usageStats);
+        const stop=streamRecord.stopReason;
+        if(/^(?:stop|end_turn|complete|stop_sequence|length|max_(?:output_)?tokens|refusal|content_filter|safety|toxic)$/i.test(stop))
+          record.stopReason=stop;
+        return {text:echo?'':redact(text),echo,reasoningOnly:!!reasoning.trim() && !text.trim()};
+      }
       record.reasoning=filter.strict(redactImages(reasoning,images));
       record.output=echo ? '' : redact(text);
       for (const key of ['usage','usageStats','stopReason','transportNote'])
@@ -1187,7 +1209,7 @@
       // short-lived return value has that exemption, never the saved record.
       return {text:record.task==='test' ? redactImages(filter.authored(text,true),images) : record.output,echo};
     }
-    const activity = watchActivity(record,record.idleMs,opts.signal,images.length ? null : publishProgress);
+    const activity = watchActivity(record,record.idleMs,opts.signal,images.length || preset ? null : publishProgress);
     // A desktop Vertex request can be awaiting OAuth inside the transport.
     // Abort its signal immediately on a recipient change, before its POST.
     let changed=false,dispatched=false,attempts=0,compatRetries=0;
@@ -1235,6 +1257,7 @@
           }
           // A compatibility retry may remove the cap from the final payload.
           lastRequestedCap=budget.outputCap;
+          if(preset)root.TAChatPresetAI.checkInput(record.task,presetInput);
           const response=await providers.request(config,url,{
             method:'POST',signal:activity.signal,body:payload,
             headers:{'Content-Type':'application/json', Accept:'text/event-stream, application/json'},
@@ -1282,7 +1305,7 @@
       }
       if(result.echo)throw Object.assign(Error(tr(headerEcho)),{code:'header-echo'});
       if (!result.text.trim()) {
-        const reasoningOnly = !!record.reasoning.trim();
+        const reasoningOnly = result.reasoningOnly || !!record.reasoning.trim();
         record.emptyReason = reasoningOnly ? 'reasoning' : 'empty';
         const message = reasoningOnly
           ? reasoningAdvice(record.stopReason)
@@ -1308,6 +1331,10 @@
       if (timeout === 'first-byte-timeout') record.error = tr('等待接口首个数据包超时。可在模型设置延长空闲等待。');
       else if (timeout === 'idle-timeout') record.error = tr('接收中途超时。接口已停止传输，已收到的内容可在任务记录中查看。');
       else if (record.status === 'cancelled') record.error = tr('已停止，原稿已保留。');
+      else if(preset && error.code==='safety-blocked')record.error=tr('模型服务商已因安全策略拦截本次请求，原稿已保留。请调整措辞或更换模型后重试。');
+      else if(preset && (streamRecord || record.httpStatus>=400) &&
+          !['empty-output','budget-uncertain','budget-exceeded','chatPreset.private'].includes(error.code))
+        record.error=tr(error.code==='incomplete-output'?'预设回复不完整，请缩小范围后手动重试。':'模型未完成任务。');
       else record.error = tr(error.message);
       if (timeout && record.httpStatus >= 400) record.error = 'HTTP ' + record.httpStatus + ' · ' + record.error;
       record.error = cleanError(redactImages(record.error,images),config);
@@ -1319,10 +1346,10 @@
       retainRequest(record,messages,{...opts,interrupted:!!error.interrupted},filter);
       // A lost stream, a provider refusal and a full completion budget need
       // different remedies. Only a provider length signal identifies the last.
-      if (lengthStop && !record.output.trim() && record.reasoning.trim()) {
+      if (lengthStop && (partial.reasoningOnly || !record.output.trim() && record.reasoning.trim())) {
         record.emptyReason='reasoning';
         record.error=reasoningAdvice(record.stopReason);
-      } else if (lengthStop) {
+      } else if (lengthStop && !preset) {
         const limit=tr('回复达到模型单次输出上限（含思考 Token），已被截断。上下文窗口超限则指输入和预留输出合计超过窗口大小。');
         const action=record.recovery?.round<MAX_CONTINUATION_ROUNDS ? tr('可一键续写，或查看本次原稿。') :
           record.output.trim() ? tr('可在任务记录中查看本次原稿。') : tr('本次没有生成正文，请缩小范围后重试。');
@@ -1530,7 +1557,11 @@
   }
   function parseStrictJson(raw) { return parseJson(raw,true); }
   function taskOutput(task, raw) {
-    if (chatPresetTask(task) || firstCardTask(task) || visionTask(task) || task==='extract:lore') return parseStrictJson(raw);
+    if(chatPresetTask(task)){
+      try{return root.TAJsonRecovery.parseUniqueObject(raw);}
+      catch{throw Object.assign(Error(tr('chatPreset.response')),{code:'invalid-output'});}
+    }
+    if (firstCardTask(task) || visionTask(task) || task==='extract:lore') return parseStrictJson(raw);
     if (["questions", "ideas", "discuss"].includes(task))
       return root.NIJANCreativeDialogue.decode(task, raw);
     return parseJson(raw);
@@ -1552,6 +1583,7 @@
       'world-blueprint:entry-continue':['续写蓝图条目'],
       'preset:adapt':['预设改配'], 'world-blueprint:outline':['生成目录蓝图'], 'world-blueprint:entry':['按蓝图精写单条'],
       'chat-preset:revise':['AI 局部改稿'], 'chat-preset:explain':['AI 分组解说'],
+      'chat-preset:diagnose':['AI 体检诊断'],
       'copilot:clarify':['先核对理解'], 'copilot:revise':['请 AI 改稿'],
       'linked-review':['linked.title'],'source-review':['writing.review'],
       edit:['定向改稿','样稿定向调整'], review:['逻辑与人设检查','人设与设定检查'],
@@ -1564,7 +1596,7 @@
   function isStatusTask(task){return task==='status:design' || task==='create:status';}
   function describeScope(task,label,input,images=[]){
     const ai=root.NIJANAI, lines=[taskLabel(task,label)];
-    if(chatPresetTask(task))return lines[0]+' · '+tr('chatPreset.sent',{count:input.prompts.length});
+    if(chatPresetTask(task))return lines[0]+' · '+root.TAChatPresetAI.describeScope(task,input,tr);
     const add=(name,value)=>lines.push(tr(name)+' · '+value);
     if(firstCardTask(task)){
       lines.push(tr(task==='first-card:revise'?'只发送角色名、基调、选中段落、相关原句和修改要求。':
@@ -1655,12 +1687,9 @@
     return lines.join('\n');
   }
   async function runTask(task, context, options) {
-    if(chatPresetTask(task)){
+    if(checkedPreset(task,context,options)){
       // Only a fresh projection is eligible. In particular, a continuation
       // or an image must never become an unreviewed second input channel.
-      root.TAChatPresetStitch.checkInput(task,context);
-      if(options?.images?.length || options?.continuation || options?.semantic || options?.writingSelections?.length)
-        throw Error(tr('chatPreset.private'));
       options={signal:options?.signal,profileId:options?.profileId};
     }
     const images = options?.images ?? [];
@@ -1758,6 +1787,7 @@
           : {kind:'character', id:input.targets[0].id, name:input.targets[0].name}} : null,
         scopeSummary:describeScope(task,options?.label,input,images),
       }),
+      chatPresetTask(task)?input:undefined,
     );
     const {filter}=response;
     try {
@@ -1841,10 +1871,11 @@
         result.recordId=response.record.id;
         result.rawReply=filter.strict(response.text);
       }
-      const partial=result.lockedSkipped?.length || incompleteReview ||
+      const partial=result.lockedSkipped?.length || incompleteReview || (chatPresetTask(task) && result.omitted?.length) ||
         (['linked-review','source-review'].includes(task) && result.omitted>0);
       response.record.status = partial ? "partial" : "validated";
       response.record.result = result;
+      if(chatPresetTask(task))response.record.output=JSON.stringify(result);
       if (task === "review" && !blocks.length) {
         if(filter.authored(serialized)!==serialized)omitSnapshot(response.record);
         else response.record.reviewSource=serialized;
