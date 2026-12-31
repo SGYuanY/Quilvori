@@ -125,7 +125,8 @@ app.whenReady().then(async()=>{
   assert.equal(await run(()=>document.querySelector('.cp-message').hidden),false);
   await click(field('ack-private'));await finish('export-confirm');
   assert.equal(await run(()=>presetDownloads[1].data.prompts[0].content),'PRIVATE_SENTINEL');
-  await act('history');await click('.cp-version summary');await act('snapshot-export');
+  await act('history');await present('[data-cp-dialog=history] .cp-version summary');
+  await click('.cp-version summary');await act('snapshot-export');
   await present('[data-cp-dialog=export]');await act('export-confirm');await dialogIdle();
   assert.equal(await run(()=>presetDownloads.length),3);
   assert.doesNotMatch(JSON.stringify(await run(()=>presetDownloads.at(-1))),/PRIVATE_SENTINEL/);
