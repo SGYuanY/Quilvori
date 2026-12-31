@@ -59,6 +59,15 @@ test('inline code requires exactly matching runs of 1 to 32 backticks',()=>{
   assert.deepEqual(spans.markdown('a '+huge+' x '+huge),[]);
 });
 
+test('backticks in a backtick fence info string fall through to inline matching',()=>{
+  const inline='\x60\x60\x60inline code\x60\x60\x60',text=inline+'\r\nHello {{user}} normal prose.';
+  const scan=spans.scan(text);
+  assert.deepEqual(parts(text,scan,'inline'),[inline]);
+  assert.equal(prose(text,scan),'\r\nHello  normal prose.');
+  assert.equal(scan.incomplete,false);
+  assert.equal(spans.markdown('~~~a\x60b\ncode\n~~~')[0].kind,'fence');
+});
+
 test('status and custom tags stay outside code and never pair through inline literals',()=>{
   const text='🌙\r\n<status>A</status>\r\n\x60<status>fake</status>\x60 <Tide-Log>HP: 2</tide-log>';
   const result=spans.scan(text,{tags:['tide-log']});
@@ -68,6 +77,37 @@ test('status and custom tags stay outside code and never pair through inline lit
   const quoted='<% getvar("<status>") %> {{// <status> }} narrative';
   assert.equal(prose(quoted,spans.scan(quoted)),'  narrative');
   assert.ok(spans.scan('<status>A \x60sample\x60 B</status>').incomplete);
+});
+
+test('ST separators, aliases, HTML, comparisons and stray names never hide prose',()=>{
+  const html='br hr img em strong span div details summary ruby rt rp ul ol li table thead tbody tr th td blockquote pre code h1 h6 small sub sup del mark';
+  for(const text of ['<START>\n{{user}}: Hello\n{{char}}: She smiled softly.',
+    '<user> walked into the room and spoke to <char>.','Hello<br>World','She felt <em>a chill</em>.',
+    '<div class="note">Regular text here.</div> After.','Compare a <xy and b > c. Still normal prose.',
+    'Before <word> after.','<tide-log kind="note">Visible.</tide-log>',
+    ...html.split(' ').map(tag=>'<'+tag+'>Visible.</'+tag+'>')]){
+    const scan=spans.scan(text);
+    assert.equal(scan.incomplete,false,text);
+    assert.deepEqual(parts(text,scan,'tag'),[],text);
+    assert.equal(prose(text,scan),text.replace(/\{\{(?:user|char)\}\}/g,''),text);
+  }
+});
+
+test('only declared protocols protect unfinished blocks, including with stray inner names',()=>{
+  const pair='<Tide-Log>🌊 <word> 3</tide-log>',text='x '+pair+' y <word> end';
+  for(const options of [{},{tags:['other']}]){
+    const scan=spans.scan(text,options);
+    assert.deepEqual(parts(text,scan,'tag'),[pair]);
+    assert.equal(prose(text,scan),'x  y <word> end');assert.equal(scan.incomplete,false);
+  }
+  for(const tag of ['status','Tide-Log']){
+    const open='<'+tag+'>unfinished',scan=spans.scan(open,{tags:['tide-log']});
+    assert.equal(scan.incomplete,true);assert.deepEqual(parts(open,scan,'tag'),[open]);
+    const recovered=open+'<'+tag+'>ok</'+tag+'> prose';
+    assert.equal(prose(recovered,spans.scan(recovered,{tags:['tide-log']})),' prose');
+  }
+  assert.deepEqual(parts('<status class="note">',spans.scan('<status class="note">'),'tag'),[]);
+  assert.equal(spans.protocol('<status class="note">','status').broken,0);
 });
 
 test('MVU sections, YAML plain scalars and JSON Patch have separate, overlapping ownership',()=>{
@@ -92,6 +132,97 @@ test('MVU sections, YAML plain scalars and JSON Patch have separate, overlapping
   assert.equal(prose(front,spans.scan(front)),'\nplain prose');
 });
 
+test('dialogue, isolated colons and Markdown paragraphs are not standalone YAML',()=>{
+  for(const text of ['{{user}}: Hi there!\n{{char}}: Hello, {{user}}! She gasped.',
+    'Note: {{user}}, welcome back!', 'Alice: "Hello, she shivered."', 'She whispered: "Don\'t leave me."',
+    'Alice: "Hello there!"\nBob: "Hi, {{user}}!"','Alice: What did you see?\nBob: Nothing, I think.',
+    'Note: {{user}}, welcome back!\nAlice: "Hello, she shivered."',
+    'Note: important\n\n- A bullet point in plain prose!\n# Heading in Markdown!',
+    'Chapter 1: Dawn\r\n \t\r\n  She stepped onto the wet cobblestones.',
+    '---\nNote: {{user}}\n\nA paragraph without a closing marker.']){
+    const scan=spans.scan(text);
+    assert.deepEqual(parts(text,scan,'yaml'),[],text);
+    assert.deepEqual(scan.bareMacros,[],text);
+    assert.equal(prose(text,scan),text.replace(/\{\{(?:user|char)\}\}/g,''),text);
+  }
+});
+
+test('YAML containers own single lines and bare keys even without surrounding mappings',()=>{
+  for(const [open,close] of [['~~~yaml','~~~'],['\x60\x60\x60yml','\x60\x60\x60'],
+    ['[InitVar]','[/InitVar]'],['---','---'],['---','...']]){
+    for(const line of ['玩家: {{user}}','{{char}}: 1','{{user}}']){
+      const text='🌙\r\n'+open+'\r\n'+line+'\r\n'+close+'\r\nAfter {{user}}';
+      const scan=spans.scan(text);
+      assert.ok(parts(text,scan,'yaml').some(part=>part.includes(line)),text);
+      assert.deepEqual(scan.bareMacros.map(s=>cut(text,s)),[line.match(/\{\{\w+\}\}/)[0]],text);
+      assert.deepEqual(scan.macros.map(s=>s.owner),['yaml',undefined]);
+      assert.equal(prose(text,scan),'🌙\r\n\r\nAfter ',text);
+    }
+  }
+});
+
+test('standalone mappings need structural evidence and end before a fresh paragraph',()=>{
+  for(const block of ['name: {{user}}\nlevel: 2','Name: "Tide"\nPlayer: {{user}}','属性:\n  - {{user}}',
+    '属性:\n  姓名: {{user}}\n  摘要: |\n    值\n\n    下一行']){
+    const tail='\n\n- A bullet point\n# Heading\n  More prose.\n{{char}}: Hi';
+    const text=block+tail,scan=spans.scan(text);
+    assert.deepEqual(parts(text,scan,'yaml'),[block]);
+    assert.deepEqual(scan.bareMacros.map(s=>cut(text,s)),['{{user}}']);
+    assert.equal(prose(text,scan),tail.replace('{{char}}',''));
+  }
+});
+
+test('quoted scalars, comments and block text belong to YAML without bare-value warnings',()=>{
+  const body=['# name: {{user}}','label: "Hello: {{char}}, welcome!"',"note: 'Hero: {{user}}, here'",
+    'story: |-','  {{char}}','','  line: {{user}}','summary: >','  {{user}}',
+    'player: {{user}} # also: {{char}}','friend: {{char}}'].join('\r\n');
+  for(const text of ['[InitVar]\r\n'+body+'\r\n[/InitVar]','~~~yaml\r\n'+body+'\r\n~~~','---\r\n'+body+'\r\n...']){
+    const scan=spans.scan(text);
+    assert.ok(scan.macros.every(s=>s.owner==='yaml'));
+    assert.deepEqual(scan.bareMacros.map(s=>s.start),[text.indexOf('player: ')+8,text.indexOf('friend: ')+8]);
+  }
+});
+
+test('JSON Patch keeps full containers and ignores brackets inside macros, EJS and code',()=>{
+  const first='{"op":"replace","path":"/a","value":{{user}}}';
+  for(const patch of [first,'['+first+',{"op":"add","path":"/b","value":2}]',
+    '[{"op":"add","path":"/hp","value":{{pick::]::{{user}}}}}]',
+    '{"op":"test","path":"/a","value":<%= getvar("]") %>}']){
+    const text='🌙 '+patch+' End',scan=spans.scan(text);
+    assert.deepEqual(parts(text,scan,'json-patch'),[patch]);
+    assert.equal(prose(text,scan),'🌙  End');assert.equal(scan.incomplete,false);
+  }
+  const fake='{"op":"remove","path":"/hp"}';
+  for(const text of ['\x60'+fake+'\x60','{{// '+fake+' }}','<% '+fake+' %>','[{"op":"remove"},{"path":"/hp"}]'])
+    assert.deepEqual(parts(text,spans.scan(text),'json-patch'),[],text);
+  const separate='['+fake+fake+']';
+  assert.deepEqual(parts(separate,spans.scan(separate),'json-patch'),[fake,fake]);
+});
+
+test('a stray prose bracket cannot absorb a following patch or its neighbours',()=>{
+  const patch='[{"op":"replace","path":"/hp","value":1}]';
+  for(const prefix of ['See section [1 and note:\n','See [1 then ','🌕 [ ']){
+    const text=prefix+patch+'\nAfter prose.',scan=spans.scan(text);
+    assert.deepEqual(parts(text,scan,'json-patch'),[patch]);
+    assert.equal(prose(text,scan),prefix+'\nAfter prose.');assert.equal(scan.incomplete,false);
+  }
+});
+
+test('unpaired closing braces are lint diagnostics, not unfinished expression atoms',()=>{
+  const patch='[{"op":"replace","path":"/a","value":{"b":1}}]';
+  for(const text of [patch,'Return JSON: {"state":{"hp":10}}','\x60{"a":{}}\x60','{user}}']){
+    const tree=spans.expressions(text);
+    assert.deepEqual(tree.errors,[{code:'extraClose',at:text.indexOf('}}')}]);
+    assert.equal(tree.incomplete,false);assert.deepEqual(tree.atoms,[]);
+    assert.equal(spans.scan(text).incomplete,false);
+  }
+  assert.deepEqual(parts(patch,spans.scan(patch),'json-patch'),[patch]);
+  const many=spans.expressions('}}'.repeat(spans.maxNodes+10)+'{{user}}');
+  assert.ok(many.errors.length<=spans.maxNodes);
+  assert.equal(many.limited,false);assert.equal(many.atoms[0].kind,'macro');
+  for(const source of ['{{user','<% getvar("hp")'])assert.equal(spans.expressions(source).incomplete,true);
+});
+
 test('EJS reads only literal paths, never runs authored text or guesses computed references',()=>{
   const text='🙂\r\n<%= getvar("stat_data.hp") %> <% getwi(\'World\', "entry") %> '+
     '<% getvar("prefix" + key); globalThis.neverExecute() %> <%= getvar(key) %> <% "{{user}}" %>';
@@ -114,6 +245,15 @@ test('quoted dialogue is opt in and contractions stay in prose',()=>{
   assert.deepEqual(parts(text,spans.scan(text,{quotes:true}),'quote'),quotes);
   const mixed='{{// [InitVar] }} <% getvar("key") %> “hello {{user}}” [{"op":"remove","path":"/hp"}]';
   assert.deepEqual(parts(mixed,spans.scan(mixed,{quotes:true}),'quote'),['“hello {{user}}”']);
+});
+
+test('possessives and unclosed quotes do not consume the next dialogue or paragraph',()=>{
+  const possessives="James' book was on the table. Later, the cats' eyes gleamed.";
+  assert.equal(prose(possessives,spans.scan(possessives,{quotes:true})),possessives);
+  for(const gap of ['\n\n','\r\n \t\r\n']){
+    const text='He said "unclosed quote.'+gap+'She replied "real dialogue" softly.';
+    assert.deepEqual(parts(text,spans.scan(text,{quotes:true}),'quote'),['"real dialogue"']);
+  }
 });
 
 test('unclosed nodes and hard limits are explicit, bounded and safe on hostile delimiter runs',()=>{

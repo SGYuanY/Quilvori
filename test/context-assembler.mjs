@@ -195,6 +195,21 @@ test('multiline comments cannot create a speaker or register a hidden reference'
   }
 });
 
+test('closing JSON braces are literal and only real unclosed expressions flag the block',()=>{
+  const json='Return JSON: {"state":{"hp":10}}';
+  for(const [description,expected] of [[json,json],[json+' for {{user}}',json+' for User'],['{user}}','{user}}']]){
+    const result=assemble({card:{description}});
+    assert.deepEqual(text(result),[expected]);
+    assert.deepEqual(plain(result.blocks[0].uncertainties),[]);
+    assert.deepEqual(plain(result.uncertainties),[]);
+  }
+  for(const open of ['{{user','<% getvar("hp")']){
+    const description=json+' '+open,result=assemble({card:{description}});
+    assert.deepEqual(text(result),[description]);
+    assert.deepEqual(plain(result.blocks[0].uncertainties),[{start:json.length+1,end:description.length,reason:'incomplete'}]);
+  }
+});
+
 test('dynamic, incomplete, missing-context and bounded input stay literal with source offsets',()=>{
   const parts=['{{random::{{user}}::b}}','{{pick::a::b}}','{{getvar::hp}}','{{setvar::hp::{{char}}}}',
     '{{roll::1d6}}','{{time}}','<% neverRun("{{user}}") %>','{{outlet::<%= getvar("key") %>}}',

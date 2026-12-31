@@ -134,6 +134,17 @@ test('only live top-level outlet uses establish explicit relations',()=>{
   assert.deepEqual(Array.from(C.relations(draft,source).filter(r=>r.explicit),r=>r.key),['active']);
 });
 
+test('standalone formats and context-tools still recognise explicit outlet relations',()=>{
+  const host=vm.createContext({structuredClone});
+  for(const name of ['formats','context-tools'])
+    vm.runInContext(fs.readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),host);
+  const source=entry('s',{content:'{{OUTLET:: dispatch }} {{outlet::dispatch}} {{outlet::off}}'});
+  const draft=book(source,entry('a',{position:'outlet',outletName:'dispatch',constant:true}),
+    entry('b',{position:'outlet',outletName:'off',enabled:false}));
+  assert.equal(host.TATextSpans,undefined);
+  assert.deepEqual(Array.from(host.TAContext.relations(draft,source),r=>[r.key,r.explicit]),[['dispatch',true]]);
+});
+
 test('health findings identify actionable entries and references distinguish outlet use from possible recursion',()=>{
   const source=entry('source',{constant:true,comment:'Market Square',content:'{{outlet::dispatch}} A door opens.'});
   const dest=entry('place',{keys:['door','a'],content:'字'.repeat(550),position:'at_depth',depth:10});

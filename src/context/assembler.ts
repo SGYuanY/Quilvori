@@ -83,7 +83,7 @@
   // the source before expansion; inserted names and outlets are never reparsed.
   function preprocess(source:string,env:Environment):Expansion{
     const unchanged={text:source,uncertainties:[],outletRefs:[]};
-    if(!source.includes('{{') && !source.includes('}}') && !source.includes('<%'))return unchanged;
+    if(!source.includes('{{') && !source.includes('<%'))return unchanged;
     const tree=TATextSpans.expressions(source);
     const limited=():Expansion=>({...unchanged,uncertainties:[{start:0,end:source.length,reason:'limited'}]});
     if(tree.limited)return limited();

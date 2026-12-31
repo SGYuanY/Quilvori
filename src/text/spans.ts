@@ -109,16 +109,15 @@ namespace TATextSpans {
     while((match=pattern.exec(source))){
       const at=match.index,top=stack.at(-1),token=match[0];
       if(token==='::' && !top)continue;
-      // Extra closers were diagnostics, not nodes, in the authoring linter.
-      if(token==='}}' && !top && !options.templates){issue('extraClose',at);incomplete=true;continue;}
+      // Literal closing braces (e.g. nested JSON) are lint evidence only.
+      if(token==='}}' && !top){
+        if(!options.templates || errors.length<maxNodes)issue('extraClose',at);
+        continue;
+      }
       if(++count>maxNodes || (token==='{{' && stack.length>=depth)){
         issue('limit',at);limited=true;
         if(!top)atoms.push({kind:'invalid',start:at,end:input.length,limited:true});
         break;
-      }
-      if(token==='}}' && !top){
-        issue('extraClose',at);incomplete=true;
-        atoms.push({kind:'invalid',start:at,end:at+2,incomplete:true});continue;
       }
       if(token==='<%'){
         if(stack.some(node=>node.kind==='comment'))continue;
@@ -176,12 +175,14 @@ namespace TATextSpans {
       const lineEnd=newline.exec(text);
       const bodyStart=lineEnd?newline.lastIndex:text.length;
       const info=text.slice(after,lineEnd?.index ?? text.length).trim();
-      const fence=mark[0]==='~'?/^ {0,3}(~{3,})[ \t]*$/gm:/^ {0,3}(\x60{3,})[ \t]*$/gm;
-      fence.lastIndex=bodyStart;
-      let close:RegExpExecArray|null;
-      do{close=fence.exec(text);}while(close && close[1]!.length<mark.length);
-      return {kind:'fence',mark,info,start,bodyStart,bodyEnd:close?.index ?? text.length,
-        end:close?fence.lastIndex:text.length,...(!close && {incomplete:true})};
+      if(mark[0]==='~' || !info.includes('\x60')){
+        const fence=mark[0]==='~'?/^ {0,3}(~{3,})[ \t]*$/gm:/^ {0,3}(\x60{3,})[ \t]*$/gm;
+        fence.lastIndex=bodyStart;
+        let close:RegExpExecArray|null;
+        do{close=fence.exec(text);}while(close && close[1]!.length<mark.length);
+        return {kind:'fence',mark,info,start,bodyStart,bodyEnd:close?.index ?? text.length,
+          end:close?fence.lastIndex:text.length,...(!close && {incomplete:true})};
+      }
     }
     if(mark[0]==='\x60' && mark.length<=32){
       const inline=/\x60+/g;inline.lastIndex=after;
@@ -210,20 +211,21 @@ namespace TATextSpans {
   }
 
   export type Tag=Boundary & {kind:'tag';tag:string;bodyStart:number;bodyEnd:number};
+  const tagPattern=/<(\/?)([a-z][a-z0-9_-]{1,23})(>|(?=\s|$))/gi;
   // A new opening supersedes a broken one. Never pair a protocol across a
   // Markdown boundary. Status inference can supply its own tag-name policy.
   export function protocol(text:string,target?:string,accept?:(tag:string)=>boolean,offset=0,
       insideExpression?:(start:number)=>boolean){
-    const tags:Tag[]=[],pattern=/<(\/?)([a-z][a-z0-9_-]{1,23})(>|(?=\s|$))/gi;
-    let open:Tag|undefined,broken=-1,match:RegExpExecArray|null;
+    const tags:Tag[]=[];
+    let open:Tag|undefined,broken=-1;
     function abandon(end:number){
       if(open){
         open.incomplete=true;open.end=open.bodyEnd=end;
         broken=open.start;open=undefined;
       }
     }
-    while((match=pattern.exec(text))){
-      const tag=match[2]!.toLowerCase(),start=offset+match.index,end=offset+pattern.lastIndex;
+    for(const match of text.matchAll(tagPattern)){
+      const tag=match[2]!.toLowerCase(),start=offset+match.index!,end=start+match[0].length;
       if(insideExpression?.(start))continue;
       if(target?tag!==target:accept && !accept(tag))continue;
       if(!match[3]){
@@ -239,6 +241,45 @@ namespace TATextSpans {
     }
     abandon(offset+text.length);
     return {tags,broken};
+  }
+
+  // ST aliases and HTML are prose, even when written as balanced tags.
+  const proseNames=new Set(('start user char html head body title base link meta style script noscript template slot '+
+    'iframe frame frameset object embed applet form input button select option optgroup textarea fieldset legend '+
+    'label output datalist img picture source track audio video canvas svg math plaintext xmp listing noembed '+
+    'noframes abbr address area article aside bdi bdo blockquote br caption cite code col colgroup data dd del '+
+    'details dfn dialog div dl dt em figcaption figure footer h1 h2 h3 h4 h5 h6 header hgroup hr ins kbd li main '+
+    'map mark menu meter nav ol param pre progress rp rt ruby samp search section small span strong sub summary '+
+    'sup table tbody td th thead tfoot time tr ul var wbr marquee basefont center font strike big tt').split(' '));
+  function proseTags(text:string,code:Code[],atoms:Atom[],names:readonly string[]=[]){
+    const declared=new Set(['status',...names.map(name=>name.toLowerCase())]);
+    const tags:Tag[]=[];
+    let index=0;
+    for(const [offset,part] of outside(text,code)){
+      // An unknown name only becomes a protocol when paired in this part.
+      // In particular, it cannot interrupt a declared status block.
+      const pending=new Map<string,Tag[]>();
+      for(const match of part.matchAll(tagPattern)){
+        if(!match[3])continue;
+        const tag=match[2]!.toLowerCase(),start=offset+match.index!,end=start+match[0].length;
+        if(proseNames.has(tag))continue;
+        while(index<atoms.length && atoms[index]!.end<=start)index++;
+        if(index<atoms.length && atoms[index]!.start<=start)continue;
+        const stack=pending.get(tag) ?? [];
+        if(match[1]){
+          const open=stack.pop();
+          if(open){open.bodyEnd=start;open.end=end;delete open.incomplete;}
+        }else{
+          // As in protocol(), a fresh status bar supersedes a broken one.
+          const previous=declared.has(tag) && stack.pop();
+          if(previous)previous.bodyEnd=previous.end=start;
+          const stop=offset+part.length;
+          const item:Tag={kind:'tag',tag,start,end:stop,bodyStart:end,bodyEnd:stop,incomplete:true};
+          stack.push(item);pending.set(tag,stack);tags.push(item);
+        }
+      }
+    }
+    return tags.filter(item=>!item.incomplete || declared.has(item.tag));
   }
 
   type DataKind='initvar'|'mvu_update'|'yaml'|'json-patch'|'quote';
@@ -279,6 +320,7 @@ namespace TATextSpans {
   }
   function dialogue(text:string,skip:Range[]){
     const pairs:Record<string,string>={'"':'"',"'":"'",'“':'”','‘':'’','「':'」','『':'』'};
+    const blankLine=/[ \t]*[\r\n]/y;
     const result:Data[]=[];
     let waiting='',start=0,index=0;
     for(let i=0;i<text.length;i++){
@@ -286,7 +328,11 @@ namespace TATextSpans {
       if(index<skip.length && skip[index]!.start<=i){i=skip[index]!.end-1;continue;}
       const c=text[i]!;
       if(c==='\\'){i++;continue;}
-      if(c==="'" && /[a-z0-9]/i.test(text[i-1] ?? '') && /[a-z0-9]/i.test(text[i+1] ?? ''))continue;
+      if(waiting && (c==='\n' || c==='\r' && text[i+1]!=='\n')){
+        blankLine.lastIndex=i+1;
+        if(blankLine.test(text))waiting='';
+      }
+      if(c==="'" && /[a-z0-9]/i.test(text[i-1] ?? '') && (!waiting || /[a-z0-9]/i.test(text[i+1] ?? '')))continue;
       if(!waiting && pairs[c]){waiting=pairs[c]!;start=i;}
       else if(c===waiting){result.push({kind:'quote',start,end:i+1});waiting='';}
     }
@@ -311,81 +357,149 @@ namespace TATextSpans {
     }
     return result;
   }
-  // Recognize mapping lines and their indented continuations, not a YAML
-  // deserializer. The document markers and fence language are stronger hints.
-  function yamlRegions(text:string,code:Code[]){
-    const lines:Data[]=[],fenced:Data[]=[];
+  const blockScalar=/^[|>](?:[+-][1-9]?|[1-9][+-]?)?(?:[ \t]|$)/;
+  // A fence or InitVar owns even a single scalar. In prose, wait for a
+  // second structural line before committing a possible mapping.
+  function yamlRegions(text:string,code:Code[],sections:Data[]){
+    const lines:Data[]=[],docs:Data[]=[],fenced:Data[]=[],init:Data[]=[];
     for(const item of code)if(item.kind==='fence' && /^(?:yaml|yml)(?:\s|$)/i.test(item.info))
       fenced.push({kind:'yaml',start:item.bodyStart,end:item.bodyEnd});
-    let current:Data|undefined,document=false,indent=0,index=0;
-    for(const line of text.matchAll(/[^\r\n]+|\r\n?|\n/g)){
-      if(line[0][0]==='\r' || line[0][0]==='\n')continue;
-      const body=line[0].trimStart(),start=line.index!,spaces=line[0].length-body.length;
-      while(index<code.length && code[index]!.end<=start+spaces)index++;
-      if(index<code.length && code[index]!.start<=start+spaces){current=undefined;document=false;continue;}
-      const marker=/^---[ \t]*(?:#.*)?$/.test(body);
-      const end=document && (marker || /^\.\.\.[ \t]*(?:#.*)?$/.test(body));
-      const key=/^(?:-[ \t]+)?[^#:\s[\]{}][^:\r\n]*:(?:[ \t]|$)/.test(body) ||
-        /^\{\{(?:user|char)\}\}:(?:[ \t]|$)/i.test(body);
-      if(marker && !document){
-        // A Markdown rule alone must not hide the rest of the manuscript.
-        const next=/[ \t]*(?:\r\n?|\n)[ \t]*(?:[^#:\r\n]+:(?=[ \t\r\n])|-[ \t]|#)/y;
-        next.lastIndex=start+line[0].length;
-        document=next.test(text);
-      }
-      if(!document && !key && !(current && (spaces>indent || /^[-#](?:\s|$)/.test(body)))){
-        current=undefined;continue;
-      }
-      if(!current){current={kind:'yaml',start,end:start};lines.push(current);indent=spaces;}
-      current.end=start+line[0].length;
-      if(end){document=false;current=undefined;}
+    for(const item of sections)if(item.kind==='initvar'){
+      const close='[/initvar]',closed=text.slice(item.end-close.length,item.end).toLowerCase()===close;
+      init.push({kind:'yaml',start:item.start+'[InitVar]'.length,end:closed?item.end-close.length:item.end});
     }
-    const regions=cover(ordered(lines,fenced));
+    const skip=cover(ordered(code,sections));
+    let current:Data|undefined,indent=0,empty=false,scalar=-1,index=0,speaker=false;
+    let document=-1,evidence=false;
+    for(const line of text.matchAll(/([^\r\n]*)(?:\r\n?|\n|$)/g)){
+      const raw=line[1]!,body=raw.trimStart(),start=line.index!,end=start+raw.length,spaces=raw.length-body.length;
+      while(index<skip.length && skip[index]!.end<=start+spaces)index++;
+      if(index<skip.length && skip[index]!.start<=start+spaces){
+        current=undefined;document=-1;scalar=-1;continue;
+      }
+      if(!body){
+        if(scalar<0)current=undefined;
+        continue;
+      }
+      // A Markdown horizontal rule alone must not hide the manuscript.
+      const marker=/^(---|\.\.\.)[ \t]*(?:#.*)?$/.exec(raw);
+      if(marker){
+        if(document>=0 && evidence){
+          docs.push({kind:'yaml',start:document,end});document=-1;
+        }else document=marker[1]==='---'?start:-1;
+        evidence=false;current=undefined;scalar=-1;continue;
+      }
+      const list=/^-(?:[ \t]|$)/.test(body);
+      if(document>=0 && (list || /^[^#:\s][^:]*:(?:[ \t]|$)/.test(body) ||
+        /^\{\{(?:user|char)\}\}[ \t]*(?:#.*)?$/i.test(body)))evidence=true;
+      // Outside a document exclude sentence prefixes, ST speaker macros
+      // and adjacent named dialogue. A lone quoted value can be a mapping.
+      const key=/^(?:-[ \t]+)?[\p{L}\p{M}\p{N}_.-]+:(?=[ \t]|$)/u.exec(body);
+      const value=key?body.slice(key[0].length).trimStart():'';
+      const speech=!!key && /^\p{Lu}\p{Ll}+:/u.test(body) && (/^["'“‘「『]/.test(value) || /[.!?。！？]\s*$/.test(value));
+      const mapping=key && !(current && speaker && speech);
+      const continuation=scalar>=0 && spaces>scalar;
+      if(current && (continuation || mapping || (spaces>indent && list && (empty || lines.at(-1)===current)))){
+        if(lines.at(-1)!==current)lines.push(current);
+        current.end=end;
+        if(continuation)continue;
+      }else{
+        current=mapping?{kind:'yaml',start,end}:undefined;
+        indent=spaces;
+      }
+      speaker=speech;
+      empty=!value || value.startsWith('#');
+      scalar=blockScalar.test(value)?spaces:-1;
+    }
+    const regions=cover(ordered(ordered(lines,docs),ordered(init,fenced)));
     return regions.map(({start,end}):Data=>({kind:'yaml',start,end}));
   }
 
-  // Track JSON containers and escaped strings without parsing user data.
-  // Restrict protection to patch-shaped objects or lists containing them.
-  function patches(text:string){
+  // Keys belong to the immediate object. A list may replace its individual
+  // patches only if they are direct children separated by commas.
+  function patches(text:string,skip:Range[]){
+    type Frame={start:number;close:string;from:number;op:boolean;path:boolean;next:number};
     const result:Data[]=[];
-    const tokens=/\[|\]|\{(?!\{)|\}|"|\\/g;
-    let start=-1,depth=0,quote=-1,op=false,path=false,match:RegExpExecArray|null;
-    function close(end:number,incomplete=false){
-      if(op && (path || incomplete))result.push({kind:'json-patch',start,end,...(incomplete && {incomplete})});
-      start=quote=-1;depth=0;op=path=false;
+    const stack:Frame[]=[],tokens=/[\[\]{}"\\\r\n]/g;
+    let quote=-1,index=0,match:RegExpExecArray|null;
+    function nonspace(at:number){
+      while(at<text.length && /\s/.test(text[at]!))at++;
+      return at;
+    }
+    function finish(end:number,incomplete=false){
+      const frame=stack.pop()!,array=frame.close===']';
+      if(array){
+        if(result.length===frame.from || frame.next!==(incomplete?end:end-1))return;
+      }else if(!frame.op || (!frame.path && !incomplete))return;
+      result.length=frame.from;
+      result.push({kind:'json-patch',start:frame.start,end,...(incomplete && {incomplete})});
+      const parent=stack.at(-1);
+      if(!array && parent?.close===']' && parent.next===frame.start){
+        const after=nonspace(end);
+        if(text[after]===','){
+          const next=nonspace(after+1);
+          parent.next=text[next]==='{' || next===text.length?next:-1;
+        }else parent.next=text[after]===']' || after===text.length?after:-1;
+      }
     }
     while((match=tokens.exec(text))){
-      const c=match[0],at=match.index;
+      const c=match[0],at=match.index,frame=stack.at(-1);
+      while(index<skip.length && skip[index]!.end<=at)index++;
+      if(index<skip.length && skip[index]!.start<=at){tokens.lastIndex=skip[index]!.end;continue;}
       if(quote>=0){
         if(c==='\\'){tokens.lastIndex++;continue;}
+        if(c==='\n' || c==='\r')quote=-1;
         if(c==='"'){
           const key=text.slice(quote+1,at);
-          if(key==='op' || key==='path'){
-            let i=at+1;
-            while(i<text.length && /\s/.test(text[i]!))i++;
-            if(text[i]===':'){if(key==='op')op=true;else path=true;}
-          }
+          if(frame?.close==='}' && (key==='op' || key==='path') && text[nonspace(at+1)]===':')frame[key]=true;
           quote=-1;
         }
       }else if(c==='[' || c==='{'){
-        if(!depth)start=at;
-        depth++;
-      }else if(depth && c==='"')quote=at;
-      else if(depth && (c===']' || c==='}') && !--depth)close(at+1);
+        const next=nonspace(at+1);
+        if(!frame && text[next]!==(c==='['?'{':'"'))continue;
+        stack.push({start:at,close:c==='['?']':'}',from:result.length,op:false,path:false,next});
+      }else if(frame && c==='"')quote=at;
+      else if(frame?.close===c)finish(at+1);
     }
-    if(depth)close(text.length,true);
+    while(stack.length)finish(text.length,true);
     return result;
   }
 
+  // A colon inside a comment, quoted string or indented block scalar does
+  // not introduce a plain value. Preserve ownership without warning there.
+  function yamlLiterals(text:string,yaml:Data[]){
+    const ranges:Range[]=[];
+    for(const region of yaml){
+      let scalar=-1;
+      for(const line of text.slice(region.start,region.end).matchAll(/[^\r\n]+/g)){
+        const raw=line[0],body=raw.trimStart(),indent=raw.length-body.length,start=region.start+line.index!;
+        if(!body)continue;
+        if(scalar>=0 && indent>scalar){
+          if(raw.includes('{{'))ranges.push({start,end:start+raw.length});
+          continue;
+        }
+        scalar=blockScalar.test(body.replace(/^(?:[^:#]+:|-)[ \t]+/,''))?indent:-1;
+        if(!raw.includes('{{'))continue;
+        for(const literal of raw.matchAll(/(?:^|[ \t,[{])(?:#.*|"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')/g)){
+          const from=start+literal.index!;
+          ranges.push({start:from,end:from+literal[0].length});
+        }
+      }
+    }
+    return ranges;
+  }
   function ownYaml(text:string,nodes:Macro[],yaml:Data[]){
     const bareMacros:Macro[]=[];
-    let index=0;
+    const literals=nodes.length?yamlLiterals(text,yaml):[];
+    let index=0,literal=0;
     for(const node of nodes){
       while(index<yaml.length && yaml[index]!.end<=node.start)index++;
       const region=yaml[index];
       if(!region || region.start>node.start || node.end>region.end)continue;
       node.owner='yaml';
       if(node.depth || node.incomplete || node.limited || !/^(user|char)$/i.test(macroName(node)))continue;
+      while(literal<literals.length && literals[literal]!.end<=node.start)literal++;
+      if(literal<literals.length && literals[literal]!.start<=node.start){node.bare=false;continue;}
       let before=node.start-1,after=node.end;
       while(before>=region.start && /[ \t]/.test(text[before]!))before--;
       while(after<region.end && /[ \t]/.test(text[after]!))after++;
@@ -405,24 +519,13 @@ namespace TATextSpans {
       for(const node of tree.nodes)if(node.end>inputLimit)node.limited=true;
       for(const item of tree.templates)if(item.end>inputLimit)item.limited=true;
     }
-    const code=markdown(text),yaml=yamlRegions(text,code);
-    const bareMacros=ownYaml(text,tree.nodes,yaml);
-    const names=options.tags && new Set(['status',...options.tags.map(name=>name.toLowerCase())]);
-    const tags:Tag[]=[];
-    let index=0;
-    function insideExpression(at:number){
-      while(index<tree.atoms.length && tree.atoms[index]!.end<=at)index++;
-      return index<tree.atoms.length && tree.atoms[index]!.start<=at;
-    }
-    for(const [offset,part] of outside(text,code)){
-      const region=protocol(part,undefined,names?tag=>names.has(tag):undefined,offset,insideExpression);
-      for(const item of region.tags)tags.push(item);
-    }
+    const code=markdown(text),tags=proseTags(text,code,tree.atoms,options.tags);
     const invalid=tree.atoms.filter(item=>item.kind==='invalid');
     let spans=ordered(tree.nodes,tree.templates);
     spans=ordered(ordered(spans,invalid),code);
-    const data=sections(text,cover(spans));
-    for(const group of [tags,data,yaml,patches(text)])spans=ordered(spans,group);
+    const skip=cover(spans),data=sections(text,skip),yaml=yamlRegions(text,code,data);
+    const bareMacros=ownYaml(text,tree.nodes,yaml);
+    for(const group of [tags,data,yaml,patches(text,skip)])spans=ordered(spans,group);
     if(options.quotes)spans=ordered(spans,dialogue(text,cover(spans)));
     const protectedRanges=cover(spans);
     const prose:Range[]=[];

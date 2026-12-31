@@ -349,7 +349,7 @@ var TAChatPresetAssembly;
     // the source before expansion; inserted names and outlets are never reparsed.
     function preprocess(source, env) {
         const unchanged = { text: source, uncertainties: [], outletRefs: [] };
-        if (!source.includes('{{') && !source.includes('}}') && !source.includes('<%'))
+        if (!source.includes('{{') && !source.includes('<%'))
             return unchanged;
         const tree = TATextSpans.expressions(source);
         const limited = () => ({ ...unchanged, uncertainties: [{ start: 0, end: source.length, reason: 'limited' }] });

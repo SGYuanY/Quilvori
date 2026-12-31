@@ -290,8 +290,11 @@
     const rows = [], content = String(source?.content || '');
     if (!content || source.enabled === false) return rows;
     const names = new Set();
-    if(root.TATextSpans && content.includes('{{')){
-      const spans=root.TATextSpans;
+    const spans=root.TATextSpans;
+    if(!spans){
+      // Older standalone hosts only load formats.js and context-tools.js.
+      for(const hit of content.matchAll(/\{\{\s*outlet\s*::([^{}]+)\}\}/gi))names.add(hit[1].trim());
+    }else if(content.includes('{{')){
       for(const node of spans.expressions(content,true).atoms){
         if(node.kind!=='macro')continue;
         const name=spans.outletName(node);

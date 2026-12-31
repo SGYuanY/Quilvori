@@ -170,12 +170,19 @@ test('activation decorators and delayed levels produce definite corrected expect
 
 test('optional external activations can consume a later budget while unrelated runtime filters cannot',()=>{
   for(const [settings,dependent] of [[{vectorized:true},true],[{sticky:2,probability:0},true],[{matchPersonaDescription:true},true],
-    [{matchPersonaDescription:true,scanDepth:0},false],[{characterFilter:{names:['Pilot']}},false]]){
+    [{matchPersonaDescription:true,scanDepth:0},false],[{characterFilter:{names:['Pilot']}},false],
+    [{characterFilter:[{type:'character',name:'Pilot',state:'oneOf'}]},false],
+    [{characterFilter:[{type:'tag',name:'Crew',state:'required'}]},false],
+    [{characterFilter:[{type:'persona',name:'Captain',state:'excluded'}]},false]]){
     const draft=book(entry('external',{order:200,content:'s'.repeat(250),keys:['absent name'],stSettings:settings}),
       entry('short',{order:100,content:'Bell.'}));
     const result=run(draft,example([expect('short',true)],{budget:32}));
     assert.equal(result.checks[0].verdict,dependent?'verify':'pass',JSON.stringify(settings));
     assert.deepEqual(ids(result.active),['short']);
+    if(settings.characterFilter){
+      assert.deepEqual(ids(result.verify),['external']);
+      assert.ok(result.verify[0].reasons.includes('运行环境与外部上下文'));
+    }
   }
 });
 
