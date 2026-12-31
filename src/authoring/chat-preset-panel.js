@@ -676,10 +676,11 @@
         btn.setAttribute('aria-expanded',String(open));chevron.textContent=open?'▾':'▸';
         amount.textContent=heading.on+' / '+heading.total;
       }
-      const partial=!!query || filter.enabled || heads.some(h=>folded.has(h.heading.id));
+      const filtered=!!query || filter.enabled;
+      const partial=filtered || heads.some(h=>folded.has(h.heading.id));
       for(const {btn,blocked} of moves)btn.disabled=partial || blocked;
       empty.hidden=!!found || heads.some(h=>!h.line.hidden);
-      count.textContent=partial?t('chatPreset.matchCount',{count:found}):
+      count.textContent=filtered?t('chatPreset.matchCount',{count:found}):
         t('chatPreset.ruleCount',{count:rules});
     }
     refresh();
@@ -690,6 +691,8 @@
   function editor(host,draft,changed){
     const doc=draft.value,current=scope(doc),order=current?.order;
     const controls=current?metadata.controls(doc,current.character_id):null;
+    const config=controls?.scope;
+    const exclusiveGroup=id=>config?.groups.find(g=>g.exclusive && has(g.members,id));
     const definitions=new Map(doc.prompts.map(p=>[String(p.identifier),p]));
     const ordered=order?.map(row=>({row,p:definitions.get(String(row.identifier))})) ?? [];
     const included=new Set(ordered.map(item=>item.p));
@@ -706,7 +709,10 @@
     const put=(p,ref)=>{
       if(!order)return;
       if(ref)order.splice(order.indexOf(ref),1);
-      else order.push({identifier:p.identifier,enabled:controls.status==='absent' || controls.status==='valid' && !controls.scope});
+      else{
+        const occupied=exclusiveGroup(p.identifier)?.members.some(id=>!same(id,p.identifier) && controls.enabled(id));
+        order.push({identifier:p.identifier,enabled:!occupied});
+      }
       changed();paint();listFocus(host,p.identifier);
     };
     const add=action('add','添加提示块',()=>{
@@ -734,7 +740,7 @@
     const configure=action('configure','分组与档位配置',()=>{
       const signal=root.TAChatPresetTools.configure(doc,next=>{
         if(!host.isConnected || draft.value!==doc)throw Error('chatPreset.stale');
-        if(next===doc)return;
+        if(next===doc || sameValue(doc.rawParams,next.rawParams))return;
         doc.rawParams=next.rawParams;
         draft.filter=null;changed();paint();
       });
@@ -745,7 +751,7 @@
     const status=controls?.status ?? metadata.read(doc).status;
     configure.disabled=!current || status==='unsupported' || status==='invalid';
     const scopeBar=el('div','cp-scope-bar',row(easyScopePill,scopeField,addScope),row(configure,add));
-    const modes=row(),config=controls?.scope;
+    const modes=row();
     if(status==='unsupported')modes.append(info('分组配置来自其他版本，已按只读保留。'));
     if(status==='invalid')modes.append(info('分组配置格式有误，已保留原始数据并暂停快捷切换。'));
     if(config){
@@ -781,23 +787,21 @@
     host.replaceChildren(scopeBar,modes,proHint,layout);
     if(!active)return;
     const {p,row:ref}=active,id=p.identifier,marker=stitch.isMarker(p),locked=has(doc.meta.lockedIdentifiers,id);
-    // Preserve the native order editor for unconfigured placeholders. They
-    // never participate in inline switches, exclusive groups or modes.
-    const manual=()=>!config && (status==='absent' || status==='valid') && (marker || stitch.isSeparator(p));
+    // Authors can edit the native row independently of shortcut permissions.
+    // Only an allowed exclusive activation may also change other rows.
+    const canAuthorToggle=!!ref && !locked;
     const enabled=check('enabled','启用',!!ref && controls.enabled(id),on=>{
+      if(!canAuthorToggle)return;
       try{
-        if(manual() && ref && !locked)ref.enabled=on;
-        else doc.prompt_order=controls.toggle(id,on).prompt_order;
+        if(on && !marker && !stitch.isSeparator(p) && exclusiveGroup(id) && has(config.toggleableIdentifiers,id))
+          doc.prompt_order=controls.toggle(id,true).prompt_order;
+        else ref.enabled=on;
         changed();paint();
         host.querySelector('[data-cp-field=enabled]').focus();
       }catch(error){enabled.querySelector('input').checked=!on;warn(error);}
     });
-    function updateEnabled(){
-      const reason=!ref?'未编入':manual() && !locked?'':controls.toggleReason(id);
-      enabled.querySelector('input').disabled=!!reason;
-      enabled.title=reason?t(reason):'';
-    }
-    updateEnabled();
+    enabled.querySelector('input').disabled=!canAuthorToggle;
+    if(!canAuthorToggle)enabled.title=t(ref?'已锁定':'未编入');
     const tools=el('div','cp-block-toggles',enabled);
     for(const [key,title] of [['lockedIdentifiers','锁定提示块'],['noSendIdentifiers','不送模']]){
       tools.append(check(key,title,has(doc.meta[key],id),on=>{
@@ -824,7 +828,6 @@
     const refreshList=()=>{
       const scroll=layout.querySelector('.cp-sequence').scrollTop;
       layout.firstChild.replaceWith(sequence());layout.querySelector('.cp-sequence').scrollTop=scroll;
-      updateEnabled();
     };
     name.oninput=()=>{p.name=name.value;changed();refreshList();};
     content.oninput=()=>{

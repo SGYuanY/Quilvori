@@ -161,6 +161,34 @@ test('decorated blank headings are visual only. Editing an unconfigured preset n
   assert.deepEqual(doc,before);
 });
 
+test('clearing the last configured scope restores an extension-free native preset exactly',()=>{
+  const doc=atZero(),before=structuredClone(doc);
+  const zero={scopeId:'0',groups:[],presets:[],toggleableIdentifiers:[0]};
+  const configured=meta.configure(meta.configure(doc,0,zero),'00',settings());
+  const one=meta.configure(configured,'00',null);
+  assert.deepEqual(meta.read(one,0).config.scopes,[zero]);
+  const cleared=meta.configure(one,0,null);
+  assert.ok(!Object.hasOwn(cleared.rawParams,'extensions'));
+  assert.ok(!Object.hasOwn(core.exportNativePreset(cleared),'extensions'));
+  assert.deepEqual(cleared,before);
+  assert.deepEqual(doc,before);
+  assert.equal(meta.read(configured).config.scopes.length,2);
+});
+
+for(const [id,code] of [['chatHistory','fixedBlock'],['sep','fixedBlock'],['missing','dangling']])
+  test('configuration rejects '+id+' as a group member outside the toggle allowlist',()=>{
+    const doc=atZero();
+    doc.prompts.push(block('sep','  ',{name:'━━ Plot ━━'}));
+    doc.prompt_order[0].order.push({identifier:'sep'});
+    const before=structuredClone(doc);
+    for(const exclusive of [false,true]){
+      const group={id:0,name:'Group',members:['0',id],exclusive};
+      assert.throws(()=>meta.configure(doc,'0',{scopeId:0,groups:[group],presets:[],toggleableIdentifiers:[0]}),
+        {code:'chatPreset.'+code});
+    }
+    assert.deepEqual(doc,before);
+  });
+
 test('shortcut IDs match native scope and block IDs. Changing modes leaves shared definitions and other scopes untouched',()=>{
   const doc=atZero(),config=settings();
   doc.rawParams.extensions={vendor:[42]};

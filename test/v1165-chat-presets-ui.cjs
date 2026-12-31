@@ -697,21 +697,36 @@ async function presetGroups({api,run,wait,open,button,field,act,click,edit,finis
   assert.match(await state(card+' .cp-card-stats','textContent'),/^135 条规则/);
   await click('[data-cp-open="0"]');
   const original=await current(),search=field('block-search'),heading='[data-cp-group]';
+  const ruleCount=()=>state('.cp-seq-head .cp-badge','textContent');
+  const enabled=field('enabled');
+  const authorToggle=async id=>{
+    await press(block(id));
+    assert.equal(await state(enabled,'disabled'),false,'author control for '+id);
+    const before=await state(enabled);
+    await press(enabled);
+    assert.equal(await state(enabled),!before,'manual change for '+id);
+  };
   assert.equal(await run(()=>document.querySelectorAll('[data-cp-group]').length),2);
   assert.ok(!await visible(toggle('title')));
   assert.ok(await state(toggle('fixed'),'disabled'));
   await press(heading);
   assert.ok(!await visible(block(0)));assert.ok(await visible(block('big')));
   assert.ok(await state(button('down'),'disabled'));
+  assert.equal(await ruleCount(),'135 条自写规则');
   await press(button('collapse-all'));assert.ok(!await visible(block('big')));
+  assert.equal(await ruleCount(),'135 条自写规则');
   await press(button('expand-all'));assert.ok(await visible(block(0)));
+  assert.equal(await state(button('down'),'disabled'),false);
   await focus(search);await edit(search,'Voice');
   assert.ok(await run(()=>document.activeElement.dataset.cpField==='block-search' && document.activeElement.selectionStart===5));
   assert.ok(await visible(block(0)) && !await visible(block('big')));
   assert.ok(await state(block(0)+' + .cp-move-group [data-cp=down]','disabled'));
   await edit(search,'r144');assert.ok(await visible(block('r144')) && !await visible(block(0)));
+  assert.equal(await ruleCount(),'匹配 1 项');
   await edit(search,'');await press(field('only-enabled'));assert.ok(!await visible(block('notice')));
+  assert.match(await ruleCount(),/^匹配 \d+ 项$/);
   await press(field('only-enabled'));
+  assert.equal(await ruleCount(),'135 条自写规则');
   await press(block('00'));assert.equal(await state(field('content'),'value'),'Second public rule.');
   assert.equal(await state(button('save'),'disabled'),true);
   await press(toggle(0));
@@ -744,8 +759,37 @@ async function presetGroups({api,run,wait,open,button,field,act,click,edit,finis
   assert.equal(settings.groups[0].id,groupId);assert.equal(settings.groups[0].exclusive,true);
   assert.deepEqual(settings.groups[0].members,['0','00']);
   assert.equal(settings.scopeId,0);assert.equal(settings.presets[0].name,'Midnight');
+  await act('configure');await finish('save-config');
+  assert.ok(await state(button('save'),'disabled'),'unchanged settings must keep the draft clean');
   assert.ok(await state(toggle('big'),'disabled'));
-  await press(block('chatHistory'));assert.ok(await state(field('enabled'),'disabled'));
+  await press(block('fixed'));assert.ok(await state(enabled,'disabled'));
+  for(const id of ['big','chatHistory','title']){
+    await authorToggle(id);
+    if(id==='big')assert.equal(await state(toggle(id)),false);
+    await press(enabled);
+  }
+  await press(block('big'));await act('membership');
+  assert.ok(await state(enabled,'disabled'),'unlisted rule cannot be enabled');
+  await act('membership');assert.ok(await state(enabled),'ordinary rules rejoin enabled');
+  await press(block(0));await act('membership');await act('membership');
+  assert.equal(await state(enabled),false,'rejoining must not switch off an enabled exclusive peer');
+  assert.ok(await state(toggle('00')));
+  await press(enabled);assert.ok(await state(toggle(0)) && !await state(toggle('00')));
+  await act('membership');await act('membership');
+  assert.ok(await state(enabled),'no exclusive peer is enabled');
+  await act('add');await press(enabled);assert.equal(await state(enabled),false);
+  await act('discard');
+  assert.deepEqual(await current(),configured);
+  // Only Night still has shortcut permission. Dawn remains editable by
+  // hand, but enabling Night must never turn Dawn off behind the author's back.
+  await act('configure');await press(entry(0,'allow-toggle'));await finish('save-config');
+  assert.ok(await state(toggle(0),'disabled'));
+  await authorToggle(0);await press(enabled);
+  assert.ok(await state(toggle(0)) && await state(toggle('00')));
+  await authorToggle('00');assert.ok(await state(toggle('00'),'disabled'));
+  await press(enabled);
+  assert.ok(!await state(enabled) && await state(toggle(0)) && !await state(toggle('00')));
+  await act('discard');
   await edit(search,'Voices');assert.ok(await visible(block('00')) && !await visible(block('fixed')));
   await edit(search,'');
   await press(toggle(0));await press(toggle(0));
@@ -753,12 +797,18 @@ async function presetGroups({api,run,wait,open,button,field,act,click,edit,finis
   await press(block(0));await press(field('lockedIdentifiers'));
   assert.ok(await state(toggle('00'),'disabled') && await state('[data-cp-preset]','disabled'));
   assert.ok(await state('[data-cp-preset]','title'));
+  await press(block('00'));assert.equal(await state(enabled,'disabled'),false);
+  await press(enabled);
+  assert.ok(!await state(enabled) && await state(toggle(0)) && !await state(toggle('00')),
+    'manual exclusive activation must roll back if the active peer is locked');
+  await press(block(0));
   await press(field('lockedIdentifiers'));
   await press('[data-cp-preset]');
   assert.ok(!await state(toggle(0)) && await state(toggle('00')));
   assert.ok(await run(()=>!!document.activeElement.dataset.cpPreset));
   await act('save');await saved();
   assert.deepEqual((await current()).prompt_order[1],original.prompt_order[1]);
+  assert.equal(JSON.stringify((await current()).rawParams.extensions),JSON.stringify(configured.rawParams.extensions));
   await act('configure');await edit(field('group-name'),'Voice pair');await edit(field('mode-name'),'Night mode');
   await finish('save-config');await act('save');await saved();
   const renamed=(await current()).rawParams.extensions.quilvori_preset_ui.scopes[0];
@@ -830,11 +880,22 @@ async function presetGroups({api,run,wait,open,button,field,act,click,edit,finis
   await act('configure');await press(field('clear-config'));await finish('save-config');
   await act('save');await saved();
   assert.ok(!Object.hasOwn((await current()).rawParams.extensions ?? {},'quilvori_preset_ui'));
+  assert.ok(!Object.hasOwn((await current()).rawParams,'extensions'));
   for(const id of ['future','invalid']){
     await edit(field('library'),id);assert.ok(await state(button('configure'),'disabled'));
     const before=(await current()).rawParams.extensions;
+    assert.ok(await state(toggle('big'),'disabled'));
+    await authorToggle('chatHistory');await authorToggle('big');
+    assert.ok(await state(toggle('big'),'disabled'));
+    await act('membership');await act('membership');
+    assert.ok(await state(enabled) && await state(toggle('big'),'disabled'));
+    await press(enabled);
     await edit(field('content'),'Ordinary change');await act('save');await saved();
-    assert.deepEqual((await current()).rawParams.extensions,before);
+    const after=await current();
+    assert.deepEqual(after.rawParams.extensions,before);
+    assert.equal(JSON.stringify(after.rawParams.extensions),JSON.stringify(before));
+    for(const name of ['chatHistory','big'])assert.equal(after.prompt_order[0].order.find(r=>r.identifier===name).enabled,false);
+    assert.deepEqual(after.prompt_order[1],original.prompt_order[1]);
   }
   await edit(field('library'),'0');await click('[data-cp-mode=pro]');await edit(field('scope'),'00');
   await act('save');await saved();await act('structure');

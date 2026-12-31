@@ -182,6 +182,24 @@ test('145 definitions share the real trigger sequence, eight lanes, depth order 
   assert.equal(empty.effective.length+empty.segments.length,0);
   assert.ok(empty.bypass.every(b=>b.share===0));assert.deepEqual(structuredClone(doc),before);
 });
+test('only first listed public dividers are visual separators, with all other skip reasons retained',()=>{
+  const analyze=app.TAChatPresetAssembly.analyzeEffectiveStructure;
+  const divider=(id,options)=>prompt(id,'  ',{name:'━━ Section ━━',...options});
+  const doc=preset([divider(0),divider('00'),divider('off'),divider('conditional',{injection_trigger:['quiet']}),
+    divider('absent')],['0','off',0,'00','conditional']);
+  doc.prompt_order[0].order[1].enabled=false;
+  doc.prompt_order[1].order=[];
+  doc.meta.noSendIdentifiers=['00'];
+  const view=analyze(doc,{scopeId:'0'});
+  assert.deepEqual(Array.from(view.separators,b=>[b.identifier,b.index]),[[0,0],['off',1],['conditional',4]]);
+  assert.deepEqual(Array.from(view.bypass,b=>[b.identifier,b.index,b.reasons[0]]),
+    [[0,2,'duplicate'],['00',3,'private'],['absent',-1,'omitted']]);
+  const empty=analyze(doc,{scopeId:'00'});
+  assert.equal(empty.separators.length,0);
+  assert.deepEqual(Array.from(empty.bypass,b=>b.identifier),[0,'00','off','conditional','absent']);
+  assert.ok(empty.bypass.every(b=>b.index===-1 && b.reasons[0]==='omitted'));
+});
+
 test('effective weights use assembled overrides and names, deterministic tenths, exact 2% and an offline fallback',()=>{
   const analyze=app.TAChatPresetAssembly.analyzeEffectiveStructure;
   const card={id:0,name:'Sky',system_prompt:'Guide {{original}}'};

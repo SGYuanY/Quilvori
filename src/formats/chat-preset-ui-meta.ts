@@ -153,16 +153,18 @@ namespace TAChatPresetUIMeta {
     const extensions={...doc.rawParams.extensions as Fields};
     if(scopes.length)extensions[key]={...config,version:1,scopes};
     else delete extensions[key];
-    const next={...doc,rawParams:{...doc.rawParams,extensions}};
+    const next={...doc,rawParams:{...doc.rawParams}};
+    if(Object.keys(extensions).length)next.rawParams.extensions=extensions;
+    else delete next.rawParams.extensions;
     if(settings){
       const bound=controls(next,id);
-      for(const group of settings.groups)for(const member of group.members)
-        if(!bound.resolve(member))fail('chatPreset.dangling');
-      for(const member of settings.toggleableIdentifiers){
+      function checkMember(member:Id){
         const p=bound.resolve(member)?.prompt;
         if(!p)fail('chatPreset.dangling');
         if(isMarker(p) || isSeparator(p))fail('chatPreset.fixedBlock');
       }
+      for(const group of settings.groups)group.members.forEach(checkMember);
+      settings.toggleableIdentifiers.forEach(checkMember);
       for(const p of settings.presets){
         for(const member of [...p.enable,...p.disable])if(!has(settings.toggleableIdentifiers,member))fail('chatPreset.notAllowed');
         for(const group of settings.groups)if(group.exclusive && group.members.filter(i=>has(p.enable,i)).length>1)

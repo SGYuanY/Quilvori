@@ -161,7 +161,7 @@ var TAChatPresetAssembly;
         let duplicate = 0;
         for (const { identifier, reason } of skippedPrompts) {
             const key = String(identifier), p = definitions.get(key);
-            const divider = p && isSeparator(p);
+            const divider = (reason === 'empty' || reason === 'disabled' || reason === 'trigger') && p && isSeparator(p);
             const index = reason === 'duplicate' ? duplicates[duplicate++] : first.get(key) ?? -1;
             const item = describe(identifier, index, divider ? undefined : reason === 'unlisted' ? 'omitted' : reason);
             (divider ? separators : bypass).push(item);
