@@ -1394,6 +1394,11 @@ var TAChatPresetAI;
         const { sanitized, scope, visible, order, lockedIdentifiers, privateOnly, bind } = source(preset, options, organize);
         const scopeId = scope.character_id, previous = TAChatPresetUIMeta.read(sanitized, scopeId);
         check(previous.status === 'valid' || previous.status === 'absent', 'chatPreset.badConfig');
+        // read() intentionally tolerates stale references for manual cleanup.
+        // Check the complete local scope before hiding private rows or spending a request.
+        const prior = previous.scope;
+        if (prior)
+            TAChatPresetUIMeta.configure(sanitized, scopeId, prior);
         const { instruction = '' } = options, privateText = privateOnly();
         check(wellFormed(instruction) && instruction.length <= 2000);
         checkCopies(instruction, privateText);
@@ -1414,19 +1419,19 @@ var TAChatPresetAI;
         });
         check(members.size, 'chatPreset.noCandidates');
         const allowed = (id) => members.has(String(id)), toggle = (id) => allowed(id) && !locked.has(String(id));
-        // Never spread extension data, local group IDs or private references into
-        // the projection. Keep mixed or outdated rows local to the editor.
-        const prior = previous.scope;
+        // Keep the exact editable IDs local. Names need not be unique in an
+        // existing scope and may also belong to shortcuts hidden from the model.
         const publicName = (name) => !privateText.some(s => name.includes(s));
+        const groups = prior?.groups.filter(g => publicName(g.name) && g.members.every(allowed)) ?? [];
+        const presets = prior?.presets.filter(p => publicName(p.name) && [...p.enable, ...p.disable].every(toggle)) ?? [];
+        const organizer = { members, locked, groupIds: new Set(groups.map(g => String(g.id))), presetIds: new Set(presets.map(p => String(p.id))) };
         const current = prior && {
-            groups: prior.groups.filter(g => publicName(g.name) && g.members.every(allowed))
-                .map(g => ({ name: g.name, members: [...g.members], exclusive: g.exclusive ?? false })),
-            presets: prior.presets.filter(p => publicName(p.name) && [...p.enable, ...p.disable].every(toggle))
-                .map(p => ({ name: p.name, enable: [...p.enable], disable: [...p.disable] })),
+            groups: groups.map(g => ({ name: g.name, members: [...g.members], exclusive: g.exclusive ?? false })),
+            presets: presets.map(p => ({ name: p.name, enable: [...p.enable], disable: [...p.disable] })),
             toggleableIdentifiers: prior.toggleableIdentifiers.filter(toggle),
         };
         const input = { mode: organize, scopeId, catalog, ...(current ? { current } : {}), instruction };
-        return bind(reconcile, input, [], privateText, { visibleIds: seen, members, locked });
+        return bind(reconcile, input, [], privateText, { visibleIds: seen, organizer });
     }
     TAChatPresetAI.projectOrganizeUI = projectOrganizeUI;
     const proposals = new WeakMap();
@@ -1440,10 +1445,11 @@ var TAChatPresetAI;
         check(!('mode' in raw) || raw.mode === organize, responseError);
         const { groups = [], presets = [], toggleableIdentifiers = [] } = raw;
         check(Array.isArray(groups) && Array.isArray(presets), responseError);
+        const { members, locked, groupIds, presetIds } = binding.organizer;
         const omitted = [];
         function allowed(section, index, ids) {
-            const reason = ids.some(id => !binding.members.has(String(id))) ? 'scope' :
-                section !== 'groups' && ids.some(id => binding.locked.has(String(id))) ? 'locked' : '';
+            const reason = ids.some(id => !members.has(String(id))) ? 'scope' :
+                section !== 'groups' && ids.some(id => locked.has(String(id))) ? 'locked' : '';
             if (reason)
                 omitted.push({ section, index, reason });
             return !reason;
@@ -1484,32 +1490,8 @@ var TAChatPresetAI;
             ...(omitted.length ? { omitted } : {}),
         };
         check(result.groups.length || result.presets.length || result.toggleableIdentifiers.length, responseError);
-        // Include retained groups in conflict checks. A proposal may add a mode
-        // without repeating the author's existing exclusive groups.
-        const membership = new Map();
-        for (const group of input.current?.groups ?? []) {
-            const replacement = result.groups.find(g => g.name === group.name);
-            if (replacement?.exclusive ?? group.exclusive)
-                for (const id of group.members)
-                    membership.set(String(id), group.name);
-        }
-        for (const group of result.groups)
-            for (const id of group.members) {
-                if (group.exclusive)
-                    membership.set(String(id), group.name);
-                else
-                    membership.delete(String(id));
-            }
         const listed = new Set([...input.current?.toggleableIdentifiers ?? [], ...result.toggleableIdentifiers].map(String));
         for (const preset of result.presets) {
-            const enabled = new Set();
-            for (const id of preset.enable) {
-                const name = membership.get(String(id));
-                if (name === undefined)
-                    continue;
-                check(!enabled.has(name), responseError);
-                enabled.add(name);
-            }
             // Missing permissions become explicit review options. Never grant
             // them automatically behind an unchecked box at adoption time.
             for (const id of [...preset.enable, ...preset.disable])
@@ -1518,62 +1500,79 @@ var TAChatPresetAI;
                     result.toggleableIdentifiers.push(id);
                 }
         }
-        proposals.set(result, { input, serialized: JSON.stringify(result) });
+        // Resolve names once against the original public rows. Keep the local
+        // IDs and snapshot out of the wire response, history and editable preview.
+        const doc = binding.source, old = TAChatPresetUIMeta.read(doc, input.scopeId).scope;
+        const local = structuredClone({
+            groups: result.groups.map(g => ({ ...g, id: old?.groups.find(row => groupIds.has(String(row.id)) &&
+                    row.name === g.name)?.id ?? TAChatPresets.uid('group') })),
+            presets: result.presets.map(p => ({ ...p, id: old?.presets.find(row => presetIds.has(String(row.id)) &&
+                    row.name === p.name)?.id ?? TAChatPresets.uid('mode') })),
+            toggleableIdentifiers: result.toggleableIdentifiers,
+        });
+        // Validate all retained and proposed shortcuts together. Never disclose
+        // which local (possibly hidden) row made the proposal inconsistent.
+        try {
+            mergeShortcuts(doc, input.scopeId, binding.organizer, local);
+        }
+        catch {
+            check(false, responseError);
+        }
+        proposals.set(result, { input, serialized: JSON.stringify(result), local });
         return result;
     }
     function applyOrganizeUI(doc, scopeId, selection) {
         const { proposal, groupIndices, presetIndices, toggleIndices } = selection;
         const receipt = proposals.get(proposal);
         check(receipt && !hasSensitiveData(proposal) && receipt.serialized === JSON.stringify(proposal), responseError);
-        const { input } = receipt, binding = projections.get(input);
+        const { input, local } = receipt, binding = projections.get(input);
         check(sameId(binding.scopeId, scopeId) && binding.revision === revision(doc, scopeId, organize) &&
             (doc === binding.source || binding.revision === revision(binding.source, scopeId, organize)), 'chatPreset.stale');
         check(binding.serialized === JSON.stringify(input) && !hasSensitiveData(input));
-        const groups = selected(proposal.groups, groupIndices), presets = selected(proposal.presets, presetIndices);
-        const switches = selected(proposal.toggleableIdentifiers, toggleIndices);
-        check(groups.length || presets.length || switches.length, 'chatPreset.selectProposal');
+        const groups = selected(local.groups, groupIndices), presets = selected(local.presets, presetIndices);
+        const toggleableIdentifiers = selected(local.toggleableIdentifiers, toggleIndices);
+        check(groups.length || presets.length || toggleableIdentifiers.length, 'chatPreset.selectProposal');
+        const before = JSON.stringify([doc.prompts, doc.prompt_order]);
+        const result = mergeShortcuts(doc, input.scopeId, binding.organizer, { groups, presets, toggleableIdentifiers });
+        check(before === JSON.stringify([result.prompts, result.prompt_order]), responseError);
+        return result;
+    }
+    TAChatPresetAI.applyOrganizeUI = applyOrganizeUI;
+    function mergeShortcuts(doc, scopeId, editable, { groups, presets, toggleableIdentifiers }) {
         const old = TAChatPresetUIMeta.read(doc, scopeId).scope;
         const moved = new Set(groups.flatMap(g => g.members.map(String)));
-        // Incremental merge: only selected blocks change groups. Unrelated
-        // shortcuts and vendor properties (including in other scopes) survive.
-        const next = { ...old, scopeId: old?.scopeId ?? input.scopeId,
-            groups: (old?.groups ?? []).map(g => ({ ...g, members: g.members.filter(id => !moved.has(String(id))) })),
+        // A mixed private group stays intact. configure() rejects any attempt to
+        // assign one of its public members to a second group.
+        const next = { ...old, scopeId: old?.scopeId ?? scopeId,
+            groups: (old?.groups ?? []).map(g => editable.groupIds.has(String(g.id)) ?
+                { ...g, members: g.members.filter(id => !moved.has(String(id))) } : g),
             presets: [...old?.presets ?? []], toggleableIdentifiers: [...old?.toggleableIdentifiers ?? []] };
         for (const group of groups) {
-            const match = next.groups.find(g => g.name === group.name);
+            const match = next.groups.find(g => editable.groupIds.has(String(g.id)) && sameId(g.id, group.id));
             if (match) {
-                check(match.members.every(id => binding.members.has(String(id))), 'chatPreset.badConfig');
                 match.members.push(...group.members);
                 match.exclusive = group.exclusive;
             }
             else
-                next.groups.push({ ...group, id: TAChatPresets.uid('group') });
+                next.groups.push(group);
         }
         next.groups = next.groups.filter(g => g.members.length);
         for (const preset of presets) {
-            const index = next.presets.findIndex(p => p.name === preset.name);
-            const match = next.presets[index];
-            if (match) {
-                check([...match.enable, ...match.disable].every(id => binding.members.has(String(id)) &&
-                    !binding.locked.has(String(id))), 'chatPreset.badConfig');
-                next.presets[index] = { ...match, ...preset };
-            }
+            const index = next.presets.findIndex(p => editable.presetIds.has(String(p.id)) && sameId(p.id, preset.id));
+            if (index >= 0)
+                next.presets[index] = { ...next.presets[index], ...preset };
             else
-                next.presets.push({ ...preset, id: TAChatPresets.uid('mode') });
+                next.presets.push(preset);
         }
         const permitted = new Set(next.toggleableIdentifiers.map(String));
-        for (const id of switches) {
+        for (const id of toggleableIdentifiers) {
             if (permitted.has(String(id)))
                 continue;
             permitted.add(String(id));
             next.toggleableIdentifiers.push(id);
         }
-        const before = JSON.stringify([doc.prompts, doc.prompt_order]);
-        const result = TAChatPresetUIMeta.configure(doc, scopeId, next);
-        check(before === JSON.stringify([result.prompts, result.prompt_order]), responseError);
-        return result;
+        return TAChatPresetUIMeta.configure(doc, scopeId, next);
     }
-    TAChatPresetAI.applyOrganizeUI = applyOrganizeUI;
     function checkInput(task, input, mode) {
         const binding = projections.get(input);
         check(binding && binding.task === task && TAChatPresetAI.isPresetTask(task, binding.mode) && (mode === undefined || mode === binding.mode) &&

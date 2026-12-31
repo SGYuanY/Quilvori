@@ -276,6 +276,25 @@ app.whenReady().then(async()=>{
   }
   for(const labels of Object.values(labelsByTask))assert.equal(labels.size,6);
   assert.equal(requests.length,30);assert.deepEqual(answers,[]);
+  // An old mode may outlive its toggle permissions. Preflight must point
+  // back to manual configuration, with no request, preview or library edit.
+  await run(async id=>{
+    const lib=structuredClone(TAUI.state.lib),doc=lib.chatPresets.find(p=>p.id===id);
+    doc.rawParams.extensions.quilvori_preset_ui={version:1,scopes:[{scopeId:0,groups:[],toggleableIdentifiers:[],
+      presets:[{id:0,name:'Old mode',enable:['0'],disable:[]}]}]};
+    await TAUI.commitLibrary(lib);TAUI.renderStage();
+  },original.id);
+  const unrepaired=await state();
+  for(const lang of ['en','ja','ru','ko','th','zh']){
+    await run(lang=>{TAI18n.save({lang});TAI18n.apply();TAUI.renderStage();},lang);
+    await act('organize');await act('inspect-organize');
+    const notice=await message();
+    assert.ok(notice.includes(await run(()=>TAUI.t('chatPreset.notAllowed'))),notice);
+    assert.ok(notice.includes(await run(()=>TAUI.t('分组与档位配置'))),notice);
+    assert.ok(await run(()=>!document.querySelector('[data-cp=request-organize],[data-cp-budget]')));
+    await layout(lang+' repair shortcuts');await act('close');
+  }
+  assert.deepEqual(await state(),unrepaired);assert.equal(requests.length,30);
   await run(async id=>{
     const lib=structuredClone(TAUI.state.lib);
     const doc=lib.chatPresets.find(p=>p.id===id);
@@ -284,5 +303,5 @@ app.whenReady().then(async()=>{
   },original.id);
   assert.ok(await run(()=>document.querySelector('[data-cp=organize]').disabled));
   assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
-  console.log('Architect and organizer: six locales at 390/1440, 24 loopback requests, private slot off/on, selective adoption, exact undo, no external requests or console/CSP errors.');
+  console.log('Architect and organizer: six locales at 390/1440, 24 loopback requests, private slot off/on, selective adoption, exact undo, invalid shortcuts blocked before sending, no external requests or console/CSP errors.');
 }).then(()=>{server.close();app.exit(0);},error=>{console.error(error.stack || error);server.close();app.exit(1);});

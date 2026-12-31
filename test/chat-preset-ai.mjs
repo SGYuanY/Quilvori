@@ -239,8 +239,34 @@ test('architect rejects extra fields, bad numbers, controls, model IDs and forge
   assert.equal(calls.length,invalidPlans.length);checkPrivacy();
 });
 
-test('organizer sends only the first visible row in this scope and sanitizes the existing configuration',async t=>{
-  const {doc,ai,model,calls,answers,last,checkPrivacy}=await fixture(t);
+test('organizer rejects unusable existing shortcuts before budgeting or sending, without cleaning them up',async t=>{
+  const {app,doc,ai,model,calls,budgets,checkPrivacy}=await fixture(t);
+  const both={id:0,name:'Both',enable:['0','conditional'],disable:[]};
+  const group={id:0,name:'Voice',exclusive:true,members:[0,'conditional']};
+  const cases=[
+    ['dangling',{groups:[{...group,members:['gone_block']}]}],
+    ['dangling',{toggleableIdentifiers:['unlisted']}],
+    ['dangling',{presets:[{...both,enable:['gone_block']}],toggleableIdentifiers:['gone_block']}],
+    ['fixedBlock',{groups:[{...group,members:['chatHistory']}]}],
+    ['fixedBlock',{toggleableIdentifiers:['sep']}],
+    ['notAllowed',{presets:[both],toggleableIdentifiers:[0]}],
+    ['exclusiveConflict',{groups:[group],presets:[both],toggleableIdentifiers:[0,'conditional']}],
+  ];
+  for(const [reason,fields] of cases){
+    const scope={scopeId:'0',groups:[],presets:[],toggleableIdentifiers:[],...fields};
+    doc.rawParams.extensions.quilvori_preset_ui={version:1,scopes:[scope]};
+    assert.equal(app.TAChatPresetUIMeta.read(doc,0).status,'valid');
+    const before=JSON.stringify(doc);
+    assert.throws(()=>ai.projectOrganizeUI(doc),{code:'chatPreset.'+reason});
+    assert.equal(ai.projectOrganizeUI(doc,{scopeId:'00'}).current,undefined);
+    assert.equal(JSON.stringify(doc),before);
+  }
+  assert.equal(calls.length,0);assert.equal(budgets.length,0);assert.deepEqual(plain(model.history()),[]);
+  checkPrivacy();
+});
+
+test('organizer sends only the first visible row and preserves valid private and locked shortcuts locally',async t=>{
+  const {app,doc,ai,model,calls,answers,last,checkPrivacy}=await fixture(t);
   const paragraph='Watch the tide.';
   doc.prompts[0].content=paragraph+'a'.repeat(144)+'🌊NEVER_SEND_TAIL';
   doc.prompts.push({identifier:'HIDDEN_ID_2',content:paragraph});
@@ -248,8 +274,9 @@ test('organizer sends only the first visible row in this scope and sanitizes the
   doc.prompt_order[0].order.push({identifier:'0',enabled:false});
   const previous={scopeId:'0',groups:[
     {id:'g',name:'Public',members:['0'],vendor:bad},{id:'private',name:bad,members:['HIDDEN_ID']}],
-    presets:[{id:0,name:'Normal',enable:[0],disable:[],vendor:bad}],
-    toggleableIdentifiers:[0,'HIDDEN_ID','00','unlisted'],other:bad};
+    presets:[{id:0,name:'Normal',enable:[0],disable:[],vendor:bad},
+      {id:'locked',name:bad,enable:['00'],disable:[]},{id:'private',name:bad,enable:[],disable:['HIDDEN_ID']}],
+    toggleableIdentifiers:[0,'HIDDEN_ID','00'],other:bad};
   doc.rawParams.extensions.quilvori_preset_ui={version:1,scopes:[previous],extra:bad};
   const input=ai.projectOrganizeUI(doc,{scopeId:'0',instruction:paragraph});
   assert.equal(input.scopeId,0);assert.equal(input.mode,mode);
@@ -265,9 +292,13 @@ test('organizer sends only the first visible row in this scope and sanitizes the
   assert.equal(calls.length,0);clean(estimate);
   assert.throws(()=>ai.projectOrganizeUI(doc,{instruction:hidden}),blocked);
   answers.push(chat({result:arrangement,note:bad}));
-  await model.runTask(reconcile,input,{mode});
+  const proposal=await model.runTask(reconcile,input,{mode});
   assert.equal(calls.length,1);assert.equal(last().status,'validated');
   assert.doesNotMatch(JSON.stringify(calls),/NEVER_SEND_TAIL|RULE_UNLISTED|RULE_MARKER|Do not send/);
+  const applied=app.TAChatPresetUIMeta.read(ai.applyOrganizeUI(doc,0,{proposal}),0).scope;
+  assert.deepEqual(plain(applied.groups[0]),previous.groups[1]);
+  assert.deepEqual(plain(applied.presets.slice(0,3)),previous.presets);
+  assert.deepEqual(plain(applied.toggleableIdentifiers),previous.toggleableIdentifiers);
   for(const value of [{version:2},{version:1,scopes:'bad'},null]){
     doc.rawParams.extensions.quilvori_preset_ui=value;
     assert.throws(()=>ai.projectOrganizeUI(doc),{code:'chatPreset.badConfig'});
@@ -341,6 +372,101 @@ test('an existing exclusive group still constrains new modes, and unchecked perm
   assert.throws(()=>ai.applyOrganizeUI(doc,0,{proposal:last().result}),invalid);
   assert.throws(()=>ai.applyOrganizeUI(doc,0,{proposal,toggleIndices:[]}),{code:'chatPreset.notAllowed'});
   assert.deepEqual(scope.toggleableIdentifiers,[]);
+});
+
+test('a new or upgraded exclusive group must agree with retained modes, including after partial adoption',async t=>{
+  const {app,ai,doc,model,answers,last,checkPrivacy}=await fixture(t);
+  const current={scopeId:0,groups:[{id:0,name:'Style',members:[0,'conditional'],exclusive:false}],
+    presets:[{id:0,name:'Both',enable:['0','conditional'],disable:[],vendor:bad}],toggleableIdentifiers:[0,'conditional']};
+  doc.rawParams.extensions.quilvori_preset_ui={version:1,scopes:[current]};
+  const before=JSON.stringify(doc),input=ai.projectOrganizeUI(doc);
+  const upgrade={name:'Style',members:['0'],exclusive:true};
+  for(const group of [upgrade,{name:'Tone',members:[0,'conditional'],exclusive:true}]){
+    answers.push(chat({mode,groups:[group],presets:[]}));
+    await assert.rejects(model.runTask(reconcile,input),invalid);
+    assert.equal(last().output,'');assert.equal(last().result,undefined);
+  }
+  const proposal=ai.validateResponse(reconcile,{mode,groups:[upgrade],
+    presets:[{name:'Both',enable:[0],disable:['conditional']}]},input);
+  const next=app.TAChatPresetUIMeta.read(ai.applyOrganizeUI(doc,'0',{proposal}),0).scope;
+  assert.equal(next.groups[0].id,0);assert.equal(next.groups[0].exclusive,true);
+  assert.deepEqual(plain(next.presets),[{...current.presets[0],enable:[0],disable:['conditional']}]);
+  assert.throws(()=>ai.applyOrganizeUI(doc,0,{proposal,presetIndices:[]}),{code:'chatPreset.exclusiveConflict'});
+  assert.equal(JSON.stringify(doc),before);checkPrivacy();
+});
+
+test('moving a member or relaxing the old exclusive group permits a coordinated new mode',async t=>{
+  const {app,ai,doc}=await fixture(t);
+  const current={scopeId:'0',groups:[{id:0,name:'Style',members:['0','conditional'],exclusive:true}],
+    presets:[],toggleableIdentifiers:[]};
+  doc.rawParams.extensions.quilvori_preset_ui={version:1,scopes:[current]};
+  const input=ai.projectOrganizeUI(doc);
+  for(const name of ['Tone','Style']){
+    const proposal=ai.validateResponse(reconcile,{mode,groups:[{name,members:[0],exclusive:false}],
+      presets:[{name:'Both',enable:['0','conditional'],disable:[]}]},input);
+    const next=app.TAChatPresetUIMeta.read(ai.applyOrganizeUI(doc,0,{proposal}),0).scope;
+    assert.equal(next.groups.length,name==='Tone'?2:1);
+    assert.deepEqual(plain(next.presets[0].enable),['0','conditional']);
+    assert.throws(()=>ai.applyOrganizeUI(doc,0,{proposal,groupIndices:[]}),{code:'chatPreset.exclusiveConflict'});
+  }
+});
+
+test('hidden mixed groups still constrain public modes without exposing their identity or losing members',async t=>{
+  const {doc,ai,model,answers,last,calls,checkPrivacy}=await fixture(t);
+  const current={scopeId:0,groups:[{id:bad+'-group',name:bad+'-name',members:[0,'conditional','HIDDEN_ID'],exclusive:true}],
+    presets:[],toggleableIdentifiers:[]};
+  doc.rawParams.extensions.quilvori_preset_ui={version:1,scopes:[current]};
+  const before=JSON.stringify(doc),input=ai.projectOrganizeUI(doc);
+  assert.deepEqual(plain(input.current.groups),[]);clean(input);
+  for(const raw of [{presets:[{name:'Both',enable:['0','conditional'],disable:[]}]},
+    {groups:[{name:'Other',members:['0']}]}]){
+    answers.push(chat({mode,...raw}));
+    await assert.rejects(model.runTask(reconcile,input),{...invalid,message:invalid.code});
+    assert.equal(last().output,'');assert.equal(last().result,undefined);
+  }
+  assert.equal(calls.length,2);assert.equal(JSON.stringify(doc),before);checkPrivacy();
+});
+
+test('distinct exclusive groups with the same public name do not conflict across group IDs',async t=>{
+  const {app,doc,ai}=await fixture(t);
+  const groups=[{id:0,name:'Same',members:['0'],exclusive:true},{id:'00',name:'Same',members:['conditional'],exclusive:true}];
+  doc.rawParams.extensions.quilvori_preset_ui={version:1,scopes:[{scopeId:0,groups,presets:[],toggleableIdentifiers:[]}]};
+  const proposal=ai.validateResponse(reconcile,{mode,presets:[{name:'Both',enable:[0,'conditional'],disable:[]}]},
+    ai.projectOrganizeUI(doc));
+  const next=app.TAChatPresetUIMeta.read(ai.applyOrganizeUI(doc,0,{proposal}),0).scope;
+  assert.deepEqual(plain(next.groups),groups);assert.deepEqual(plain(next.presets[0].enable),[0,'conditional']);
+});
+
+test('same-name public shortcuts coexist with hidden ones and later update only the visible IDs',async t=>{
+  const {app,doc,ai,model,answers,checkPrivacy}=await fixture(t);
+  const group={id:0,name:'Voice',members:['HIDDEN_ID'],vendor:bad};
+  const presets=[{id:'00',name:'First',enable:['HIDDEN_ID'],disable:[],vendor:bad},
+    {id:0,name:'Locked',enable:[],disable:['00'],vendor:bad}];
+  const current={scopeId:0,groups:[group],presets,toggleableIdentifiers:['HIDDEN_ID','00']};
+  doc.rawParams.extensions.quilvori_preset_ui={version:1,scopes:[current]};
+  const before=JSON.stringify(doc),input=ai.projectOrganizeUI(doc);
+  assert.deepEqual(plain(input.current),{groups:[],presets:[],toggleableIdentifiers:[]});
+  const changes={...arrangement,presets:[...arrangement.presets,{name:'Locked',enable:['conditional'],disable:[]}]};
+  answers.push(chat(changes));
+  const proposal=await model.runTask(reconcile,input);
+  const next=ai.applyOrganizeUI(doc,0,{proposal}),scope=app.TAChatPresetUIMeta.read(next,0).scope;
+  assert.equal(JSON.stringify(doc),before);
+  assert.equal(scope.groups.length,2);assert.equal(scope.presets.length,4);
+  assert.deepEqual(plain(scope.groups[0]),group);assert.deepEqual(plain(scope.presets.slice(0,2)),presets);
+  assert.match(scope.groups[1].id,/^group_/);
+  for(const item of scope.presets.slice(2))assert.match(item.id,/^mode_/);
+  assert.deepEqual(plain(ai.applyOrganizeUI(doc,'0',{proposal})),plain(next));
+  for(const item of [scope.groups[1],...scope.presets.slice(2)])
+    assert.ok(!JSON.stringify([proposal,model.history()]).includes(item.id));
+  const again=ai.projectOrganizeUI(next);clean(again);
+  assert.deepEqual(plain(again.current.groups),changes.groups);assert.deepEqual(plain(again.current.presets),changes.presets);
+  const update=ai.validateResponse(reconcile,{...changes,groups:[{name:'Voice',members:['conditional']}],
+    presets:[{name:'First',enable:['conditional'],disable:[0]}]},again);
+  const revised=app.TAChatPresetUIMeta.read(ai.applyOrganizeUI(next,'0',{proposal:update}),0).scope;
+  assert.deepEqual(plain(revised.groups[0]),group);assert.deepEqual(plain(revised.presets.slice(0,2)),presets);
+  assert.deepEqual(plain(revised.groups[1]),{...scope.groups[1],members:['0','conditional'],exclusive:false});
+  assert.deepEqual(plain(revised.presets[2]),{...scope.presets[2],enable:['conditional'],disable:[0]});
+  checkPrivacy();
 });
 
 test('only reviewed selections can change shortcuts, retaining vendor fields, other scopes, local IDs and all authored bytes',async t=>{

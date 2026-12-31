@@ -17,6 +17,7 @@
     const inspect=box.button('inspect-'+kind,'预检发送范围',()=>{
       ctx.guard();invalidate();
       const input=project(),options={signal:box.signal,profileId};
+      if(!input)return;
       const budget=api.inspectRequestBudget(task,input,options);
       if(!budget)throw Error('模型配置已失效');
       const initial=revision,connection=api.connectionIdentity();
@@ -124,7 +125,14 @@
       return name?name+' · '+id:String(id);
     }).join(' / ');
     const titles={groups:'分组',presets:'档位',toggleableIdentifiers:'允许切换的规则'};
-    function project(){return ai.projectOrganizeUI(doc,{scopeId,instruction:instruction.value});}
+    function project(){
+      try{return ai.projectOrganizeUI(doc,{scopeId,instruction:instruction.value});}
+      catch(error){
+        // The dangling-reference message already points to the configuration dialog.
+        if(!['chatPreset.fixedBlock','chatPreset.notAllowed','chatPreset.exclusiveConflict'].includes(error.code))throw error;
+        box.notice(t('chatPreset.repairShortcuts',{settings:t('分组与档位配置'),reason:t(error.code)}));
+      }
+    }
     requestPanel(ctx,box,'chat-preset:reconcile','organize',fields,project,(view,proposal,guard)=>{
       if(proposal.summary)view.append(raw('p',proposal.summary));
       for(const {section,index,reason} of proposal.omitted ?? []){
@@ -132,7 +140,7 @@
           reason:t(reason==='locked'?'已锁定':'引用超出可见范围')});
         note.dataset.cpOmitted=String(index);view.append(note);
       }
-      view.append(info('勾选的规则会移入对应分组，同名档位会更新。其他配置保留。'),
+      view.append(info('勾选的规则会移入对应分组。仅更新发给模型的同名档位，隐藏的分组和档位保持不变。'),
         info('采纳档位时，请一并勾选该档位需要的切换权限。'));
       const choices=(key,make)=>{
         const items=proposal[key].map(make);

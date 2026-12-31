@@ -408,7 +408,8 @@
     '分组':["分组","Groups","グループ","Группы","그룹","กลุ่ม"],
     '允许切换的规则':["允许切换的规则","Switchable rules","切り替え可能なルール","Переключаемые правила","전환 가능한 규칙","กฎที่สลับได้"],
     'chatPreset.omittedShortcut':["已忽略「{section}」第 {number} 项（{reason}）","Skipped item {number} in {section} ({reason})","「{section}」の {number} 番目を除外（{reason}）","В разделе «{section}» пропущен пункт {number} ({reason})","{section}의 {number}번 항목 제외({reason})","ข้ามรายการที่ {number} ใน {section} ({reason})"],
-    '勾选的规则会移入对应分组，同名档位会更新。其他配置保留。':["勾选的规则会移入对应分组，同名档位会更新。其他配置保留。","Selected rules move to their proposed groups. Modes with matching names are updated. Other settings stay intact.","選んだルールは提案先のグループに移動し、同名のモードは更新されます。他の設定は残ります。","Выбранные правила перейдут в предложенные группы. Одноимённые режимы обновятся. Остальные настройки сохранятся.","선택한 규칙은 제안된 그룹으로 옮기고 이름이 같은 모드는 갱신합니다. 다른 설정은 유지합니다.","ย้ายกฎที่เลือกเข้ากลุ่มที่เสนอและอัปเดตโหมดชื่อเดียวกัน การตั้งค่าอื่นจะยังคงเดิม"],
+    'chatPreset.repairShortcuts':["请先在「{settings}」中修正原有设置。{reason}","Open “{settings}” to fix the existing settings first. {reason}","先に「{settings}」で現在の設定を修正してください。{reason}","Сначала исправьте настройки в разделе «{settings}». {reason}","먼저 ‘{settings}’에서 기존 설정을 수정하세요. {reason}","โปรดแก้ไขการตั้งค่าเดิมใน “{settings}” ก่อน {reason}"],
+    '勾选的规则会移入对应分组。仅更新发给模型的同名档位，隐藏的分组和档位保持不变。':["勾选的规则会移入对应分组。仅更新发给模型的同名档位，隐藏的分组和档位保持不变。","Selected rules move to their proposed groups. Only matching modes shared with the model are updated. Hidden groups and modes stay unchanged.","選択したルールは提案先のグループに移動します。モデルに送信した同名のモードだけを更新し、非公開のグループとモードはそのまま残します。","Выбранные правила перейдут в предложенные группы. Обновятся только одноимённые режимы, отправленные модели. Скрытые группы и режимы не изменятся.","선택한 규칙을 제안된 그룹으로 옮깁니다. 모델에 보낸 모드 중 이름이 같은 모드만 갱신합니다. 숨겨진 그룹과 모드는 그대로 유지됩니다.","ย้ายกฎที่เลือกไปยังกลุ่มที่เสนอ อัปเดตเฉพาะโหมดชื่อเดียวกันที่ส่งให้โมเดล กลุ่มและโหมดที่ซ่อนไว้จะไม่เปลี่ยนแปลง"],
     '采纳档位时，请一并勾选该档位需要的切换权限。':["采纳档位时，请一并勾选该档位需要的切换权限。","When adopting a mode, select the switches it needs as well.","モードの採用時には、必要な切り替え権限も選択してください。","При выборе режима отметьте и нужные для него переключатели.","모드를 적용하려면 해당 모드에 필요한 전환 권한도 선택하세요.","เมื่อเลือกโหมด โปรดเลือกสิทธิ์สลับกฎที่โหมดนั้นต้องใช้ด้วย"],
     '确认应用分组与档位':["确认应用分组与档位","Apply groups and modes","グループとモードを適用","Применить группы и режимы","그룹 및 모드 적용","ใช้กลุ่มและโหมด"],
     'chatPreset.selectProposal':["请至少勾选一项建议。","Select at least one suggestion.","提案を一つ以上選択してください。","Выберите хотя бы одно предложение.","제안을 하나 이상 선택하세요.","เลือกอย่างน้อยหนึ่งข้อเสนอ"],
@@ -2721,6 +2722,7 @@
     const inspect=box.button('inspect-'+kind,'预检发送范围',()=>{
       ctx.guard();invalidate();
       const input=project(),options={signal:box.signal,profileId};
+      if(!input)return;
       const budget=api.inspectRequestBudget(task,input,options);
       if(!budget)throw Error('模型配置已失效');
       const initial=revision,connection=api.connectionIdentity();
@@ -2828,7 +2830,14 @@
       return name?name+' · '+id:String(id);
     }).join(' / ');
     const titles={groups:'分组',presets:'档位',toggleableIdentifiers:'允许切换的规则'};
-    function project(){return ai.projectOrganizeUI(doc,{scopeId,instruction:instruction.value});}
+    function project(){
+      try{return ai.projectOrganizeUI(doc,{scopeId,instruction:instruction.value});}
+      catch(error){
+        // The dangling-reference message already points to the configuration dialog.
+        if(!['chatPreset.fixedBlock','chatPreset.notAllowed','chatPreset.exclusiveConflict'].includes(error.code))throw error;
+        box.notice(t('chatPreset.repairShortcuts',{settings:t('分组与档位配置'),reason:t(error.code)}));
+      }
+    }
     requestPanel(ctx,box,'chat-preset:reconcile','organize',fields,project,(view,proposal,guard)=>{
       if(proposal.summary)view.append(raw('p',proposal.summary));
       for(const {section,index,reason} of proposal.omitted ?? []){
@@ -2836,7 +2845,7 @@
           reason:t(reason==='locked'?'已锁定':'引用超出可见范围')});
         note.dataset.cpOmitted=String(index);view.append(note);
       }
-      view.append(info('勾选的规则会移入对应分组，同名档位会更新。其他配置保留。'),
+      view.append(info('勾选的规则会移入对应分组。仅更新发给模型的同名档位，隐藏的分组和档位保持不变。'),
         info('采纳档位时，请一并勾选该档位需要的切换权限。'));
       const choices=(key,make)=>{
         const items=proposal[key].map(make);
