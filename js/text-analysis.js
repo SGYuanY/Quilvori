@@ -830,7 +830,7 @@ var TAClicheRadar;
             next: '下一秒', expected: '果不其然', pause: '片刻之后', end: '话音刚落', twist: '殊不知' }),
         ...group('zh', 'rhythm', { doubt: '毫无疑问', say: '不得不说', reason: '不知为何', pauseMarks: '…………', dash: '————', shout: '！！！' }),
         ...group('en', 'reaction', { chill: 'a shiver ran down', heart: 'heart skipped a beat', breath: 'breath hitched',
-            eyes: 'eyes widened', knuckles: 'knuckles turned white', jaw: 'jaw clenched', lip: 'a smirk tugged at', exhale: 'a breath she didn’t know she was holding' }),
+            eyes: 'eyes widened', knuckles: 'knuckles turned white', jaw: 'jaw clenched', lip: 'a smirk tugged at', exhale: "a breath she didn't know she was holding" }),
         ...group('en', 'atmosphere', { air: 'the air was thick with', tension: 'the tension was palpable', silence: 'deafening silence',
             time: 'time stood still', storm: 'a storm of emotions', velvet: 'like liquid velvet', weight: 'hung in the air' }),
         ...group('en', 'transition', { moment: 'in that moment', sudden: 'all of a sudden', later: 'after what felt like an eternity',
@@ -856,7 +856,7 @@ var TAClicheRadar;
     ]);
     TAClicheRadar.limits = Object.freeze({ characters: TATextSpans.inputLimit, hits: 4096, floors: 8192, terms: 128, termLength: 64 });
     const privateTags = ['think', 'thinking', 'thought', 'reasoning', 'analysis', 'tool_call', 'tool_response', 'function_calls', 'invoke'];
-    const fold = (s) => s.normalize('NFC').toLowerCase();
+    const fold = (s) => s.normalize('NFC').toLowerCase().replaceAll('’', "'");
     TAClicheRadar.key = (s) => fold(s.trim());
     function terms(values = [], max = TAClicheRadar.limits.terms) {
         const result = new Map();
@@ -869,41 +869,152 @@ var TAClicheRadar;
         return [...result.values()];
     }
     TAClicheRadar.terms = terms;
-    // Spans deliberately stops a protocol at a Markdown boundary. A private
-    // envelope can contain entire fences, nested calls or an unfinished tail.
-    // Keep its outer extent without interpreting anything inside the block.
-    function envelopes(text, spans, declared) {
-        const ranges = [], stack = [];
-        const opaque = spans.filter(s => s.kind !== 'tag' || !declared.has(s.tag));
-        let start = 0, index = 0;
-        for (const token of text.matchAll(/<(\/?)([a-z][\w-]{1,23})(?=[\s/>]|$)([^<>]*)(>?)/gi)) {
-            const tag = token[2].toLowerCase(), at = token.index;
-            if (!declared.has(tag))
-                continue;
-            while (index < opaque.length && opaque[index].end <= at)
-                index++;
-            if (index < opaque.length && opaque[index].start <= at)
-                continue;
-            if (token[1]) {
-                if (token[4] && stack.at(-1) === tag) {
-                    stack.pop();
-                    if (!stack.length)
-                        ranges.push({ start, end: at + token[0].length });
-                }
+    const maxIsolationPasses = 8;
+    function completeLiteral(span) {
+        return !span.incomplete && !span.limited && (span.kind === 'inline' || span.kind === 'fence' ||
+            span.kind === 'macro' || span.kind === 'comment' || span.kind === 'ejs');
+    }
+    // Pair by name, never across complete code or expression literals.
+    // A bare mention may share the outer block's only closing tag.
+    // A named invocation needs a closing tag of its own.
+    function envelopes(markers, spans) {
+        let index = 0, literalEnd = 0;
+        const tags = markers.filter(({ start }) => {
+            while (index < spans.length && spans[index].start <= start) {
+                const span = spans[index++];
+                if (completeLiteral(span))
+                    literalEnd = Math.max(literalEnd, span.end);
             }
-            else if (token[4] && token[3].trimEnd().endsWith('/')) {
-                if (!stack.length)
-                    ranges.push({ start: at, end: at + token[0].length });
+            return start >= literalEnd;
+        });
+        const ends = new Map(), nearest = new Map();
+        for (let i = tags.length - 1; i >= 0; i--) {
+            const marker = tags[i], { tag, end } = marker;
+            if (marker.single) {
+                marker.until = end;
+                continue;
+            }
+            if (marker.closing) {
+                if (!ends.has(tag))
+                    ends.set(tag, []);
+                ends.get(tag).push(end);
+                nearest.set(tag, end);
             }
             else {
-                if (!stack.length)
-                    start = at;
-                stack.push(tag);
+                marker.until = ends.get(tag)?.pop() ?? nearest.get(tag);
+                if (marker.namedCall)
+                    nearest.delete(tag);
             }
         }
-        if (stack.length)
-            ranges.push({ start, end: text.length });
-        return ranges;
+        const hidden = [], spills = [], unfinished = [];
+        let protectedUntil = 0, covered = 0;
+        index = 0;
+        for (const { start, until, closing } of tags) {
+            if (closing || start < covered)
+                continue;
+            // All shared protections apply outside. Discard stale spans that
+            // originated inside the previous block, including unclosed macros.
+            while (index < spans.length && spans[index].start <= start) {
+                const span = spans[index++];
+                if (span.start >= covered)
+                    protectedUntil = Math.max(protectedUntil, span.end);
+                else if (span.end > covered && spills.at(-1)?.end !== covered)
+                    spills.push(hidden.at(-1));
+            }
+            if (start < protectedUntil)
+                continue;
+            if (until === undefined)
+                unfinished.push(start);
+            else {
+                hidden.push({ start, end: until });
+                covered = until;
+            }
+        }
+        return { hidden, unfinished, spills };
+    }
+    // Treat each verified block as one token on subsequent passes. A
+    // closing tag quoted inside its now blanked code cannot become active.
+    function isolate(markers, ranges) {
+        let index = 0;
+        const result = [];
+        for (const marker of markers) {
+            while (index < ranges.length && ranges[index].end <= marker.start)
+                index++;
+            const block = ranges[index];
+            if (!block || marker.start < block.start)
+                result.push(marker);
+            else if (marker.start === block.start)
+                result.push({ ...marker, single: true, end: block.end });
+        }
+        return result;
+    }
+    // One space per UTF-16 unit, preserving line breaks and original offsets.
+    function mask(text, ranges) {
+        const parts = [];
+        let cursor = 0;
+        for (const { start, end } of ranges) {
+            parts.push(text.slice(cursor, start), text.slice(start, end).replace(/[^\r\n]/g, ' '));
+            cursor = end;
+        }
+        parts.push(text.slice(cursor));
+        return parts.join('');
+    }
+    function regions(source, options) {
+        const tags = privateTags.concat(terms(options.tags).map(TAClicheRadar.key));
+        const declared = new Set(['status', ...tags]), markers = [];
+        const policy = { quotes: options.ignoreQuotes !== false, tags };
+        // Neutralize just the opening angle so a quoted "<think>" cannot
+        // consume its closing quote before the shared dialogue scanner sees it.
+        const neutral = source.replace(/<(\/?)([a-z][\w-]{1,23})(?=[\s/>]|$)([^<>]*)(>?)/gi, (token, slash, name, attributes, closed, start) => {
+            const tag = name.toLowerCase();
+            if (!declared.has(tag) || slash && !closed)
+                return token;
+            markers.push({ start, end: start + token.length, tag, closing: !!slash, single: !!closed && attributes.trimEnd().endsWith('/'),
+                namedCall: tag === 'invoke' && /\bname\s*=/i.test(attributes) });
+            return '_' + token.slice(1);
+        });
+        const first = TATextSpans.scan(neutral, policy);
+        if (!markers.length)
+            return { region: first, hidden: [] };
+        let tokens = markers, view = neutral, blocks = envelopes(tokens, first.spans);
+        // A quote or broken fence crossing a close can shift the boundaries
+        // inside the next block. Resolve all such spans together. Bound work
+        // on chains of malformed blocks and never display an uncertain tail.
+        for (let pass = 0; blocks.spills.length; pass++) {
+            if (pass === maxIsolationPasses) {
+                const stop = blocks.spills[0].start;
+                blocks.hidden = blocks.hidden.filter(block => block.end <= stop);
+                blocks.hidden.push({ start: stop, end: source.length });
+                break;
+            }
+            tokens = isolate(tokens, blocks.spills);
+            view = mask(view, blocks.spills);
+            blocks = envelopes(tokens, TATextSpans.scan(view, policy).spans);
+        }
+        const { hidden, unfinished } = blocks;
+        if (!hidden.length && !unfinished.length)
+            return { region: first, hidden };
+        const masked = hidden.length ? mask(neutral, hidden) : neutral;
+        const region = hidden.length ? TATextSpans.scan(masked, policy) : first;
+        if (blocks.spills.length)
+            region.limited = true;
+        // Recheck unmatched openers after isolating complete blocks. A broken
+        // quote in an earlier block may have hidden the real dialogue boundary.
+        if (unfinished.length) {
+            const { prose } = policy.quotes ? region : TATextSpans.scan(masked, { tags, quotes: true });
+            let index = 0;
+            for (const start of unfinished) {
+                while (index < prose.length && prose[index].end <= start)
+                    index++;
+                if (index === prose.length || prose[index].start > start)
+                    continue;
+                while (hidden.length && hidden.at(-1).start > start)
+                    hidden.pop();
+                hidden.push({ start, end: source.length });
+                break;
+            }
+        }
+        return { region, hidden };
     }
     function* proseRanges(region, hidden) {
         let index = 0;
@@ -958,11 +1069,28 @@ var TAClicheRadar;
         }
         return { text: chunks.join(''), offsets };
     }
+    const wordLetter = /[\p{Script=Latin}\p{Script=Cyrillic}]/u;
+    function joinsWord(text, start, end) {
+        // A combining mark may survive NFC. On the right it extends the
+        // matched word. On the left, follow it back to its base character.
+        if (end < text.length) {
+            const next = String.fromCodePoint(text.codePointAt(end));
+            if (wordLetter.test(next) || /\p{M}/u.test(next))
+                return true;
+        }
+        while (start > 0) {
+            start--;
+            if (start && /[\udc00-\udfff]/.test(text[start]))
+                start--;
+            const c = String.fromCodePoint(text.codePointAt(start));
+            if (!/\p{M}/u.test(c))
+                return wordLetter.test(c);
+        }
+        return false;
+    }
     function inspect(source, options, root) {
         const hits = [], until = new Map();
-        const extraTags = privateTags.concat(terms(options.tags).map(TAClicheRadar.key));
-        const region = TATextSpans.scan(source, { quotes: options.ignoreQuotes !== false, tags: extraTags });
-        const hidden = envelopes(source, region.spans, new Set(['status', ...extraTags]));
+        const { region, hidden } = regions(source, options);
         for (const prose of proseRanges(region, hidden)) {
             const { text, offsets } = coordinates(source.slice(prose.start, prose.end));
             const position = (i) => prose.start + (offsets?.[i] ?? i);
@@ -975,8 +1103,8 @@ var TAClicheRadar;
                     const entry = node.entry;
                     if (!entry || offsets?.[j] === -1 || start < (until.get(entry.id) ?? 0))
                         continue;
-                    if ((entry.lang === 'en' || entry.lang === 'ru') && /[a-zа-яё]/.test(entry.term) &&
-                        (/[a-zа-яё]/.test(text[i - 1] || '') || /[a-zа-яё]/.test(text[j] || '')))
+                    if ((entry.lang === 'en' || entry.lang === 'ru') && wordLetter.test(entry.term) &&
+                        joinsWord(text, i, j))
                         continue;
                     if (hits.length === TAClicheRadar.limits.hits)
                         return { hits, limited: true };

@@ -97,6 +97,128 @@ test('private envelopes never contribute matches or context, even across fences,
   }
 });
 
+// Keep the entire excerpt outside the private block.
+function checkTail(block,tail,words,options={}){
+  const source=block+tail,report=radar.scan(source,options);
+  assert.deepEqual(report.hits.map(hit=>source.slice(hit.start,hit.end)),words,source);
+  for(const [i,hit] of report.hits.entries()){
+    assert.equal(hit.start,block.length+tail.indexOf(words[i]),source);
+    assert.ok(hit.prose.start>=block.length && hit.prose.start<=hit.start,source);
+    assert.ok(hit.end<=hit.prose.end && hit.prose.end<=source.length,source);
+  }
+}
+
+test('a mentioned tag cannot take over a private or status envelope',()=>{
+  checkTail('<think>I should update <status> later.</think>','\n瞳孔骤缩，空气仿佛凝固！',['瞳孔骤缩','空气仿佛凝固']);
+  checkTail('<think>Do not emit <tool_call> yet.</think>','\n瞳孔骤缩',['瞳孔骤缩']);
+  checkTail('<status>note <think> x</status>',' 瞳孔骤缩',['瞳孔骤缩']);
+  checkTail('<think>Think about <think> tag?</think>','\n呼吸一滞',['呼吸一滞']);
+  for(const inner of ['<invoke>心头一紧</invoke>','<invoke name="x">心头一紧</invoke>',
+    '<reasoning>心头一紧','<ship-log>心头一紧','<invoke name="x"/>心头一紧']){
+    checkTail('<think>🌙'+inner+'呼吸一滞</think>','\r\n🌕 瞳孔骤缩',['瞳孔骤缩'],{tags:['ship-log']});
+  }
+  checkTail('<ship-log>心头一紧 <status>呼吸一滞</ship-log>','瞳孔骤缩',['瞳孔骤缩'],{tags:['ship-log']});
+  checkTail('<invoke><invoke name="x">心头一紧</invoke>呼吸一滞</invoke>','瞳孔骤缩',['瞳孔骤缩']);
+  for(const tag of ['think','tool_call','status']){
+    const open='<'+tag+'>',close='</'+tag+'>';
+    checkTail(open+open+'心头一紧'+close+'呼吸一滞'+close,'瞳孔骤缩',['瞳孔骤缩']);
+    checkTail(open+'mention '+open+close,'瞳孔骤缩'+open+'心头一紧'+close+'呼吸一滞',['瞳孔骤缩','呼吸一滞']);
+  }
+});
+
+test('private quotes, sections, data and unfinished expressions stop at the outer close',()=>{
+  const fence='\n\x60\x60\x60js\nx\n\x60\x60\x60\n';
+  checkTail('<think id="1">She wondered "why </think>',' 瞳孔骤缩" and sighed.',['瞳孔骤缩']);
+  checkTail('<think id="1">She said "hello</think>',' 瞳孔骤缩 "real quote"',['瞳孔骤缩']);
+  checkTail('<think>'+fence+'"unclosed</think>','\n瞳孔骤缩\n"hello"',['瞳孔骤缩']);
+  checkTail('<think>'+fence+'[InitVar]\n</think>','\n瞳孔骤缩',['瞳孔骤缩']);
+  checkTail('<think id="1">\na: 1\nb: </think>','\n瞳孔骤缩',['瞳孔骤缩']);
+  checkTail('<think>check {{user</think>',' 瞳孔骤缩',['瞳孔骤缩']);
+  for(const tag of ['think','tool_call']){
+    for(const body of ['[InitVar]','[mvu_update]','{{// unclosed','<% unfinished','~~~js\nunfinished',
+      '[{"op":"replace","path":"/x","value":"unclosed','"unclosed','a: 1\nb: ']){
+      const block='<'+tag+' id="1">心头一紧🌙'+fence+body+'</'+tag+'>';
+      const tail='\r\n🌕 瞳孔骤缩 "呼吸一滞"';
+      checkTail(block,tail,['瞳孔骤缩']);
+      checkTail(block,tail,['瞳孔骤缩','呼吸一滞'],{ignoreQuotes:false});
+    }
+  }
+  checkTail('<think>[InitVar]</think><tool_call id="x">心头一紧</tool_call>','瞳孔骤缩',['瞳孔骤缩']);
+  for(const broken of ['"unclosed','[InitVar]','{{user']){
+    const block='<think>'+broken+'</think>';
+    for(const ignoreQuotes of [false,true])
+      checkTail(block,' 瞳孔骤缩 "<think>" 呼吸一滞',['瞳孔骤缩','呼吸一滞'],{ignoreQuotes});
+  }
+});
+
+test('broken syntax in one envelope cannot expose a later tool call or its context',()=>{
+  for(const broken of ['"unfinished','~~~md\n','[mvu_update]','{{user','\x60</think>\x60心头一紧 "unfinished']){
+    for(const body of ['心头一紧"inner"心头一紧','\x60</tool_call>\x60心头一紧','<invoke name="x">心头一紧</invoke>']){
+      const prefix='<think id="1">\n'+broken+'</think>';
+      const middle='\n瞳孔骤缩 "real quote" ',tool='<tool_call>'+body+'</tool_call>';
+      const source=prefix+middle+tool+'\n呼吸一滞';
+      const {hits}=radar.scan(source);
+      assert.deepEqual(hits.map(h=>source.slice(h.start,h.end)),['瞳孔骤缩','呼吸一滞'],source);
+      assert.ok(hits[0].prose.start>=prefix.length && hits[0].prose.end<=prefix.length+middle.length);
+      assert.ok(hits[1].prose.start>=prefix.length+middle.length+tool.length);
+    }
+  }
+  const damaged='<think id="x">\n"unfinished</think>\n瞳孔骤缩 "real quote" ';
+  const tool='<tool_call>\n~~~md\n</tool_call>\n瞳孔骤缩 ';
+  const last='<invoke>\x60</invoke>\x60心头一紧</invoke> 呼吸一滞';
+  const text=damaged+tool+last;
+  assert.deepEqual(radar.scan(text).hits.map(h=>text.slice(h.start,h.end)),['瞳孔骤缩','瞳孔骤缩','呼吸一滞']);
+  const chain=tool.repeat(40)+last,limited=radar.scan(chain);
+  assert.ok(limited.limited);
+  assert.ok(limited.hits.length && limited.hits.every(h=>chain.slice(h.start,h.end)==='瞳孔骤缩'));
+  assert.ok(limited.hits.every(h=>!chain.slice(h.prose.start,h.prose.end).includes('心头一紧')));
+});
+
+test('literal openers in prose and complete code or expressions around closing tags stay literal',()=>{
+  for(const literal of ['"<think>"','「<status>」','She wrote “use <think> later”','\x60<think>\x60',
+    '{{// <think>}}','<% getvar("<think>") %>']){
+    assert.deepEqual(radar.scan(literal+' 瞳孔骤缩').counts.map(row=>row.term),['瞳孔骤缩'],literal);
+  }
+  for(const literal of ['\x60</think>\x60','\n~~~js\n</think>\n~~~\n','{{getvar::</think>}}',
+    '{{// </think>}}','<% getvar("</think>") %>']){
+    const open='<think>'+literal+'心头一紧';
+    checkTail(open+'</think>',' 瞳孔骤缩',['瞳孔骤缩']);
+    assert.equal(radar.scan(open).total,0,literal);
+  }
+});
+
+test('ASCII and curly apostrophes share default, custom and whitelist keys without changing offsets',()=>{
+  const ascii="a breath she didn't know she was holding",curly=ascii.replace("'",'’');
+  const prefix='🌙\r\nShe let out ',source=prefix+ascii+'. '+curly+'.';
+  const second=prefix.length+ascii.length+2;
+  const offsets=radar.scan(source).hits.map(h=>[h.entry.id,h.start,h.end,source.slice(h.start,h.end)]);
+  assert.deepEqual(offsets,[['en.exhale',prefix.length,prefix.length+ascii.length,ascii],
+    ['en.exhale',second,second+curly.length,curly]]);
+  for(const term of [ascii,curly])assert.equal(radar.scan(source,{whitelist:[term]}).total,0);
+  const variants=["pilot's café",'pilot’s café'];
+  for(const term of variants){
+    const text="🌙 PILOT’S CAFE\u0301, pilot's café",options={customTerms:[term]};
+    const result=radar.scan(text,options);
+    assert.deepEqual(result.hits.map(h=>text.slice(h.start,h.end)),["PILOT’S CAFE\u0301","pilot's café"]);
+    for(const allowed of variants)assert.equal(radar.scan(text,{...options,whitelist:[allowed]}).total,0);
+  }
+  assert.equal(radar.terms(variants).length,1);
+});
+
+test('Latin and Cyrillic word boundaries include accented letters but allow CJK and punctuation',()=>{
+  assert.equal(radar.scan('caféin that moment').total,0);
+  for(const edge of ['é','e\u0301','ü','ç','ї','є','ӗ','\u{1df00}']){
+    for(const term of ['in that moment','в этот момент']){
+      assert.equal(radar.scan(edge+term).total,0,edge+term);
+      assert.equal(radar.scan(term+edge).total,0,term+edge);
+    }
+  }
+  assert.equal(radar.scan('q\u0301in that moment').total,0);
+  assert.equal(radar.scan('in that moment\u0301').total,0);
+  for(const source of ['她in that moment笑了','あin that moment。','그в этот момент。','…в этот момент!','é!!!є'])
+    assert.equal(radar.scan(source).total,1,source);
+});
+
 test('only completed assistant body text counts, independent of other payloads and inactive swipes',()=>{
   const content='瞳孔骤缩';
   const ignored=['user','system','tool','reasoning','assistant_tool',''].map(role=>({role,content}));
