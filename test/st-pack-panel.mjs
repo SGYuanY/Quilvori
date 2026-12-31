@@ -313,7 +313,7 @@ async function exercisePanel(content, fixtures, native) {
   const saved = new Map(), registry = {presets:[{prompts:[]}],preset_names:{Live:0}};
   const manager = {getPresetList:()=>registry,getSelectedPresetName:()=>'Live',findPreset:name=>registry.preset_names[name]};
   ctx.getPresetManager = () => manager;
-  let posting = '', ticket, lastPlan;
+  let posting = '', ticket, lastPlan, retryApproved = false;
   const attempts = [];
   const v2 = JSON.parse(native);
   v2.chatPresets[0].data.vendor = 'x'.repeat(2 * 1024 * 1024);
@@ -331,6 +331,10 @@ async function exercisePanel(content, fixtures, native) {
     check(apiId==='openai' && preset.prompts[0].content==='PRIVATE_BODY_'+posting,'altered original');
     if (posting==='Copy') check(preset.vendor.length===2 * 1024 * 1024,'lost vendor payload');
     if (posting==='Limit') return new Response(null,{status:413});
+    if (posting==='Timeout' && retryApproved) {
+      saved.set(name,preset);
+      return Response.json({name});
+    }
     if (posting!=='Timeout') saved.set(name,preset);
     if (['Copy','Timeout','Unknown','Refresh'].includes(posting))
       return new Promise((_,reject)=>options.signal.addEventListener('abort',()=>reject(new DOMException('timeout','AbortError'))));
@@ -393,6 +397,42 @@ async function exercisePanel(content, fixtures, native) {
   await wait(()=>terminated===6);
   await stale(()=>apply(lastPlan,new Set(lastPlan.items.map(r=>r.key))));
   close();
+  // Exercise a single native preset without a busy sibling supplying a retry
+  // button. The second POST needs a new preview and a separate confirmation.
+  importer.preview = originalPreview;
+  const retryButton = () => document.querySelector('dialog [role=status] button');
+  const single = async (name, outcome) => {
+    ctx.isGenerating = false;
+    const item = v2.chatPresets.find(entry => entry.name===name), count = attempts.length;
+    await review(JSON.stringify({...v2,chatPresets:[item]}));
+    check(rows().length===1 && input('chatPreset').checked,'single preset not selected');
+    submit().click();
+    await wait(()=>submit().hidden);
+    check(attempts.length===count+1 && attempts.at(-1)===name,'single preset write count');
+    check(row('chatPreset').querySelector('[data-state]').dataset.state===outcome &&
+      status().includes(label(outcome)) && !status().includes(label('busy-skipped')),'unexpected single outcome '+status());
+    check(started===terminated,'single import retained worker');
+  };
+  await single('Timeout','request-timeout');
+  check(retryButton()?.textContent===label('packRetry'),'timeout alone must offer a fresh preview');
+  const priorWorkers=started, priorAttempts=attempts.length;
+  retryButton().click();
+  await wait(()=>!submit().hidden);
+  check(started===priorWorkers+1 && terminated===priorWorkers,'retry did not open a fresh worker');
+  check(input('chatPreset').checked && !submit().disabled,'confirmed missing preset not selected');
+  check(attempts.length===priorAttempts,'retry preview sent a write');
+  retryApproved=true;
+  submit().click();
+  await wait(()=>submit().hidden);
+  check(attempts.length===priorAttempts+1 && started===terminated,'retry did not write once and release');
+  check(row('chatPreset').querySelector('[data-state=packApplied]') && !retryButton() &&
+    [...saved.keys()].filter(name=>name.startsWith('Timeout ')).length===1,'retry did not save and refresh');
+  close();
+  for(const [name,outcome] of [['Unknown','save-unconfirmed'],['Limit','payload-too-large'],['Refresh','refresh-failed']]){
+    await single(name,outcome);
+    check(!retryButton(),'unsafe retry offered for '+outcome);
+    close();
+  }
   window.fetch = original;
   return true;
 }

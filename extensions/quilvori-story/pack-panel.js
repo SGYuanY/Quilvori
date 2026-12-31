@@ -273,7 +273,7 @@ async function showPack(file, importer, isBusy) {
                 recovery.append(authored(name), save);
                 backups.append(recovery);
             }
-            if (result.errors.some(error => ['save-failed', 'busy-skipped'].includes(error.code))) {
+            if (result.errors.some(error => ['save-failed', 'busy-skipped', 'request-timeout'].includes(error.code))) {
                 status.append(button('packRetry', preview));
             }
             const notices = new Set();

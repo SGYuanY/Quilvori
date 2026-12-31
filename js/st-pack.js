@@ -86,7 +86,9 @@
       seen.add(ref);
       const list=(match[1]?data.extensions:data)?.regex_scripts;
       const rule=Array.isArray(list) && list[Number(match[2])];
-      if (!assets.validRegex(rule) || (rule.scriptName && !rule.scriptName.trim())) fail('invalid-preset');
+      if (!assets.validRegex(rule)) fail('invalid-preset');
+      const label=rule.scriptName || rule.name;
+      if (label && !label.trim()) fail('invalid-preset');
       if (globalBodies.get(rule.findRegex)?.has(rule.replaceString ?? '')) fail('duplicate');
     }
   }

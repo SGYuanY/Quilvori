@@ -993,7 +993,13 @@ function packSession(worker, signal, invalidate) {
             this.summary = response.summary;
         },
         get: item => call('get', { key: item.key }),
-        release: item => call('release', { key: item.key }),
+        async release(item) {
+            // Termination releases every key. A failed cleanup must stop
+            // further writes without discarding already recorded outcomes.
+            if (closed || signal?.aborted) return;
+            try { await call('release', { key: item.key }); }
+            catch { dispose(); }
+        },
         check() { if (closed) fail('stale'); },
         dispose,
     };

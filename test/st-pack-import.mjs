@@ -290,6 +290,43 @@ test('only the active worker ticket and original private rows can authorize a na
     assert.equal(workers[1].terminated, 1);assert.equal(writes.length, 1);
 });
 
+for (const stop of ['abort', 'worker crash', 'crash during release', 'failed release send']) {
+    test('native import preserves the first save and blocks the next write after ' + stop, async t => {
+        const { importer, open, workers, ctx, registry, state, writes } = workerHost(t);
+        const controller = new AbortController();
+        const ticket = await open({ chatPresets: [chatItem('Alpha'), chatItem('Beta')] }, controller.signal);
+        const plan = await importer.preview(ticket), [first, second] = plan.items, [worker] = workers;
+        if (stop === 'abort' || stop === 'worker crash') {
+            // The registry has accepted Alpha. Close the session during the
+            // final refresh check, just before the importer releases its key.
+            ctx.getPresetManager('openai').findPreset = name => {
+                const index = registry.preset_names[name];
+                if (stop === 'abort') controller.abort();
+                else worker.onerror();
+                return index;
+            };
+        } else {
+            const post = worker.postMessage.bind(worker);
+            worker.postMessage = data => {
+                if (data.op !== 'release') return post(data);
+                if (stop === 'failed release send') throw Error('Transport closed');
+                worker.onerror();
+            };
+        }
+        const reports = [];
+        const result = await importer.apply(plan, all(plan), undefined, rows => reports.push(rows.map(row => row.outcome)));
+        assert.equal(result.applied, 1);
+        assert.deepEqual(result.errors.map(({ name, code }) => [name, code]), [[second.name, 'stale']]);
+        assert.deepEqual(reports, [['packApplied', 'stale']]);
+        assert.deepEqual(writes.map(({ url, data }) => [url, data.name]), [['/api/presets/save', first.name]]);
+        assert.deepEqual(state.native.get(first.name), chatItem('Alpha').data);
+        assert.deepEqual(registry.presets[registry.preset_names[first.name]], chatItem('Alpha').data);
+        assert.equal(state.native.has(second.name), false);
+        assert.equal(worker.terminated, 1);
+        await assert.rejects(importer.preview(ticket), { code: 'stale' });
+    });
+}
+
 test('worker refuses an invalid token and a released item key before either can be used for writing', async t => {
     const { open, workers, importer, writes } = workerHost(t);
     const ticket = await open({ chatPresets: [chatItem()] });

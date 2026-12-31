@@ -125,6 +125,21 @@ test('both decoders reject hidden connection data, malformed references and cros
   rejectNative(item,{regexScripts:TAFormats.regexToExport([{id:'other',scriptName:'Copy',findRegex:'/wind/'}])},'duplicate');
 });
 
+test('native references validate the first nonempty regex name used by the workshop',()=>{
+  const doc=workshop.create({chatPresets:[nativeItem()]});
+  const rule=doc.chatPresets[0].data.regex_scripts[0];
+  for(const reader of readers){
+    Object.assign(rule,{scriptName:'',name:'   '});
+    assert.throws(()=>reader.parse(JSON.stringify(doc)),{code:'invalid-preset'});
+    rule.scriptName='Wind'; // A valid primary name takes precedence over the blank alias.
+    assert.deepEqual(reader.parse(JSON.stringify(doc)),doc);
+    Object.assign(rule,{scriptName:'',name:'Wind'});
+    assert.deepEqual(reader.parse(JSON.stringify(doc)),doc);
+    rule.name='';
+    assert.deepEqual(reader.parse(JSON.stringify(doc)),doc);
+  }
+});
+
 test('v2 counts native presets in both limits and measures the actual ST save and formatted file at 16 MiB',t=>{
   const item={name:'Harbor',data:{prompts:[]}};
   const rows=Array.from({length:4095},(_,i)=>({...item,name:String(i)}));
