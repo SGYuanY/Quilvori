@@ -81,6 +81,12 @@ suite('context-assembler',async({open,run,click,input,wait,win})=>{
   assert.equal(await run(()=>document.querySelector('[data-assembler-input=budget]').value),'400');
   await input('[data-assembler-input=budget]','0');
   await wait(()=>document.querySelector('.assembler-group summary')?.textContent.endsWith('· 0'),'budget refresh');
+  await input('[data-assembler-dialogue]','assistant: A{{// hidden {{user}} {{outlet::news}}}} {{trim}} B {{getvar::hp}} {{lastGenerationType}}');
+  await wait(()=>['dynamic','missing-context'].every(reason=>document.querySelector('.assembler-blocks').textContent
+    .includes(TAUI.t('assembler.uncertain.'+reason))),'macro uncertainty shown on source block');
+  await click('[data-assembler-copy]');
+  assert.match(await run(()=>assemblerCopy),/\[assistant\]\nAB \{\{getvar::hp\}\} \{\{lastGenerationType\}\}/);
+  assert.doesNotMatch(await run(()=>assemblerCopy),/hidden/);
   await input('[data-assembler-dialogue]','assistant: An edited line');
   await click('[data-assembler-copy]');
   assert.match(await run(()=>assemblerCopy),/\[assistant\]\nAn edited line/);

@@ -4,7 +4,7 @@ import vm from 'node:vm';
 
 let id = 0;
 const sandbox = vm.createContext({structuredClone, TAStore:{uid:()=> 'new-'+(++id)}});
-for (const name of ['formats','context-tools']) {
+for (const name of ['formats','text-analysis','context-tools']) {
   vm.runInContext(fs.readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),sandbox,{filename:name+'.js'});
 }
 const C = sandbox.TAContext, F = sandbox.TAFormats;
@@ -111,10 +111,29 @@ test('fixed-depth role slots, disabled entries and named outlets have independen
   const p=C.simulate(book(...rows),'');
   assert.deepEqual(ids(p.groups.get('before_char')),['early','late']);
   assert.deepEqual(ids(p.groups.get('at_depth · 0 · 2')),['depth']);
-  assert.deepEqual(ids(p.groups.get('outlet · news')),['out1','out2']);
-  assert.equal(p.outletTokens,C.estimate('content out1\ncontent out2').tokens); assert.equal(p.spent,C.estimate('content early\ncontent late').tokens+C.estimate('content depth').tokens);
+  assert.deepEqual(ids(p.groups.get('outlet · news')),['out2','out1']);
+  assert.equal(p.outletTokens,C.estimate('content out2\ncontent out1').tokens); assert.equal(p.spent,C.estimate('content early\ncontent late').tokens+C.estimate('content depth').tokens);
   assert.deepEqual(new Set(ids(p.skipped)),new Set(['off','missing','zero']));
 });
+test('legacy and three-state character filters require verification and round-trip through native world info',()=>{
+  const types=['character','tag','persona'],states=['oneOf','required','excluded'];
+  const arrays=types.flatMap(type=>states.map(state=>[{type,state,name:'Reader',vendor:[0,'00']}]));
+  for(const filter of [{names:['A']},{tags:['B']},...arrays,arrays.flat(),[],{},{names:[],tags:[]},
+    [null,{}, {type:'other',name:'x',state:'oneOf'},{type:'tag',name:'',state:'excluded'}]]){
+    const expected=!!(filter.names?.length || filter.tags?.length || Array.isArray(filter) && filter[0]?.name);
+    const draft=book(entry(0,{constant:true,stUid:0,stSettings:{characterFilter:filter}}));
+    const read=F.worldInfoToBook(native(F.bookToWorldInfo(draft)),'filters');
+    assert.deepEqual(native(read.entries[0].stSettings.characterFilter),filter);
+    assert.deepEqual(native(F.bookToWorldInfo(read).entries[0].characterFilter),filter);
+    assert.equal(C.simulate(read,'').verifyInST.some(r=>r.reasons.includes('运行环境与外部上下文')),expected);
+  }
+});
+test('only live top-level outlet uses establish explicit relations',()=>{
+  const source=entry('s',{content:'{{// {{outlet::hidden}} }} <% "{{outlet::hidden}}" %> {{OutLet:: active }}'});
+  const draft=book(source,...['hidden','active'].map(outletName=>entry(outletName,{position:'outlet',outletName,constant:true})));
+  assert.deepEqual(Array.from(C.relations(draft,source).filter(r=>r.explicit),r=>r.key),['active']);
+});
+
 test('health findings identify actionable entries and references distinguish outlet use from possible recursion',()=>{
   const source=entry('source',{constant:true,comment:'Market Square',content:'{{outlet::dispatch}} A door opens.'});
   const dest=entry('place',{keys:['door','a'],content:'字'.repeat(550),position:'at_depth',depth:10});
@@ -177,7 +196,7 @@ test('tied allocations and each injection slot use the native exported UID enume
     const json=F.bookToWorldInfo(draft),wireOrder=Object.values(json.entries).map(e=>e.content);
     const result=C.simulate(draft,'');
     assert.deepEqual(Array.from(result.selected,r=>r.text),wireOrder);
-    assert.deepEqual(Array.from([...result.groups.values()][0],r=>r.text),position==='outlet'?wireOrder:wireOrder.toReversed());
+    assert.deepEqual(Array.from([...result.groups.values()][0],r=>r.text),wireOrder.toReversed());
     const one=C.simulate(draft,'',{budget:2});assert.deepEqual(Array.from(one.selected,r=>r.text),wireOrder.slice(0,1));
   }
   const delayed=entry('delayed',{stUid:0,keys:['bell'],content:'Delayed.'});
@@ -235,13 +254,14 @@ test('export leaves code whitespace intact and never cuts inside a long macro or
   const blocked=book(entry('html',{content:'<details>'+source+'</details>'}));
   assert.equal(C.edition(blocked,{split:true}).entries.length,1);
 });
-test('splits retain every character, trigger metadata, and part order in both ST placement directions',()=>{
+test('ST 1.20 splits retain every character, trigger metadata and part order in regular slots and outlets',()=>{
   for (const position of ['before_char','outlet']) {
     const long='A'.repeat(1800)+'。'+'界'.repeat(500)+'\n\nEnd.', metadata={group:'places',probability:45};
     const original=book(entry('chapter',{stUid:91,keys:['market'],position,outletName:'place',stSettings:metadata,order:73,content:long}));
     const result=C.edition(original,{split:true}), parts=result.entries;
     assert.ok(parts.length>2); assert.equal(parts.map(e=>e.content).join(''),long);
     assert.equal(new Set(parts.map(e=>e.stUid)).size,parts.length);
+    assert.ok(parts.every((part,i)=>!i || part.stUid<parts[i-1].stUid));
     assert.ok(parts.some(e=>e.stUid===91)); assert.equal(parts[0].id,'chapter');
     assert.ok(parts.every(e=>e.order===73 && e.keys[0]==='market' && e.stSettings.probability===45));
     assert.ok(parts.every(e=>C.estimate(e.content).tokens<=300));

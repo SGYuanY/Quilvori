@@ -5,7 +5,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 
 const plain=value=>JSON.parse(JSON.stringify(value));
-const scripts=['prompt-presets','formats','store','context-tools','entry-impact','library-actions','creation','creation-output',
+const scripts=['prompt-presets','formats','store','text-analysis','context-tools','entry-impact','library-actions','creation','creation-output',
   'writing-references','work-outcomes','creative-batch','record-edits','creation-records','work-backup','context-assembler',
   'pair-review','authoring-preview','ai-tasks','history','model-providers','model']
   .map(name=>new vm.Script(readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),{filename:name+'.js'}));

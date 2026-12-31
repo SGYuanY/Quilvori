@@ -10,7 +10,7 @@ const events=new EventTarget(),ctx=vm.createContext({
   fetch:()=>assert.fail('Offline comparison tried to contact a provider'),
 });
 for(const name of ['prompt-presets','story-rules','story-turn','formats','store','png','st-bundle','st-sync-merge',
-  'authoring-preview','personas','context-tools','dialogue-tests','context-assembler','playtest']){
+  'text-analysis','authoring-preview','personas','context-tools','dialogue-tests','context-assembler','playtest']){
   vm.runInContext(readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),ctx,{filename:name+'.js'});
 }
 const {TAAbPlaytest:ab,TAAbPlaytestPanel:panel,TAContextAssembler:assembler}=ctx;

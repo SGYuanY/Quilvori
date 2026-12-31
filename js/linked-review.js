@@ -810,21 +810,15 @@
                 for (const range of blocks)
                     ranges.push({ ...range, kind: 'status' });
             else if (/^[a-z][a-z0-9_-]{1,23}$/i.test(managed.tag)) {
-                // Standalone consumers may load only the canon bundle.
-                const tags = new RegExp('<(/?)' + managed.tag + '>', 'gi');
-                let start = -1;
-                for (const tag of text.matchAll(tags)) {
-                    if (!tag[1])
-                        start = tag.index;
-                    else if (start >= 0) {
-                        ranges.push({ start, end: tag.index + tag[0].length, kind: 'status' });
-                        start = -1;
-                    }
-                }
+                // As before, standalone lint conservatively protects even quoted
+                // examples when the live HTML preview is not loaded.
+                for (const block of TATextSpans.protocol(text, managed.tag.toLowerCase()).tags)
+                    if (!block.incomplete)
+                        ranges.push({ start: block.start, end: block.end, kind: 'status' });
             }
         }
-        for (const hit of text.matchAll(/\{\{outlet::[^{}]+\}\}/gi))
-            ranges.push({ start: hit.index, end: hit.index + hit[0].length, kind: 'outlet' });
+        for (const range of TATextSpans.outletRanges(text))
+            ranges.push({ ...range, kind: 'outlet' });
         return ranges.sort((a, b) => a.start - b.start || b.end - a.end);
     }
     const fail = (code = 'stale') => { throw Object.assign(new Error('canon.' + code), { code }); };

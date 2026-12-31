@@ -223,7 +223,7 @@ test('semantic adaptation sends only selected text through the requested Claude 
       return Response.json({content:[{type:'text',text:JSON.stringify(response)}],stop_reason:'end_turn'});
     }});
   for(const name of ['prompt-presets','formats','writing-references','store','entry-impact','context-tools','library-actions',
-    'pair-review','authoring-preview','context-assembler','work-outcomes','ai-tasks','creation-output','creation-records',
+    'pair-review','text-analysis','authoring-preview','context-assembler','work-outcomes','ai-tasks','creation-output','creation-records',
     'model-providers','model'])vm.runInContext(read(name),env,{filename:name+'.js'});
   await env.NIJANModel.ready;
   const preset=cardPreset(),controller=new AbortController();

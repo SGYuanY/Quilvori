@@ -7,7 +7,7 @@ const copy=structuredClone;
 const plain=value=>JSON.parse(JSON.stringify(value));
 const source=name=>readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8');
 const modules=['resource-source','prompt-presets','story-rules','story-turn','formats','store','png','library-actions',
-  'entry-impact','authoring-preview','writing-references','record-edits','ai-tasks','creation','creation-records',
+  'entry-impact','text-analysis','authoring-preview','writing-references','record-edits','ai-tasks','creation','creation-records',
   'pair-review','studio-drafts','work-backup','backup-review','history','library-db','restore-verification',
   'st-bundle','personas','context-tools','context-assembler','playtest','folder-import','ui','character-editor']
   .map(name=>new vm.Script(source(name),{filename:name+'.js'}));

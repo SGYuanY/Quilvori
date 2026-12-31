@@ -4,7 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 
 const env=vm.createContext({structuredClone});
-for(const name of ['prompt-presets','story-rules','story-turn','formats','store','personas','context-tools','context-assembler']){
+for(const name of ['prompt-presets','story-rules','story-turn','formats','store','personas','text-analysis','context-tools','context-assembler']){
   vm.runInContext(readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),env,{filename:name+'.js'});
 }
 const {assemble,toModelMessages}=env.TAContextAssembler;
@@ -147,10 +147,10 @@ test('outlets expand in place per use, keep simulator order and contribute no un
     persona:{name:'Player'},book:book(entry(0,'outlet','{{user}} reports',{outletName:'news',order:50}),
       entry(1,'outlet','First',{outletName:'news',order:100}),entry(2,'outlet','Never sent',{outletName:'unused'})),
     messages:[{role:'user',content:'{{outlet::missing}}'}]});
-  const a=assemble(input),rendered='$&: First\nPlayer reports / First\nPlayer reports';
+  const a=assemble(input),rendered='$&: Player reports\nFirst / Player reports\nFirst';
   assert.deepEqual(text(a),[rendered]);assert.equal(a.blocks[1].included,false);assert.ok(a.blocks[1].omittedReason);
   assert.deepEqual(Array.from(a.blocks[0].outletRefs),['news']);
-  const news=a.outlets.find(o=>o.name==='news');assert.deepEqual(Array.from(news.entries,row=>row.id),[1,0]);
+  const news=a.outlets.find(o=>o.name==='news');assert.deepEqual(Array.from(news.entries,row=>row.id),[0,1]);
   assert.deepEqual(Array.from(news.references),[a.blocks[0].id]);
   assert.deepEqual(Array.from(a.outlets.find(o=>o.name==='unused').references),[]);
   assert.equal(a.totalTokens,env.TAContext.estimate(rendered).tokens);assert.equal(a.byCategory.card.tokens,a.totalTokens);
@@ -167,6 +167,54 @@ test('plain transcripts, selected greetings and authored macros produce determin
     {role:'user',content:'Hi'},{role:'assistant',content:'Welcome'},{role:'user',content:'Unlabelled line'},{role:'system',content:'Set sail'}]);
   assert.deepEqual(plain(toModelMessages(assemble({card,greetingIndex:0,messages:[]}))),[]);
   assert.deepEqual(plain(toModelMessages(assemble({dialogue:'{{char}} meets {{user}}.'}))),[{role:'user',content:'Character meets User.'}]);
+});
+
+test('comments are inert in both blocks and outlets; literal names, trim and known triggers expand once',()=>{
+  const hidden='{{// {{user}} {{char}} {{trim}} {{outlet::secret}} {{// {{outlet::other}}}} }}';
+  const description='🌘 '+hidden+' {{UsEr}} \r\n {{TRIM}} \t{{CHAR}} {{OUTLET:: news }} {{outlet::news}}';
+  const a=assemble(freeze({trigger:'continue',card:{id:0,name:'$&',description},persona:{id:0,name:'$1'},
+    book:book(entry(0,'outlet','{{user}}'+hidden+' {{lastGenerationType}} {{outlet::nested}}',{outletName:'news'}),
+      entry(1,'outlet','secret',{outletName:'secret'}),entry(2,'outlet','{{char}} {{trim}}\n!',{outletName:'nested'})),
+    messages:[{role:'user',content:hidden}]}));
+  assert.deepEqual(text(a),['🌘  $1$& $1 continue $&! $1 continue $&!']);
+  assert.deepEqual(plain(a.blocks[0].outletRefs),['news']);
+  assert.deepEqual(plain(a.outlets.find(o=>o.name==='secret').references),[]);
+  const outlet=a.outlets.find(o=>o.name==='news');
+  assert.deepEqual(plain(outlet.references),[a.blocks[0].id]);
+  assert.deepEqual(plain(outlet.entries[0].outletRefs),['nested']);
+  assert.deepEqual(plain(a.outlets.find(o=>o.name==='nested').references),[a.blocks[0].id]);
+  assert.equal(a.blocks[1].included,false);assert.deepEqual(plain(a.uncertainties),[]);
+});
+
+test('multiline comments cannot create a speaker or register a hidden reference',()=>{
+  const transcript='{{char}}: head{{// note\r\n{{user}}: {{outlet::hidden}}\r\n}}tail\r\n{{user}}: real';
+  for(const input of [{dialogue:transcript},{card:{mes_example:transcript}}]){
+    const result=assemble({...input,book:book(entry(0,'outlet','private',{outletName:'hidden'}))});
+    assert.deepEqual(plain(toModelMessages(result)),[{role:'assistant',content:'headtail'},{role:'user',content:'real'}]);
+    assert.deepEqual(plain(result.outlets[0].references),[]);
+  }
+});
+
+test('dynamic, incomplete, missing-context and bounded input stay literal with source offsets',()=>{
+  const parts=['{{random::{{user}}::b}}','{{pick::a::b}}','{{getvar::hp}}','{{setvar::hp::{{char}}}}',
+    '{{roll::1d6}}','{{time}}','<% neverRun("{{user}}") %>','{{outlet::<%= getvar("key") %>}}',
+    '{{lastGenerationType}}','{{bad::{{user}}'];
+  const prefix='🌕\r\n{{char}} ',source=prefix+parts.join(' ');
+  const a=assemble({card:{name:'M',description:source}});
+  assert.equal(a.blocks[0].text,'🌕\r\nM '+parts.join(' '));
+  assert.deepEqual(Array.from(a.blocks[0].uncertainties,i=>source.slice(i.start,i.end)),parts);
+  assert.deepEqual(Array.from(a.uncertainties,i=>i.reason),[...Array(8).fill('dynamic'),'missing-context','incomplete']);
+  assert.ok(a.uncertainties.every(i=>i.blockId===a.blocks[0].id));
+  for(const description of ['{{user}}'+'x'.repeat(256*1024),'{{user}}'.repeat(8001),'{{'.repeat(30)+'x'+'}}'.repeat(30)]){
+    const result=assemble({card:{description}});
+    assert.equal(result.blocks[0].text,description);
+    assert.deepEqual(plain(result.blocks[0].uncertainties),[{start:0,end:description.length,reason:'limited'}]);
+  }
+  const cyclic=assemble({card:{description:'{{outlet::cycle}}'},book:book(
+    entry('A','outlet','{{outlet::cycle}} {{getvar::a}}',{outletName:'cycle'}))});
+  assert.deepEqual(text(cyclic),['{{outlet::cycle}} {{getvar::a}}']);
+  assert.equal(cyclic.outlets[0].entries[0].uncertainties.length,2);
+  assert.equal(cyclic.uncertainties[0].reason,'dynamic');
 });
 
 test('estimates sum per category, flag only an exceeded window and merge only neighbouring system messages',()=>{

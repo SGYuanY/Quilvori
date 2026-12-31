@@ -5,7 +5,7 @@ import vm from 'node:vm';
 
 function fixture(zero=0){
   const context=vm.createContext({structuredClone});
-  for(const name of ['store','entry-impact','history','linked-review']){
+  for(const name of ['store','entry-impact','history','text-analysis','linked-review']){
     vm.runInContext(readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),context,{filename:name});
   }
   const other=zero===0?'0':0;
@@ -72,6 +72,24 @@ test('B02 a drifted value keeps the live protocol read-only and a later takeover
   assert.deepEqual(json(next),snapshot);assert.equal(next.characters[0].description,'阿玉');
   const inherited=structuredClone(lib);inherited.characters[0].statusBar=next.characters[0].statusBar;
   assert.throws(()=>core.apply(inherited,matches,select(matches)),/canon.stale/);
+});
+
+test('standalone canon and status preview agree on long original offsets for custom tags and outlets',()=>{
+  for(const withPreview of [false,true]){
+    const {context,lib,core,scope}=fixture();
+    if(withPreview)vm.runInContext(readFileSync(new URL('../js/authoring-preview.js',import.meta.url),'utf8'),context);
+    const card=lib.characters[0],needle='Lighthouse';
+    const head='🌙\r\n   ~~~yaml\r\n'+'x'.repeat(256*1024)+'\r\n~~~\r\n'+'{{user}}'.repeat(8001)+'\r\n';
+    const tag='<tide-log>\r\nTitle: '+needle+'\r\n</tide-log>';
+    const tail='\r\n{{OUTLET:: '+needle+' }}\r\n';
+    card.first_mes=head+tag+tail+needle;
+    card.statusBar={version:1,spec:{tagName:'tide-log'}};
+    const rows=core.scan(lib,scope,[{...rename,find:needle,replace:'Harbor'}]);
+    assert.deepEqual(json(rows.map(row=>row.protection ?? null)),['status','outlet',null]);
+    const {next}=core.apply(lib,rows,select(rows));
+    assert.equal(next.characters[0].first_mes,head+tag+tail+'Harbor');
+    assert.equal(card.first_mes,head+tag+tail+needle);
+  }
 });
 
 test('B03 a bulk rename preserves sticker rendering, outlet injection and the speaker of a linked branch',()=>{

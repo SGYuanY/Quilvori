@@ -378,7 +378,7 @@ test('a shared embedded book split moves only this card’s sticker rule and scr
 
 test('A06 saving a sibling edit from disk splits the card’s status rule and reapplying it never appends a duplicate',async()=>{
   const env=vm.createContext({structuredClone,TextEncoder,TextDecoder,Uint8Array,ArrayBuffer,Blob,atob,btoa,URL,crypto:globalThis.crypto});
-  for(const name of ['store','entry-impact','library-actions','formats','png','world-sync','card-sync','authoring-preview'])
+  for(const name of ['store','entry-impact','library-actions','formats','png','world-sync','card-sync','text-analysis','authoring-preview'])
     vm.runInContext(readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),env);
   const disk=embeddedCard(),spec=env.TAStatusBuilder.createLivePreset('romance');
   const compiled=env.TAStatusBuilder.compileStatusBar(spec),rule=compiled.worldEntry;

@@ -233,6 +233,8 @@
         const head=row.querySelector('summary');head.append(authored('strong',labelFor(block)),
           node('small',[tr(roles[block.role]),slotFor(block),t('tokens',{n:fmt.format(block.tokens)})].join(' · ')));
         if(!block.included)head.append(node('small',tr(block.omittedReason)));
+        for(const reason of new Set(block.uncertainties.map(item=>item.reason)))
+          head.append(node('small',t('uncertain.'+reason),'help'));
         if(block.outletRefs.length) row.append(authored('small',t('references',{names:block.outletRefs.join(', ')})));
         row.ontoggle=()=>{if(row.open && !row.querySelector('pre'))row.append(authored('pre',block.text,'ctx-prose'));};
         li.append(row);return li;
@@ -268,6 +270,7 @@
         group(t('outlets'),result.outlets,outlet=>{
           const row=node('li');row.append(authored('strong',outlet.name),authored('small',outlet.entries.map(e=>e.label).join(' · ')),
             authored('span',outlet.references.length?t('usedBy',{names:outlet.references.map(id=>lookup.get(id)).join(', ')}):t('unused'),'help'));
+          for(const reason of outlet.reasons)row.append(node('small',t('uncertain.'+reason),'help'));
           const body=fold(t('body'));body.append(authored('pre',outlet.text,'ctx-prose'));row.append(body);return row;
         },true);
       }

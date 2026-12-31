@@ -30,7 +30,7 @@ function setup(stored=base,extra={}) {
       return reply instanceof Response ? reply : Response.json(reply);
     },...extra});
   for (const name of ['prompt-presets','story-rules','story-turn','formats','store','png','st-bundle','st-sync-merge',
-    'context-tools','pair-review','authoring-preview','personas','dialogue-tests','context-assembler','playtest',
+    'text-analysis','context-tools','pair-review','authoring-preview','personas','dialogue-tests','context-assembler','playtest',
     'work-outcomes','ai-tasks','creation-output','creation-records','creative-dialogue','writing-references','model-providers','model'])
     vm.runInContext(read(name),env,{filename:name+'.js'});
   const api=env.NIJANModel,history=env.TASystemMessages.create();

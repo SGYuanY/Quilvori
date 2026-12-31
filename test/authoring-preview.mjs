@@ -3,6 +3,7 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 
 const env=vm.createContext({});
+vm.runInContext(readFileSync(new URL('../js/text-analysis.js',import.meta.url),'utf8'),env);
 vm.runInContext(readFileSync(new URL('../js/authoring-preview.js',import.meta.url),'utf8'),env);
 const {lint,expand,createLinter}=env.TAMacros, {sanitize,srcdoc}=env.TAStatusPreview;
 let count=0;
@@ -15,6 +16,20 @@ test('brace diagnostics carry original line, column and source excerpt',()=>{
   assert.equal(expand('text {{missing').text,'text {{missing');
   assert.deepEqual(Array.from(lint('🎐 {{chra}}，{{oops}}'),issue=>issue.column),[3,12]);
 });
+test('the shared parser keeps nested comments, CRLF diagnostics and expansion budgets stable',()=>{
+  const comment='{{// skip {{setvar::secret::x}} {{// {{chra}}}}}}';
+  const input=comment+'\r\n🌔 {{getvar::secret}}\r\n😀 {{chra}}';
+  assert.deepEqual(Array.from(lint(input),r=>[r.code,r.line,r.column,r.name]),[
+    ['uninitialized',2,3,'secret'],['unknown',3,3,'chra']]);
+  assert.equal(expand(input).text,'\r\n🌔 \r\n😀 {{chra}}');
+  const sequence=createLinter();
+  sequence(comment);assert.equal(sequence('{{getvar::secret}}')[0].code,'uninitialized');
+  assert.equal(expand('a \r\n {{trim}} '+comment+' \t b').text,'ab');
+  const limit=env.TATextSpans.inputLimit;
+  assert.ok(lint('x'.repeat(limit)+'{{char}}').some(i=>i.code==='limit' && i.column===limit+1));
+  assert.equal(expand('{{user}}'.repeat(8001)).limited,true);
+});
+
 test('spelling suggestions distinguish runtime macros, comments and nested arguments',()=>{
   const issues=lint('{{outlet::foo}} {{// note {{chra}}}} {{lastMessageId}} {{pick::x::{{chra}}}}');
   assert.equal(issues.length,1);assert.equal(issues[0].name,'chra');assert.equal(issues[0].suggestion,'char');

@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 
-const scripts=['prompt-presets','story-rules','story-turn','formats','store','personas','context-tools',
+const scripts=['prompt-presets','story-rules','story-turn','formats','store','personas','text-analysis','context-tools',
   'entry-impact','library-actions','creation','creation-output','writing-references','work-outcomes',
   'creative-batch','record-edits','creation-records','work-backup','context-assembler','pair-review',
   'authoring-preview','ai-tasks','history','model-providers','model']

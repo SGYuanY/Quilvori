@@ -8,8 +8,7 @@
   };
   type Issue = {code: string; severity: 'warning' | 'info'; line: number; column: number;
     snippet: string; name?: string; suggestion?: string};
-  type Macro = {start: number; end: number; parts: Part[][]};
-  type Part = string | Macro;
+  type Part = TATextSpans.Part;
   const fieldNames = 'char user persona description personality scenario mesExamples mesExamplesRaw'.split(' ');
   const dateNames = new Set(['time','date','weekday']);
   const variable = /^(set|get|add)(global)?var$/;
@@ -23,45 +22,7 @@
     'setvarkey getvarkey incglobalvar decglobalvar hasglobalvar deleteglobalvar setglobalvarkey getglobalvarkey'
   ).split(' ')];
   const known = new Map(names.map(name => [name.toLowerCase(),name]));
-  const inputLimit = 256 * 1024, maxIssues = 100, maxNodes = 16000;
-  const bounded = (value: number | undefined, fallback: number, ceiling: number) =>
-    Number.isFinite(value) ? Math.max(1,Math.min(ceiling,Math.floor(value!))) : fallback;
-
-  // A stack keeps separators inside nested arguments attached to the correct macro.
-  function parse(source: string, depth: number, report: (code: string, at: number) => void) {
-    const root: Part[] = [], stack: Macro[] = [];
-    let parts = root, cursor = 0, nodes = 0, limited = false;
-    const literal = (end: number) => { if (cursor < end) parts.push(source.slice(cursor,end)); };
-    for (const match of source.matchAll(/\{\{|\}\}|::/g)) {
-      const at = match.index!, top = stack.at(-1);
-      if (match[0] === '::' && !top) continue;
-      if (match[0] === '}}' && !top) { report('extraClose',at); continue; }
-      if (++nodes > maxNodes || (match[0] === '{{' && stack.length >= depth)) {
-        report('limit',at); limited = true; break;
-      }
-      literal(at);
-      if (match[0] === '{{') {
-        const macro: Macro = {start:at,end:0,parts:[[]]};
-        parts.push(macro); stack.push(macro); parts = macro.parts[0]!;
-      } else if (match[0] === '}}') {
-        top!.end = at + 2; stack.pop(); parts = stack.at(-1)?.parts.at(-1) ?? root;
-      } else {
-        parts = []; top!.parts.push(parts);
-      }
-      cursor = at + 2;
-    }
-    if (stack.length) {
-      if (!limited) for (const open of stack) report('unclosed',open.start);
-      root[root.length - 1] = source.slice(stack[0]!.start);
-    } else literal(source.length);
-    return {root,limited};
-  }
-  function macroName(node: Macro) {
-    const part = node.parts[0]!;
-    const first = typeof part[0] === 'string' ? part[0].trim() : '';
-    if (first.startsWith('//')) return '//';
-    return part.length === 1 ? first : '';
-  }
+  const maxIssues=100;
   // Optimal string alignment includes adjacent transpositions such as chra / char.
   function distance(a: string, b: string) {
     let previous = Array.from({length:b.length+1},(_,i)=>i), older = previous;
@@ -87,6 +48,7 @@
     return best;
   }
   function createLinter(options: Options = {}) {
+    const {inputLimit,parse,bounded,macroName}=TATextSpans;
     const local = new Set(Object.keys(options.variables ?? {})), global = new Set(Object.keys(options.globals ?? {}));
     return (input: string): Issue[] => {
       if (!input.includes('{{') && !input.includes('}}')) return [];
@@ -140,6 +102,7 @@
     return () => { state=(Math.imul(state,1664525)+1013904223)>>>0; return state/4294967296; };
   }
   function expand(input: string, options: Options = {}) {
+    const {inputLimit,parse,bounded,macroName}=TATextSpans;
     const maxDepth=bounded(options.maxDepth,24,48), rounds=bounded(options.maxRounds,8,16);
     const maxOutput=bounded(options.maxOutput,65536,131072);
     const fields=new Map(fieldNames.map(name=>[name.toLowerCase(),'']));

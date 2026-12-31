@@ -4,19 +4,40 @@
 // No reference to the optional native preset decoder is evaluated on legacy paths.
 var TAChatPresetAssembly;
 (function (TAChatPresetAssembly) {
+    // Only top-level placeholders participate. An example in a comment or EJS
+    // cannot select the direction of an override or duplicate the other text.
+    function originals(source) {
+        if (!source.includes('{{'))
+            return [];
+        const tree = TATextSpans.expressions(source);
+        if (tree.limited)
+            return [];
+        return tree.atoms.filter(node => node.kind === 'macro' && !node.incomplete &&
+            node.parts.length === 1 && TATextSpans.macroName(node).toLowerCase() === 'original');
+    }
+    function substitute(source, slots, replacement) {
+        const chunks = [];
+        let cursor = 0;
+        if (slots.length * replacement.length > 4 * TATextSpans.inputLimit)
+            return undefined;
+        for (const { start, end } of slots) {
+            chunks.push(source.slice(cursor, start), replacement);
+            cursor = end;
+        }
+        return chunks.join('') + source.slice(cursor);
+    }
     function ruleText(prompt, card) {
-        const text = prompt.content ?? '';
+        const text = prompt.content ?? '', slots = originals(text);
         const rule = prompt.identifier === 'main' ? 'system_prompt' :
             prompt.identifier === 'jailbreak' ? 'post_history_instructions' : undefined;
         const override = rule && card?.[rule];
+        const base = substitute(text, slots, '');
         if (!override?.trim() || prompt.forbid_overrides)
-            return { text: text.replace(/\{\{original\}\}/gi, '') };
-        // The card can incorporate the preset's default. Also allow the
-        // reverse placeholder in an authored preset, without recursive expansion.
-        const original = /\{\{original\}\}/gi;
-        return { rule, text: /\{\{original\}\}/i.test(override)
-                ? override.replace(original, () => text.replace(original, ''))
-                : /\{\{original\}\}/i.test(text) ? text.replace(original, () => override) : override };
+            return { text: base };
+        const placeholders = originals(override);
+        const merged = placeholders.length ? substitute(override, placeholders, base) :
+            slots.length ? substitute(text, slots, override) : override;
+        return merged === undefined ? { rule, text: placeholders.length ? override : text, limited: true } : { rule, text: merged };
     }
     function sequence(preset, scopeId, trigger = 'normal', card) {
         const core = TAChatPresets;
@@ -282,10 +303,30 @@ var TAChatPresetAssembly;
             return null;
         return { role, content: prefix[2] ?? '' };
     }
+    // A line break within one macro or template cannot start a new speaker.
+    // The world simulator still receives the untouched transcript as evidence.
+    function messageLines(text) {
+        if (!text.includes('\n') || !text.includes('{{') && !text.includes('<%'))
+            return text.split(/\r?\n/);
+        const { atoms } = TATextSpans.expressions(text, true);
+        const lines = [];
+        let start = 0, index = 0;
+        for (const newline of text.matchAll(/\r?\n/g)) {
+            const at = newline.index;
+            while (index < atoms.length && atoms[index].end <= at)
+                index++;
+            if (index < atoms.length && atoms[index].start <= at)
+                continue;
+            lines.push(text.slice(start, at));
+            start = at + newline[0].length;
+        }
+        lines.push(text.slice(start));
+        return lines;
+    }
     function exampleTurns(text, character, player) {
         const turns = [];
         let last;
-        for (const line of text.split(/\r?\n/)) {
+        for (const line of messageLines(text)) {
             if (line.trim().toUpperCase() === '<START>') {
                 last = undefined;
                 continue;
@@ -304,13 +345,96 @@ var TAChatPresetAssembly;
         }
         return turns;
     }
+    // Only a complete, outermost macro can be substituted. Diagnostics locate
+    // the source before expansion; inserted names and outlets are never reparsed.
+    function preprocess(source, env) {
+        const unchanged = { text: source, uncertainties: [], outletRefs: [] };
+        if (!source.includes('{{') && !source.includes('}}') && !source.includes('<%'))
+            return unchanged;
+        const tree = TATextSpans.expressions(source);
+        const limited = () => ({ ...unchanged, uncertainties: [{ start: 0, end: source.length, reason: 'limited' }] });
+        if (tree.limited)
+            return limited();
+        const chunks = [], uncertainties = [], refs = new Set();
+        let cursor = 0, trimNext = false, used = 0;
+        function write(value) {
+            if (trimNext)
+                value = value.trimStart();
+            if (value) {
+                chunks.push(value);
+                trimNext = false;
+                used += value.length;
+            }
+        }
+        for (const atom of tree.atoms) {
+            const { start, end } = atom;
+            write(source.slice(cursor, start));
+            cursor = end;
+            function preserve(reason) {
+                write(source.slice(start, end));
+                uncertainties.push({ start, end, reason });
+            }
+            if (atom.incomplete) {
+                preserve('incomplete');
+                continue;
+            }
+            if (atom.kind === 'comment')
+                continue;
+            if (atom.kind !== 'macro') {
+                preserve('dynamic');
+                continue;
+            }
+            const name = TATextSpans.macroName(atom).toLowerCase();
+            const outlet = TATextSpans.outletName(atom);
+            if (outlet !== undefined) {
+                if (outlet)
+                    refs.add(outlet);
+                const value = env.resolve(outlet);
+                if (typeof value === 'string')
+                    preserve(value);
+                else if (value) {
+                    write(value.text);
+                    for (const reason of value.reasons)
+                        uncertainties.push({ start, end, reason });
+                }
+            }
+            else if (atom.parts.length !== 1)
+                preserve('dynamic');
+            else if (name === 'trim') {
+                while (chunks.length) {
+                    const last = chunks.pop().trimEnd();
+                    if (last) {
+                        chunks.push(last);
+                        break;
+                    }
+                }
+                trimNext = true;
+            }
+            else if (name === 'char')
+                write(env.character);
+            else if (name === 'user')
+                write(env.player);
+            else if (name === 'lastgenerationtype') {
+                if (env.trigger)
+                    write(env.trigger);
+                else
+                    preserve('missing-context');
+            }
+            else
+                preserve('dynamic');
+            if (used > 4 * TATextSpans.inputLimit)
+                return limited();
+        }
+        write(source.slice(cursor));
+        return { text: chunks.join(''), outletRefs: [...refs], uncertainties };
+    }
     function assemble(input = {}) {
         const { card, preset, persona, chatPreset } = input;
-        const native = chatPreset && TAChatPresetAssembly.sequence(chatPreset, input.scopeId, input.trigger, card);
+        const trigger = input.trigger ?? (chatPreset ? 'normal' : undefined);
+        const native = chatPreset && TAChatPresetAssembly.sequence(chatPreset, input.scopeId, trigger, card);
         const book = app.TAFormats.statusBook(card, input.book);
         const profile = persona && app.TAPersonas.writing(persona);
         const character = card?.name || 'Character', player = profile?.name || 'User';
-        const names = (text) => text.replace(/\{\{(char|user)\}\}/gi, (_, key) => key.toLowerCase() === 'char' ? character : player);
         let history, scanText, messageTexts;
         if (input.messages !== undefined) {
             history = input.messages;
@@ -321,7 +445,7 @@ var TAChatPresetAssembly;
             // Pass the original transcript to the simulator: blank lines and scene offsets carry evidence.
             scanText = input.dialogue ?? '';
             const scene = input.storyScene ? app.TAStoryTurn.restoreScene(input.storyScene, scanText) : null;
-            const lines = scene ? scene.messages.map(row => row.mes) : scanText.split(/\r?\n/);
+            const lines = scene ? scene.messages.map(row => row.mes) : messageLines(scanText);
             history = lines.filter(line => line.trim()).map(line => speakerLine(line, character, player) ?? { role: 'user', content: line });
         }
         else {
@@ -337,12 +461,13 @@ var TAChatPresetAssembly;
             budgetUsed: run?.budgetUsed ?? 0, limit: run?.limit ?? nonnegative(settings.budget, 2048) };
         const outlets = new Map();
         const slots = new Map();
-        function add(category, slot, source, label, text, role = 'system', labelKey, depth, order) {
+        function add(category, slot, source, label, text, role = 'system', labelKey, depth, order, limited = false) {
             if (!text?.trim())
                 return;
             const id = JSON.stringify([category, source.id ?? null, source.field, source.itemId ?? null]);
             const block = { id, category, slot, source, label, labelKey, role, text, chars: 0, tokens: 0,
-                included: true, omittedReason: '', depth, order, outletRefs: [] };
+                included: true, omittedReason: '', depth, order, outletRefs: [],
+                uncertainties: limited ? [{ start: 0, end: text.length, reason: 'limited' }] : [] };
             const bucket = slots.get(slot);
             if (bucket)
                 bucket.push(block);
@@ -356,10 +481,10 @@ var TAChatPresetAssembly;
                 if (slot === 'outlet' && entry.outletName) {
                     let outlet = outlets.get(entry.outletName);
                     if (!outlet) {
-                        outlet = { name: entry.outletName, entries: [], text: '', references: [] };
+                        outlet = { name: entry.outletName, entries: [], text: '', references: [], reasons: [] };
                         outlets.set(outlet.name, outlet);
                     }
-                    outlet.entries.push({ id: entry.id, label, text: names(text) });
+                    outlet.entries.push({ id: entry.id, label, text, uncertainties: [], outletRefs: [] });
                 }
                 else {
                     const depth = slot === 'at_depth' ? nonnegative(entry.depth, 4) : undefined;
@@ -367,8 +492,33 @@ var TAChatPresetAssembly;
                 }
             }
         }
-        for (const outlet of outlets.values())
+        // Resolve forward references once. Keep cycles and excessively deep
+        // chains literal instead of synthesizing or recursively executing text.
+        const ready = new Set(), resolving = new Set();
+        const env = { character, player, trigger, resolve };
+        function resolve(name) {
+            const outlet = outlets.get(name);
+            if (!outlet || ready.has(name))
+                return outlet;
+            if (resolving.has(name))
+                return 'dynamic';
+            if (resolving.size >= 24)
+                return 'limited';
+            resolving.add(name);
+            const reasons = new Set();
+            for (const row of outlet.entries) {
+                Object.assign(row, preprocess(row.text, env));
+                for (const issue of row.uncertainties)
+                    reasons.add(issue.reason);
+            }
+            outlet.reasons = [...reasons];
             outlet.text = outlet.entries.map(entry => entry.text).join('\n');
+            resolving.delete(name);
+            ready.add(name);
+            return outlet;
+        }
+        for (const name of outlets.keys())
+            resolve(name);
         if (preset && !native) {
             const prompts = TAPromptPresets.presetToExport(preset).prompts;
             for (const [i, prompt] of prompts.entries()) {
@@ -457,7 +607,7 @@ var TAChatPresetAssembly;
                 const depth = p.injection_position === 1 ? nonnegative(p.injection_depth, 4) : undefined;
                 const source = rule ? { id: card?.id, field: rule, name: card?.name } :
                     { id: chatPreset.id, itemId: p.identifier, field: 'prompt', name: chatPreset.name };
-                add(rule ? 'card' : 'preset', depth === undefined ? 'native' + i : 'at_depth', source, p.name || String(p.identifier), text, roleOf(p.role), rule ? 'assembler.' + rule : undefined, depth, p.injection_order);
+                add(rule ? 'card' : 'preset', depth === undefined ? 'native' + i : 'at_depth', source, p.name || String(p.identifier), text, roleOf(p.role), rule ? 'assembler.' + rule : undefined, depth, p.injection_order, part.limited);
             }
             let historySeen = false;
             for (const [i, part] of native.parts.entries()) {
@@ -491,18 +641,24 @@ var TAChatPresetAssembly;
         }
         const byCategory = Object.fromEntries(categories.map(key => [key, { chars: 0, tokens: 0, share: 0 }]));
         let totalChars = 0, totalTokens = 0;
+        const uncertainties = [];
         for (const block of blocks) {
-            // Expand directly referenced outlets in place. An unreferenced outlet is never another message.
-            block.text = block.text.replace(/\{\{(?:(char|user)|outlet::([^{}]+))\}\}/gi, (_, speaker, key) => {
-                if (speaker)
-                    return speaker.toLowerCase() === 'char' ? character : player;
-                const name = key.trim(), outlet = outlets.get(name);
-                if (!block.outletRefs.includes(name)) {
-                    block.outletRefs.push(name);
-                    outlet?.references.push(block.id);
-                }
-                return outlet?.text ?? '';
-            });
+            if (!block.uncertainties.length)
+                Object.assign(block, preprocess(block.text, env));
+            for (const issue of block.uncertainties)
+                uncertainties.push({ ...issue, blockId: block.id });
+            // A nested outlet also contributes to this block. Record it once even
+            // when several direct references share it, without traversing cycles.
+            const used = new Set(block.outletRefs);
+            for (const name of used) {
+                const outlet = outlets.get(name);
+                if (!outlet)
+                    continue;
+                outlet.references.push(block.id);
+                for (const entry of outlet.entries)
+                    for (const dependency of entry.outletRefs)
+                        used.add(dependency);
+            }
             if (!block.text.trim()) {
                 block.included = false;
                 block.omittedReason = 'assembler.emptyBlock';
@@ -517,7 +673,7 @@ var TAChatPresetAssembly;
         for (const stat of Object.values(byCategory))
             stat.share = totalTokens ? stat.tokens / totalTokens : 0;
         const contextWindow = nonnegative(input.contextWindow, 8192) || 8192;
-        return { blocks, outlets: Array.from(outlets.values()), simulation, totalChars, totalTokens, byCategory, contextWindow,
+        return { blocks, outlets: Array.from(outlets.values()), uncertainties, simulation, totalChars, totalTokens, byCategory, contextWindow,
             bareCardRules, skippedPrompts: native?.skippedPrompts ?? [], scopeId: native?.scopeId,
             utilization: totalTokens / contextWindow, overLimit: totalTokens > contextWindow };
     }
@@ -542,6 +698,10 @@ var TAChatPresetAssembly;
   'use strict';
   const langs=['zh','en','ja','ru','ko','th'];
   const rows={
+    'uncertain.dynamic':['动态内容保留原文，请在酒馆验证。','Dynamic text kept as written. Check it in SillyTavern.','動的な箇所は原文のままです。SillyTavern で確認してください。','Динамический текст сохранён как есть. Проверьте в SillyTavern.','동적 부분은 원문 그대로입니다. SillyTavern에서 확인하세요.','คงข้อความแบบไดนามิกไว้ตามต้นฉบับ โปรดตรวจใน SillyTavern'],
+    'uncertain.incomplete':['宏或模板不完整，已保留原文。','Incomplete macro or template kept as written.','不完全なマクロやテンプレートは原文のままです。','Незавершённый макрос или шаблон оставлен как есть.','불완전한 매크로나 템플릿은 원문으로 유지했습니다.','คงมาโครหรือเทมเพลตที่ไม่สมบูรณ์ไว้ตามต้นฉบับ'],
+    'uncertain.missing-context':['缺少生成类型，已保留原宏。','Generation type unavailable. The macro was kept.','生成タイプが不明なためマクロを残しました。','Тип генерации неизвестен. Макрос сохранён.','생성 유형을 알 수 없어 매크로를 유지했습니다.','ไม่ทราบประเภทการสร้าง จึงเก็บมาโครเดิมไว้'],
+    'uncertain.limited':['超出展开限制，已保留原文。','Expansion limit reached. Original text kept.','展開の上限に達したため原文を残しました。','Достигнут предел подстановок. Сохранён исходный текст.','확장 한도를 넘어 원문을 유지했습니다.','เกินขีดจำกัดการขยาย จึงคงต้นฉบับไว้'],
     native:['原生对话预设','Native chat preset','ネイティブ会話プリセット','Пресет чата ST','네이티브 대화 프리셋','ชุดแชตเนทีฟ'],
     depth_prompt:['角色深度注','Character depth prompt','キャラクターの深度プロンプト','Промпт персонажа на глубине','캐릭터 깊이 프롬프트','พรอมต์ระดับความลึกของตัวละคร'],
     bareRules:['裸连生效的角色规则','Card rules active without a preset','プリセットなしで有効なカード指示','Правила карты без пресета','프리셋 없이 적용되는 카드 규칙','กฎการ์ดที่ใช้เมื่อไม่มีชุดพรอมต์'],
@@ -856,6 +1016,8 @@ var TAChatPresetAssembly;
         const head=row.querySelector('summary');head.append(authored('strong',labelFor(block)),
           node('small',[tr(roles[block.role]),slotFor(block),t('tokens',{n:fmt.format(block.tokens)})].join(' · ')));
         if(!block.included)head.append(node('small',tr(block.omittedReason)));
+        for(const reason of new Set(block.uncertainties.map(item=>item.reason)))
+          head.append(node('small',t('uncertain.'+reason),'help'));
         if(block.outletRefs.length) row.append(authored('small',t('references',{names:block.outletRefs.join(', ')})));
         row.ontoggle=()=>{if(row.open && !row.querySelector('pre'))row.append(authored('pre',block.text,'ctx-prose'));};
         li.append(row);return li;
@@ -891,6 +1053,7 @@ var TAChatPresetAssembly;
         group(t('outlets'),result.outlets,outlet=>{
           const row=node('li');row.append(authored('strong',outlet.name),authored('small',outlet.entries.map(e=>e.label).join(' · ')),
             authored('span',outlet.references.length?t('usedBy',{names:outlet.references.map(id=>lookup.get(id)).join(', ')}):t('unused'),'help'));
+          for(const reason of outlet.reasons)row.append(node('small',t('uncertain.'+reason),'help'));
           const body=fold(t('body'));body.append(authored('pre',outlet.text,'ctx-prose'));row.append(body);return row;
         },true);
       }

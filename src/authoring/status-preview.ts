@@ -191,31 +191,13 @@
       const at=event.index; literal(source.slice(pos,at)); pos=events.lastIndex;
       if (event[0][0]==='`' || event[0][0]==='~') {
         const mark=event[0];
-        const indent=at===0 || /(?:^|\n) {0,3}$/.test(source.slice(Math.max(0,at-4),at));
-        const inCode=stack.includes('pre') || stack.includes('code');
-        if (mark.length>=3 && indent && !inCode) {
-          const lineEnd=source.indexOf('\n',pos);
-          if (lineEnd<0) { literal(mark);continue; }
-          const fence=mark[0]==='~'?/^ {0,3}(~{3,})[ \t]*$/gm:/^ {0,3}(`{3,})[ \t]*$/gm;
-          fence.lastIndex=lineEnd+1;
-          let end: RegExpExecArray | null;
-          do { end=fence.exec(source); } while (end && end[1]!.length<mark.length);
-          token('<pre><code>'+esc(source.slice(lineEnd+1,end?.index ?? source.length))+'</code></pre>');
-          pos=end?fence.lastIndex:source.length;
-          onCode?.(at,pos);
-        } else {
-          const closing=/`+/g;
-          closing.lastIndex=pos;
-          let end: RegExpExecArray | null=null;
-          if (mark[0]==='`' && mark.length<=32 && !inCode) {
-            do { end=closing.exec(source); } while (end && end[0]!==mark);
-          }
-          if (!end) literal(mark);
-          else {
-            token('<code>'+esc(source.slice(pos,end.index))+'</code>');
-            pos=closing.lastIndex;onCode?.(at,pos);
-          }
+        const span=stack.includes('pre') || stack.includes('code')?undefined:TATextSpans.codeAt(source,at,mark);
+        if(!span || span.kind==='fence' && span.bodyStart===source.length && !source.endsWith('\n')){
+          literal(mark);continue;
         }
+        const code='<code>'+esc(source.slice(span.bodyStart,span.bodyEnd))+'</code>';
+        token(span.kind==='fence'?'<pre>'+code+'</pre>':code);
+        pos=span.end;onCode?.(at,pos);
         continue;
       }
       if (event[0]==='<!--') { const end=source.indexOf('-->',pos);pos=end<0?source.length:end+3;continue; }

@@ -8,7 +8,7 @@ const plain=value=>JSON.parse(JSON.stringify(value));
 const script=name=>readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8');
 function fixture(){
   const env=vm.createContext({crypto:webcrypto,structuredClone,fetch:()=>assert.fail('Unexpected network request')});
-  for(const name of ['formats','store','entry-impact','library-actions','pair-review','ai-tasks','history','linked-review'])
+  for(const name of ['formats','store','entry-impact','library-actions','pair-review','ai-tasks','history','text-analysis','linked-review'])
     vm.runInContext(script(name),env,{filename:name});
   const lib=env.TAStore.emptyLibrary();
   const card={id:0,name:'林微',description:'林微在雾港值守。',personality:'性格清冷、克制、害羞，不喜亲近陌生人。',

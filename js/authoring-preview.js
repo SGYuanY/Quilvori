@@ -276,62 +276,7 @@
             'if else /if input maxPrompt maxContext maxResponse reverse roll banned incvar decvar hasvar deletevar ' +
             'setvarkey getvarkey incglobalvar decglobalvar hasglobalvar deleteglobalvar setglobalvarkey getglobalvarkey').split(' ')];
     const known = new Map(names.map(name => [name.toLowerCase(), name]));
-    const inputLimit = 256 * 1024, maxIssues = 100, maxNodes = 16000;
-    const bounded = (value, fallback, ceiling) => Number.isFinite(value) ? Math.max(1, Math.min(ceiling, Math.floor(value))) : fallback;
-    // A stack keeps separators inside nested arguments attached to the correct macro.
-    function parse(source, depth, report) {
-        const root = [], stack = [];
-        let parts = root, cursor = 0, nodes = 0, limited = false;
-        const literal = (end) => { if (cursor < end)
-            parts.push(source.slice(cursor, end)); };
-        for (const match of source.matchAll(/\{\{|\}\}|::/g)) {
-            const at = match.index, top = stack.at(-1);
-            if (match[0] === '::' && !top)
-                continue;
-            if (match[0] === '}}' && !top) {
-                report('extraClose', at);
-                continue;
-            }
-            if (++nodes > maxNodes || (match[0] === '{{' && stack.length >= depth)) {
-                report('limit', at);
-                limited = true;
-                break;
-            }
-            literal(at);
-            if (match[0] === '{{') {
-                const macro = { start: at, end: 0, parts: [[]] };
-                parts.push(macro);
-                stack.push(macro);
-                parts = macro.parts[0];
-            }
-            else if (match[0] === '}}') {
-                top.end = at + 2;
-                stack.pop();
-                parts = stack.at(-1)?.parts.at(-1) ?? root;
-            }
-            else {
-                parts = [];
-                top.parts.push(parts);
-            }
-            cursor = at + 2;
-        }
-        if (stack.length) {
-            if (!limited)
-                for (const open of stack)
-                    report('unclosed', open.start);
-            root[root.length - 1] = source.slice(stack[0].start);
-        }
-        else
-            literal(source.length);
-        return { root, limited };
-    }
-    function macroName(node) {
-        const part = node.parts[0];
-        const first = typeof part[0] === 'string' ? part[0].trim() : '';
-        if (first.startsWith('//'))
-            return '//';
-        return part.length === 1 ? first : '';
-    }
+    const maxIssues = 100;
     // Optimal string alignment includes adjacent transpositions such as chra / char.
     function distance(a, b) {
         let previous = Array.from({ length: b.length + 1 }, (_, i) => i), older = previous;
@@ -366,6 +311,7 @@
         return best;
     }
     function createLinter(options = {}) {
+        const { inputLimit, parse, bounded, macroName } = TATextSpans;
         const local = new Set(Object.keys(options.variables ?? {})), global = new Set(Object.keys(options.globals ?? {}));
         return (input) => {
             if (!input.includes('{{') && !input.includes('}}'))
@@ -440,6 +386,7 @@
         return () => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state / 4294967296; };
     }
     function expand(input, options = {}) {
+        const { inputLimit, parse, bounded, macroName } = TATextSpans;
         const maxDepth = bounded(options.maxDepth, 24, 48), rounds = bounded(options.maxRounds, 8, 16);
         const maxOutput = bounded(options.maxOutput, 65536, 131072);
         const fields = new Map(fieldNames.map(name => [name.toLowerCase(), '']));
@@ -814,41 +761,15 @@
             pos = events.lastIndex;
             if (event[0][0] === '`' || event[0][0] === '~') {
                 const mark = event[0];
-                const indent = at === 0 || /(?:^|\n) {0,3}$/.test(source.slice(Math.max(0, at - 4), at));
-                const inCode = stack.includes('pre') || stack.includes('code');
-                if (mark.length >= 3 && indent && !inCode) {
-                    const lineEnd = source.indexOf('\n', pos);
-                    if (lineEnd < 0) {
-                        literal(mark);
-                        continue;
-                    }
-                    const fence = mark[0] === '~' ? /^ {0,3}(~{3,})[ \t]*$/gm : /^ {0,3}(`{3,})[ \t]*$/gm;
-                    fence.lastIndex = lineEnd + 1;
-                    let end;
-                    do {
-                        end = fence.exec(source);
-                    } while (end && end[1].length < mark.length);
-                    token('<pre><code>' + esc(source.slice(lineEnd + 1, end?.index ?? source.length)) + '</code></pre>');
-                    pos = end ? fence.lastIndex : source.length;
-                    onCode?.(at, pos);
+                const span = stack.includes('pre') || stack.includes('code') ? undefined : TATextSpans.codeAt(source, at, mark);
+                if (!span || span.kind === 'fence' && span.bodyStart === source.length && !source.endsWith('\n')) {
+                    literal(mark);
+                    continue;
                 }
-                else {
-                    const closing = /`+/g;
-                    closing.lastIndex = pos;
-                    let end = null;
-                    if (mark[0] === '`' && mark.length <= 32 && !inCode) {
-                        do {
-                            end = closing.exec(source);
-                        } while (end && end[0] !== mark);
-                    }
-                    if (!end)
-                        literal(mark);
-                    else {
-                        token('<code>' + esc(source.slice(pos, end.index)) + '</code>');
-                        pos = closing.lastIndex;
-                        onCode?.(at, pos);
-                    }
-                }
+                const code = '<code>' + esc(source.slice(span.bodyStart, span.bodyEnd)) + '</code>';
+                token(span.kind === 'fence' ? '<pre>' + code + '</pre>' : code);
+                pos = span.end;
+                onCode?.(at, pos);
                 continue;
             }
             if (event[0] === '<!--') {
@@ -1298,42 +1219,13 @@
             return key;
         });
     }
-    // The preview caps Markdown serialization at 256 KiB. For larger messages
-    // continue to honor complete code spans, including fences crossing that cap.
-    const lineStart = (text, at) => /(?:^|[\r\n]) {0,3}$/.test(text.slice(Math.max(0, at - 4), at));
+    // The HTML preview is bounded. Scan the full original for longer texts,
+    // including code spans that start before the cap and close after it.
     function* longProse(text, onFence) {
-        const events = /`+|~{3,}/g, inline = /`+/g;
-        let offset = 0, match;
-        while ((match = events.exec(text))) {
-            const mark = match[0], start = match.index;
-            let end;
-            if (mark.length >= 3 && lineStart(text, start)) {
-                const newline = /\r\n?|\n/g;
-                newline.lastIndex = events.lastIndex;
-                if (!newline.test(text))
-                    break;
-                const fence = mark[0] === '~' ? /^ {0,3}(~{3,})[ \t]*$/gm : /^ {0,3}(`{3,})[ \t]*$/gm;
-                fence.lastIndex = newline.lastIndex;
-                do {
-                    end = fence.exec(text);
-                } while (end && end[1].length < mark.length);
-                if (!end)
-                    onFence?.(mark);
-            }
-            else {
-                if (mark[0] !== '`' || mark.length > 32)
-                    continue;
-                inline.lastIndex = events.lastIndex;
-                do {
-                    end = inline.exec(text);
-                } while (end && end[0] !== mark);
-                if (!end)
-                    continue;
-            }
-            yield [offset, text.slice(offset, start)];
-            offset = events.lastIndex = end ? end.index + end[0].length : text.length;
-        }
-        yield [offset, text.slice(offset)];
+        const code = TATextSpans.markdown(text), last = code.at(-1);
+        if (last?.kind === 'fence' && last.incomplete)
+            onFence?.(last.mark);
+        yield* TATextSpans.outside(text, code);
     }
     function* proseSpans(text, onFence) {
         const parts = preview.markdownParts(text);
@@ -1355,13 +1247,11 @@
                     cursor++;
             if (i % 2 === 0)
                 yield [start, text.slice(start, cursor)];
-            else if (onFence && cursor === text.length && lineStart(text, start)) {
-                const opening = /^(`{3,}|~{3,})[^\n]*\n/.exec(part)?.[1];
-                if (!opening)
-                    continue;
-                const closing = /\n {0,3}(`{3,}|~{3,})[ \t]*$/.exec(part)?.[1];
-                if (!closing || !closing.startsWith(opening))
-                    onFence(opening);
+            else if (onFence && cursor === text.length) {
+                const mark = /^(?:\x60{3,}|~{3,})/.exec(part)?.[0];
+                const span = mark && TATextSpans.codeAt(text, start, mark);
+                if (span && span.kind === 'fence' && span.incomplete)
+                    onFence(span.mark);
             }
         }
     }
@@ -1426,32 +1316,13 @@
         const blocks = [];
         let broken = -1, fence = '';
         for (const [offset, source] of proseSpans(text, mark => { fence = mark; })) {
-            const tags = /<(\/?)([a-z][a-z0-9_-]{1,23})(>|(?=\s|$))/gi;
-            let open, match;
-            while ((match = tags.exec(source))) {
-                const tag = match[2].toLowerCase();
-                if (target ? tag !== target : b.normalizeTagName(tag) !== tag)
-                    continue;
-                if (!match[3]) {
-                    broken = offset + match.index;
-                    open = undefined;
-                    continue;
-                }
-                if (!match[1]) {
-                    if (open)
-                        broken = offset + open.start;
-                    open = { tag, start: match.index, bodyStart: tags.lastIndex };
-                }
-                else if (open?.tag === tag) {
-                    blocks.push({ tag, start: offset + open.start, end: offset + tags.lastIndex, body: source.slice(open.bodyStart, match.index),
-                        raw: source.slice(open.start, tags.lastIndex) });
-                    open = undefined;
-                }
-                else if (target)
-                    broken = offset + match.index;
+            const region = TATextSpans.protocol(source, target, tag => b.normalizeTagName(tag) === tag, offset);
+            if (region.broken >= 0)
+                broken = region.broken;
+            for (const { tag, start, end, bodyStart, bodyEnd, incomplete } of region.tags) {
+                if (!incomplete)
+                    blocks.push({ tag, start, end, body: text.slice(bodyStart, bodyEnd), raw: text.slice(start, end) });
             }
-            if (open)
-                broken = offset + open.start;
         }
         return { blocks, broken, fence };
     }

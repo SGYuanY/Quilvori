@@ -4,7 +4,7 @@ import vm from 'node:vm';
 import test from 'node:test';
 
 const env=vm.createContext({structuredClone,TextEncoder});
-for (const file of ['formats','store','work-backup','authoring-preview','ai-tasks'])
+for (const file of ['formats','store','work-backup','text-analysis','authoring-preview','ai-tasks'])
   vm.runInContext(fs.readFileSync(new URL('../js/'+file+'.js',import.meta.url),'utf8'),env,{filename:file});
 const {TARegexWorkshop:w,TAStatusBuilder:builder,TAStatusPreview:preview,TAFormats:formats}=env;
 const plain=value=>JSON.parse(JSON.stringify(value));

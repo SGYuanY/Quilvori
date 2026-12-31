@@ -5,7 +5,7 @@ import vm from 'node:vm';
 function source(name){return readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8');}
 
 const scripts=['prompt-presets','formats','store','context-tools','story-rules','story-turn','png','st-bundle','st-sync-merge',
-  'personas','context-assembler','playtest','entry-impact','library-actions','creation','creation-output','writing-references',
+  'personas','text-analysis','context-assembler','playtest','entry-impact','library-actions','creation','creation-output','writing-references',
   'work-outcomes','creative-batch','record-edits','pair-review','authoring-preview','organize','ai-tasks','studio-drafts','model-providers','model']
   .map(name=>new vm.Script(source(name),{filename:name+'.js'}));
 const plain=value=>JSON.parse(JSON.stringify(value));
@@ -887,7 +887,7 @@ test('the same partially adopted manuscript can switch views without persisting 
 test('all new wizard, model and playtest messages have six translations with identical variables',()=>{
   const rows={};
   const context=vm.createContext({TAI18n:{add:(phrases,templates)=>Object.assign(rows,phrases,templates)}});
-  for(const name of ['model-providers','authoring-preview','record-edits','playtest','writing-references'])vm.runInContext(source(name),context);
+  for(const name of ['model-providers','text-analysis','authoring-preview','record-edits','playtest','writing-references'])vm.runInContext(source(name),context);
   for(const key of ['试用样例','用我的想法开始','继续上次首卡','整组撤销','只换这里','first.requests','first.tokens',
     '继续导出首卡','交付与导出','已生成','已入库','已在 ST 验证','切换到专家创作台','返回首卡向导','切回专家创作台继续采纳或撤销','待采纳','其他预览待采纳',
     '返回想法','首卡草稿已断开关联，此处仅保留创作记录。','已跳过此问题',

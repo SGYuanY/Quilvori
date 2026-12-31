@@ -10,7 +10,7 @@ const storage=new Map([['nijan-model',JSON.stringify(config)]]);
 const app=vm.createContext({structuredClone,crypto:webcrypto,TextEncoder,TextDecoder,URL,Blob,Date,performance,
   Response,ReadableStream,AbortController,DOMException,Uint8Array,Uint32Array,DataView,btoa,atob,setTimeout,clearTimeout,
   localStorage:{getItem:k=>storage.get(k) ?? null,setItem:(k,v)=>storage.set(k,v)}});
-for(const name of ['prompt-presets','formats','store','context-tools','entry-impact','library-actions','creation','creation-output',
+for(const name of ['prompt-presets','formats','store','text-analysis','context-tools','entry-impact','library-actions','creation','creation-output',
   'writing-references','work-outcomes','creative-batch','record-edits','creation-records','work-backup','context-assembler','pair-review',
   'authoring-preview','linked-review','organize','ai-tasks','world-sync','png','st-bundle','st-sync-merge','st-pack',
   'model-providers','model']){

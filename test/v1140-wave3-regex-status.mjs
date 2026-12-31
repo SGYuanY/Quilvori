@@ -5,7 +5,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 
 const env=vm.createContext({structuredClone,TextEncoder});
-for(const name of ['formats','store','library-actions','entry-impact','authoring-preview','ai-tasks']){
+for(const name of ['formats','store','library-actions','entry-impact','text-analysis','authoring-preview','ai-tasks']){
   vm.runInContext(readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),env,{filename:name});
 }
 const {TAStatusBuilder:builder,TAStatusPreview:preview,TAFormats:formats,NIJANAI:ai}=env;

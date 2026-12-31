@@ -362,7 +362,7 @@ console.log('Independent workshop copies retain their own native IDs and keep ha
 
 // A01. An older v2 backup has the same spec, but predates creation of both scripts and the book entry.
 {
-  for(const name of ['library-actions','entry-impact','authoring-preview'])
+  for(const name of ['library-actions','entry-impact','text-analysis','authoring-preview'])
     vm.runInContext(fs.readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),ctx,{filename:name});
   const {TAFormats:formats,TAStatusBuilder:builder,TAStatusLiveEditor:editor,TABackupReview:review}=ctx;
   const state=ctx.TAUI.state={lib:store.verify({characters:[{id:0,name:'Keeper',embeddedBookId:'0'}],

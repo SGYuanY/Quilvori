@@ -21,7 +21,7 @@ function setup(){
     TAUI:{state,t,esc:value=>String(value ?? ''),toast:message=>toasts.push(message),enhanceSelect(){},
       async commitLibrary(next){state.lib=next;commits.push(next);},renderStage:()=>env.TAEditorCopilotPanel?.sync()},
   });
-  for(const file of ['store','formats','context-tools','entry-impact','library-actions','pair-review','authoring-preview',
+  for(const file of ['store','formats','text-analysis','context-tools','entry-impact','library-actions','pair-review','authoring-preview',
     'ai-tasks','writing-references','history','prompt-presets','png','st-bundle','st-sync-merge','work-editor-tools'])load(env,'js/'+file+'.js');
   load(env,'src/model/profile-picker.js');
   const lib=state.lib=env.TAStore.emptyLibrary();

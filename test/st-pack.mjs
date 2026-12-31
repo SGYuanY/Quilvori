@@ -198,6 +198,7 @@ test('mixed iTXt and tEXt editions yield identical native ST bytes on export and
 
 test('live status travels through both PNG editions, native world info and regex without editor receipts',()=>{
   const context=vm.createContext({structuredClone});
+  vm.runInContext(readFileSync(new URL('../js/text-analysis.js',import.meta.url),'utf8'),context);
   vm.runInContext(readFileSync(new URL('../js/authoring-preview.js',import.meta.url),'utf8'),context);
   const builder=context.TAStatusBuilder, spec=builder.createLivePreset('rpg');
   const {worldEntry,rules,regexScript,greetingBlock,promptRule}=builder.compileStatusBar(spec);
@@ -239,7 +240,7 @@ test('live status travels through both PNG editions, native world info and regex
 
 test('an adopted card with LF or CRLF receives each pending status block exactly once',async()=>{
   const env=vm.createContext({structuredClone,crypto,TextEncoder,TextDecoder});
-  for (const name of ['formats','store','library-actions','entry-impact','authoring-preview','ai-tasks','creation']) {
+  for (const name of ['formats','store','library-actions','entry-impact','text-analysis','authoring-preview','ai-tasks','creation']) {
     vm.runInContext(readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),env,{filename:name});
   }
   env.TAStBundle=bundle;

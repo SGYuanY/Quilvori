@@ -8,20 +8,37 @@ namespace TAChatPresetAssembly {
   type Status='applied'|'clamped'|'saved-inactive'|'thinking-override';
   type Parameter={key:string;savedValue:unknown;wireField:string|null;wireValue:number|null;status:Status;reasonKey:string};
   export type Skipped={identifier:Id;reason:'disabled'|'unlisted'|'trigger'|'missing'|'private'|'duplicate'|'unknown-marker'|'empty'};
-  type Part={marker:string}|{prompt:TAChatPresets.Prompt;text:string;rule?:string};
+  type Part={marker:string}|{prompt:TAChatPresets.Prompt;text:string;rule?:string;limited?:boolean};
 
+  // Only top-level placeholders participate. An example in a comment or EJS
+  // cannot select the direction of an override or duplicate the other text.
+  function originals(source:string){
+    if(!source.includes('{{'))return [];
+    const tree=TATextSpans.expressions(source);
+    if(tree.limited)return [];
+    return tree.atoms.filter(node=>node.kind==='macro' && !node.incomplete &&
+      node.parts.length===1 && TATextSpans.macroName(node).toLowerCase()==='original');
+  }
+  function substitute(source:string,slots:TATextSpans.Range[],replacement:string){
+    const chunks:string[]=[];
+    let cursor=0;
+    if(slots.length*replacement.length>4*TATextSpans.inputLimit)return undefined;
+    for(const {start,end} of slots){
+      chunks.push(source.slice(cursor,start),replacement);cursor=end;
+    }
+    return chunks.join('')+source.slice(cursor);
+  }
   function ruleText(prompt:TAChatPresets.Prompt,card?:LibraryCard|null){
-    const text=prompt.content ?? '';
+    const text=prompt.content ?? '',slots=originals(text);
     const rule=prompt.identifier==='main'?'system_prompt':
       prompt.identifier==='jailbreak'?'post_history_instructions':undefined;
     const override=rule && card?.[rule];
-    if(!override?.trim() || prompt.forbid_overrides)return {text:text.replace(/\{\{original\}\}/gi,'')};
-    // The card can incorporate the preset's default. Also allow the
-    // reverse placeholder in an authored preset, without recursive expansion.
-    const original=/\{\{original\}\}/gi;
-    return {rule,text:/\{\{original\}\}/i.test(override)
-      ? override.replace(original,()=>text.replace(original,''))
-      : /\{\{original\}\}/i.test(text)?text.replace(original,()=>override):override};
+    const base=substitute(text,slots,'')!;
+    if(!override?.trim() || prompt.forbid_overrides)return {text:base};
+    const placeholders=originals(override);
+    const merged=placeholders.length?substitute(override,placeholders,base):
+      slots.length?substitute(text,slots,override):override;
+    return merged===undefined?{rule,text:placeholders.length?override:text,limited:true}:{rule,text:merged};
   }
   export function sequence(preset:Preset,scopeId?:Id|null,trigger='normal',card?:LibraryCard|null){
     const core=TAChatPresets;

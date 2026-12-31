@@ -7,7 +7,7 @@ const source=file=>readFileSync(new URL('../'+file,import.meta.url),'utf8');
 const t=key=>key;
 function fixture(...extra){
   const env=vm.createContext({structuredClone,crypto,TextEncoder,TextDecoder,Uint8Array,Blob,atob,btoa});
-  for(const name of ['formats','store','library-actions','entry-impact','authoring-preview','ai-tasks',...extra])
+  for(const name of ['formats','store','library-actions','entry-impact','text-analysis','authoring-preview','ai-tasks',...extra])
     vm.runInContext(source('js/'+name+'.js'),env,{filename:name});
   const state={lib:env.TAStore.emptyLibrary()};
   env.TAUI={state,t,toast:message=>assert.fail(message)};

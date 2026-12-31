@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import '../js/store.js';
+import '../js/text-analysis.js';
 import '../js/context-tools.js';
 import '../js/context-assembler.js';
 

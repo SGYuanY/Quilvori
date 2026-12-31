@@ -18,6 +18,7 @@ const localeSources = [
   "model-status-phrases",
   "model-providers",
   "authoring-phrases",
+  "text-analysis",
   "authoring-preview",
   "journal-phrases",
   "dialogue-phrases",

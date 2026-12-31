@@ -7,7 +7,7 @@ import vm from 'node:vm';
 const plain=value=>JSON.parse(JSON.stringify(value));
 const app=vm.createContext({structuredClone,crypto:webcrypto,TextEncoder,TextDecoder,URL,Blob,Date,performance,
   Response,ReadableStream,AbortController,DOMException,Uint8Array,Uint32Array,DataView,btoa,atob,setTimeout,clearTimeout});
-for(const name of ['prompt-presets','story-rules','story-turn','formats','store','context-tools','entry-impact',
+for(const name of ['prompt-presets','story-rules','story-turn','formats','store','text-analysis','context-tools','entry-impact',
   'library-actions','creation','creation-output','writing-references','work-outcomes','creative-batch','record-edits',
   'creation-records','context-assembler','pair-review','authoring-preview','linked-review','history','ai-tasks']){
   vm.runInContext(readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),app,{filename:name+'.js'});

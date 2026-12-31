@@ -5,7 +5,7 @@ import test from 'node:test';
 import {webcrypto} from 'node:crypto';
 
 const env=vm.createContext({structuredClone,crypto:webcrypto,TextEncoder,TextDecoder,console});
-for(const name of ['formats','store','library-actions','entry-impact','authoring-preview','ai-tasks','creation']){
+for(const name of ['formats','store','library-actions','entry-impact','text-analysis','authoring-preview','ai-tasks','creation']){
   vm.runInContext(readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),env,{filename:name});
 }
 const {TAStatusAI:design,TAStatusBuilder:builder,NIJANAI:ai,TAStore:store,TACreationBundle:bundle}=env;

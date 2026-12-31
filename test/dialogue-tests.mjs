@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import '../js/store.js';
 import '../js/formats.js';
+import '../js/text-analysis.js';
 import '../js/context-tools.js';
 import '../js/dialogue-tests.js';
 
@@ -113,7 +114,7 @@ test('rank follows injected group order, with separate depth, role, outlet and t
     entry('out-high', {position: 'outlet', outletName: 'letters', order: 97}));
   const scenario = example([expect('deep', true)]), report = run(draft, scenario);
   assert.deepEqual(report.active.filter(row => row.position === 'before_char').map(row => [row.id, row.rank]), [['early',1],['late',2]]);
-  assert.deepEqual(report.active.filter(row => row.position === 'outlet').map(row => [row.id, row.rank]), [['out-high',1],['out-low',2]]);
+  assert.deepEqual(report.active.filter(row => row.position === 'outlet').map(row => [row.id, row.rank]), [['out-low',1],['out-high',2]]);
   const deep = report.active.find(row => row.id === 'deep');
   assert.deepEqual([deep.depth, deep.role, deep.rank], [0,2,1]);
   const revision = structuredClone(draft);

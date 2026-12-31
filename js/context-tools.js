@@ -137,8 +137,12 @@
     if (settings.group) checks.push('分组抽选');
     if ([settings.sticky,settings.cooldown,settings.delay].some(n=>Number(n)>0)) checks.push('跨轮计时');
     if (settings.vectorized) checks.push('向量检索');
-    if (settings.automationId || settings.triggers?.length || settings.characterFilter?.names?.length ||
-      settings.characterFilter?.tags?.length || externalTextFields.some(key=>settings[key]===true)) checks.push('运行环境与外部上下文');
+    const filter=settings.characterFilter;
+    const filtered=Array.isArray(filter) ? filter.some(item=>
+      ['character','tag','persona'].includes(item?.type) && typeof item.name==='string' && item.name.trim() &&
+      ['oneOf','required','excluded'].includes(item.state)) : filter?.names?.length || filter?.tags?.length;
+    if (settings.automationId || settings.triggers?.length || filtered ||
+      externalTextFields.some(key=>settings[key]===true)) checks.push('运行环境与外部上下文');
     return checks;
   }
   function simulate(book, dialogue, options = {}) {
@@ -258,9 +262,9 @@
     let chars = 0, spent = 0, outletTokens = 0;
     for (const rows of groups.values()) {
       const outlet = rows[0].entry.position === 'outlet';
-      // ST prepends all regular slots and appends outlets after sorting by order.
+      // ST 1.20 prepends every slot, including outlets. Reverse ties too.
       rows.sort((a,b)=>(b.entry.order ?? 100)-(a.entry.order ?? 100));
-      if (!outlet) rows.reverse();
+      rows.reverse();
       const size = estimate(rows.map(row=>row.text).join('\n'),options.tokenProfile);
       if (outlet) outletTokens += size.tokens;
       else { chars += size.chars; spent += size.tokens; }
@@ -285,7 +289,15 @@
   function relations(book, source) {
     const rows = [], content = String(source?.content || '');
     if (!content || source.enabled === false) return rows;
-    const names = new Set([...content.matchAll(/\{\{outlet::([^}]+)\}\}/gi)].map(m=>m[1].trim()));
+    const names = new Set();
+    if(root.TATextSpans && content.includes('{{')){
+      const spans=root.TATextSpans;
+      for(const node of spans.expressions(content,true).atoms){
+        if(node.kind!=='macro')continue;
+        const name=spans.outletName(node);
+        if(name)names.add(name);
+      }
+    }
     for (const target of book.entries) {
       if (target.enabled === false) continue;
       if (target.position === 'outlet' && names.has(target.outletName)) rows.push({from:source,to:target,key:target.outletName,explicit:true});
@@ -394,16 +406,14 @@
   // Keep fenced code verbatim when cleaning prose. Its indentation, whitespace and
   // repeated lines can carry meaning even when the surrounding prose is compacted.
   function proseOnly(text, transform) {
-    const output = []; let prose = '', fence = '';
-    for (const line of String(text || '').match(/[^\n]*\n|[^\n]+$/g) || []) {
-      const marker = line.match(/^\s{0,3}(\x60{3,}|~{3,})/);
-      if (!fence && marker) { output.push(transform(prose)); prose = ''; fence = marker[1]; output.push(line); }
-      else if (fence) {
-        output.push(line);
-        if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !line.slice(marker[0].length).trim()) fence = '';
-      } else prose += line;
+    if(!root.TATextSpans)return /[\x60~]{3}/.test(text)?text:transform(text);
+    const output=[];
+    let cursor=0;
+    for(const {start,end} of root.TATextSpans.literalRanges(text,true)){
+      output.push(transform(text.slice(cursor,start)),text.slice(start,end));
+      cursor=end;
     }
-    output.push(transform(prose));
+    output.push(transform(text.slice(cursor)));
     return output.join('');
   }
   function compact(text) {
@@ -443,24 +453,14 @@
     function prose(part) {
       for (const sentence of part.match(/[^。！？.!?\n]+[。！？.!?\n]*|[。！？.!?\n]+/gu) || []) append(sentence,false);
     }
-    // Fence delimiters and balanced {{macros}} are indivisible. Oversized
-    // literals can exceed the target instead of producing invalid fragments.
-    const markers = /^ {0,3}(\x60{3,}|~{3,})[^\n]*(?:\n|$)|\{\{|\}\}/gm;
-    let start=0, nesting=0, fence='';
-    for (const marker of text.matchAll(markers)) {
-      const end=marker.index+marker[0].length;
-      if (marker[1]) {
-        if (nesting) continue;
-        if (!fence) { prose(text.slice(start,marker.index)); start=marker.index; fence=marker[1]; }
-        else if (marker[1][0]===fence[0] && marker[1].length>=fence.length && marker[0].trim()===marker[1]) {
-          append(text.slice(start,end),true); fence=''; start=end;
-        }
-      } else if (!fence && marker[0]==='{{') {
-        if (!nesting) { prose(text.slice(start,marker.index)); start=marker.index; }
-        nesting++;
-      } else if (!fence && nesting && --nesting===0) { append(text.slice(start,end),true); start=end; }
+    // Keep code, macros and templates atomic even if one exceeds the target.
+    if(!root.TATextSpans)return [text];
+    let cursor=0;
+    for(const {start,end} of root.TATextSpans.literalRanges(text)){
+      prose(text.slice(cursor,start));append(text.slice(start,end),true);
+      cursor=end;
     }
-    if (nesting || fence) append(text.slice(start),true); else prose(text.slice(start));
+    prose(text.slice(cursor));
     flush();
     return chunks;
   }
@@ -478,13 +478,12 @@
       if (options.dedup) text = cleanParagraphs(text);
       const pieces = options.split && !root.TAStoryRules?.hasRule(entry) ? splitContent(text,300) : [text];
       // Native world-info entries are enumerated by numeric uid. ST prepends
-      // equal-order regular entries and appends outlets. Allocate the new IDs
-      // accordingly so a split sentence is read in its original sequence.
+      // equal-order entries, so allocate descending IDs for all split pieces.
       const ids = [];
       if (pieces.length > 1) {
         if (Number.isSafeInteger(entry.stUid) && entry.stUid >= 0) ids.push(entry.stUid);
         while (ids.length < pieces.length) ids.push(freshUid());
-        ids.sort((a,b)=>entry.position === 'outlet' ? a-b : b-a);
+        ids.sort((a,b)=>b-a);
       }
       const parts = pieces.map((content,i) => {
         const part = {...entry,content};

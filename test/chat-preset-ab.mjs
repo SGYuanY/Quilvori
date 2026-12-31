@@ -25,7 +25,7 @@ const app=vm.createContext({structuredClone,crypto:webcrypto,TextEncoder,TextDec
     return answers.shift();
   }});
 for(const name of ['resource-source','prompt-presets','chat-presets','story-rules','story-turn','formats','store',
-  'png','st-bundle','st-sync-merge','world-sync','card-sync','authoring-preview','personas','context-tools',
+  'png','st-bundle','st-sync-merge','world-sync','card-sync','text-analysis','authoring-preview','personas','context-tools',
   'dialogue-tests','context-assembler','playtest','ai-tasks','creation-output','creation-records','model-providers','model','chat-preset-ui'])
   vm.runInContext(readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),app,{filename:name+'.js'});
 const {TAChatPresets:core,TAFormats:F,TAPng:png,TAStore:store,TACardSync:sync,TAAbPlaytest:ab,
@@ -219,6 +219,27 @@ test('effective weights use assembled overrides and names, deterministic tenths,
   }finally{app.TAContext=prior;}
 });
 const entry=(id,position,content,extra={})=>({id,position,comment:content,constant:true,content,...extra});
+test('ST 1.20.2 original resolves outside comments only and generation type defaults to normal',()=>{
+  for(const [id,key] of [['main','system_prompt'],['jailbreak','post_history_instructions']]){
+    function rendered(base,override,trigger){
+      const chatPreset=preset([prompt(id,base)]);
+      return texts(assemble({chatPreset,card:{[key]:override},trigger}));
+    }
+    const comment='{{// {{original}} {{user}} }}';
+    assert.deepEqual(rendered('Base',comment+'Override'),['Override']);
+    assert.deepEqual(rendered('Base'+comment,'Override'),['Override']);
+    assert.deepEqual(rendered('Base'+comment+'{{original}}','New $&'),['BaseNew $&']);
+    assert.deepEqual(rendered('','A{{original}}B'),['AB']);
+    assert.deepEqual(rendered('{{original}}'),[]);
+    assert.deepEqual(rendered('A{{ORIGINAL}}B'+comment),['AB']);
+    assert.deepEqual(rendered('Base{{original}}','{{original}} $& {{lastGenerationType}}'),['Base $& normal']);
+    assert.deepEqual(rendered('{{lastGenerationType}}',undefined,'regenerate'),['regenerate']);
+    const many='{{original}}'.repeat(1024);
+    const large=assemble({chatPreset:preset([prompt(id,'x'.repeat(2048))]),card:{[key]:many}});
+    assert.deepEqual(texts(large),[many]);assert.equal(large.uncertainties[0].reason,'limited');
+  }
+});
+
 test('selected native scope honors all eight ST markers, overrides, triggers, omissions and protected content',()=>{
   const sequence=['scenario','worldInfoAfter','charPersonality','personaDescription','charDescription',
     'dialogueExamples','worldInfoBefore','chatHistory'];

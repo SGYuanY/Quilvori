@@ -78,33 +78,12 @@
     });
   }
 
-  // The preview caps Markdown serialization at 256 KiB. For larger messages
-  // continue to honor complete code spans, including fences crossing that cap.
-  const lineStart=(text:string,at:number)=>/(?:^|[\r\n]) {0,3}$/.test(text.slice(Math.max(0,at-4),at));
+  // The HTML preview is bounded. Scan the full original for longer texts,
+  // including code spans that start before the cap and close after it.
   function* longProse(text:string,onFence?:(mark:string)=>void):Generator<Span>{
-    const events=/`+|~{3,}/g,inline=/`+/g;
-    let offset=0,match;
-    while((match=events.exec(text))){
-      const mark=match[0],start=match.index;
-      let end:RegExpExecArray|null;
-      if(mark.length>=3 && lineStart(text,start)){
-        const newline=/\r\n?|\n/g;
-        newline.lastIndex=events.lastIndex;
-        if(!newline.test(text))break;
-        const fence=mark[0]==='~'?/^ {0,3}(~{3,})[ \t]*$/gm:/^ {0,3}(`{3,})[ \t]*$/gm;
-        fence.lastIndex=newline.lastIndex;
-        do{end=fence.exec(text);}while(end && end[1]!.length<mark.length);
-        if(!end)onFence?.(mark);
-      }else{
-        if(mark[0]!=='`' || mark.length>32)continue;
-        inline.lastIndex=events.lastIndex;
-        do{end=inline.exec(text);}while(end && end[0]!==mark);
-        if(!end)continue;
-      }
-      yield [offset,text.slice(offset,start)];
-      offset=events.lastIndex=end?end.index+end[0].length:text.length;
-    }
-    yield [offset,text.slice(offset)];
+    const code=TATextSpans.markdown(text),last=code.at(-1);
+    if(last?.kind==='fence' && last.incomplete)onFence?.(last.mark);
+    yield* TATextSpans.outside(text,code);
   }
 
   function* proseSpans(text:string,onFence?:(mark:string)=>void):Generator<Span>{
@@ -118,11 +97,10 @@
       const start=cursor;
       for(let j=0;j<part.length;j++)if(text[cursor++]==='\r' && text[cursor]==='\n')cursor++;
       if(i%2===0)yield [start,text.slice(start,cursor)];
-      else if(onFence && cursor===text.length && lineStart(text,start)){
-        const opening=/^(`{3,}|~{3,})[^\n]*\n/.exec(part)?.[1];
-        if(!opening)continue;
-        const closing=/\n {0,3}(`{3,}|~{3,})[ \t]*$/.exec(part)?.[1];
-        if(!closing || !closing.startsWith(opening))onFence(opening);
+      else if(onFence && cursor===text.length){
+        const mark=/^(?:\x60{3,}|~{3,})/.exec(part)?.[0];
+        const span=mark && TATextSpans.codeAt(text,start,mark);
+        if(span && span.kind==='fence' && span.incomplete)onFence(span.mark);
       }
     }
   }
@@ -175,22 +153,11 @@
     const blocks:Block[]=[];
     let broken=-1,fence='';
     for(const [offset,source] of proseSpans(text,mark=>{fence=mark;})){
-      const tags=/<(\/?)([a-z][a-z0-9_-]{1,23})(>|(?=\s|$))/gi;
-      let open:{tag:string;start:number;bodyStart:number}|undefined,match;
-      while((match=tags.exec(source))){
-        const tag=match[2]!.toLowerCase();
-        if(target?tag!==target:b.normalizeTagName(tag)!==tag)continue;
-        if(!match[3]){broken=offset+match.index;open=undefined;continue;}
-        if(!match[1]){
-          if(open)broken=offset+open.start;
-          open={tag,start:match.index,bodyStart:tags.lastIndex};
-        }else if(open?.tag===tag){
-          blocks.push({tag,start:offset+open.start,end:offset+tags.lastIndex,body:source.slice(open.bodyStart,match.index),
-            raw:source.slice(open.start,tags.lastIndex)});
-          open=undefined;
-        }else if(target)broken=offset+match.index;
+      const region=TATextSpans.protocol(source,target,tag=>b.normalizeTagName(tag)===tag,offset);
+      if(region.broken>=0)broken=region.broken;
+      for(const {tag,start,end,bodyStart,bodyEnd,incomplete} of region.tags){
+        if(!incomplete)blocks.push({tag,start,end,body:text.slice(bodyStart,bodyEnd),raw:text.slice(start,end)});
       }
-      if(open)broken=offset+open.start;
     }
     return {blocks,broken,fence};
   }

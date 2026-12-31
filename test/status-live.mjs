@@ -5,6 +5,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 
 const env=vm.createContext({});
+vm.runInContext(readFileSync(new URL('../js/text-analysis.js',import.meta.url),'utf8'),env);
 vm.runInContext(readFileSync(new URL('../js/authoring-preview.js',import.meta.url),'utf8'),env);
 vm.runInContext(readFileSync(new URL('../js/formats.js',import.meta.url),'utf8'),env);
 const {TAStatusBuilder:builder,TAStatusLive:live,TAStatusAI:ai,TAStatusPreview:preview}=env;
@@ -275,7 +276,7 @@ test('ambiguous colon prefixes use complete schema order, then longest-key match
 
 function workshopFixture(){
   const ctx=vm.createContext({structuredClone,TextEncoder,crypto,TAUI:{t:key=>key}});
-  for(const name of ['store','formats','library-actions','entry-impact','authoring-preview'])
+  for(const name of ['store','formats','library-actions','entry-impact','text-analysis','authoring-preview'])
     vm.runInContext(readFileSync(new URL('../js/'+name+'.js',import.meta.url),'utf8'),ctx,{filename:name});
   const {TAStore:store,TAStatusLiveEditor:editor}=ctx;
   const manual={id:0,scriptName:spec.title,findRegex:'/manual/g',replaceString:'Keep',extra:{value:false}};
@@ -458,6 +459,20 @@ test('long unclosed input has bounded scans and code crossing the preview limit 
   const text=head+block({Trust:3})+tail,parsed=live.parseStatusBlock(text,spec);
   assert.equal(parsed.values.Trust,3);assert.deepEqual(codes(parsed),[]);
   assert.equal(live.applyStatusOverride(text,spec,{Trust:4}),head+block({Trust:4})+tail);
+});
+
+test('shared offsets keep long indented CRLF fences and inline examples out of status replacement',()=>{
+  const crlf=value=>value.replaceAll('\n','\r\n');
+  const fake=crlf(block({Trust:2})),real=crlf(block({Trust:5}));
+  for(const fence of ['~~~','\x60\x60\x60']){
+    const head='🌔\r\n   '+fence+'yaml\r\n'+'x'.repeat(preview.inputLimit)+'\r\n'+fake+
+      '\r\n  '+fence+fence[0]+'\r\n\x60\x60'+fake+'\x60\x60\r\n';
+    const raw=head+real+'\r\nAfter';
+    assert.deepEqual(plain(live.blockRanges(raw,'tide-log')),[{start:head.length,end:head.length+real.length}]);
+    assert.equal(live.parseStatusBlock(raw,spec).values.Trust,5);
+    // The renderer generates a new LF block. The surrounding CRLF stays literal.
+    assert.equal(live.applyStatusOverride(raw,spec,{Trust:6}),head+block({Trust:6})+'\r\nAfter');
+  }
 });
 
 test('A08 destination migration moves only the receipted paragraph, rejects drift and restores the exact old edition',async()=>{

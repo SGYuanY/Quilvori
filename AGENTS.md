@@ -4,7 +4,7 @@
 
 ## 1. 生成文件边界
 
-严禁手工编辑以下 33 个生成产物。必须修改对应的源文件，运行 `npm run build:formats` 重新生成，并将源码与所有受影响的产物放在同一次提交中。源文件映射见 [scripts/build-formats.mjs](scripts/build-formats.mjs)，构建时会核对这份清单。
+严禁手工编辑以下 34 个生成产物。必须修改对应的源文件，运行 `npm run build:formats` 重新生成，并将源码与所有受影响的产物放在同一次提交中。源文件映射见 [scripts/build-formats.mjs](scripts/build-formats.mjs)，构建时会核对这份清单。
 
 ```text
 js/formats.js
@@ -30,6 +30,7 @@ js/pair-review.js
 js/persona-settings.js
 js/dialogue-tests.js
 js/personas.js
+js/text-analysis.js
 js/authoring-preview.js
 js/context-assembler.js
 js/playtest.js

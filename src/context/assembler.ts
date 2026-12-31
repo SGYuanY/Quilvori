@@ -7,7 +7,7 @@
   type Size = {chars: number; tokens: number};
   type Source = {id?: WorkId; itemId?: WorkId; field: string; name?: string};
   type Block = Size & {id: string; category: Category; slot: string; source: Source; label: string; labelKey?: string;
-    role: Role; text: string; included: boolean; omittedReason: string; depth?: number; order?: number; outletRefs: string[]};
+    role: Role; included: boolean; omittedReason: string; depth?: number; order?: number} & Expansion;
   type Hit = {entry: LibraryEntry; text: string; cost: number; reason?: string; activation?: string; hits?: string[];
     secondary?: string[]; lines?: number[]; parents?: WorkId[]; round?: number};
   type Simulation = {selected: Hit[]; skipped: Hit[]; verifyInST: {entry: LibraryEntry; reasons: string[]}[]; budgetUsed: number; limit: number};
@@ -42,10 +42,26 @@
     else return null;
     return {role, content:prefix[2] ?? ''};
   }
+  // A line break within one macro or template cannot start a new speaker.
+  // The world simulator still receives the untouched transcript as evidence.
+  function messageLines(text:string){
+    if(!text.includes('\n') || !text.includes('{{') && !text.includes('<%'))return text.split(/\r?\n/);
+    const {atoms}=TATextSpans.expressions(text,true);
+    const lines:string[]=[];
+    let start=0,index=0;
+    for(const newline of text.matchAll(/\r?\n/g)){
+      const at=newline.index!;
+      while(index<atoms.length && atoms[index]!.end<=at)index++;
+      if(index<atoms.length && atoms[index]!.start<=at)continue;
+      lines.push(text.slice(start,at));start=at+newline[0].length;
+    }
+    lines.push(text.slice(start));
+    return lines;
+  }
   function exampleTurns(text: string, character: string, player: string) {
     const turns: Message[] = [];
     let last: Message | undefined;
-    for (const line of text.split(/\r?\n/)) {
+    for (const line of messageLines(text)) {
       if (line.trim().toUpperCase() === '<START>') { last = undefined; continue; }
       const turn = speakerLine(line,character,player);
       if (turn) { turns.push(turn); last = turn; }
@@ -55,13 +71,72 @@
     return turns;
   }
 
+  type Reason='dynamic'|'incomplete'|'missing-context'|'limited';
+  type Uncertainty=TATextSpans.Range & {reason:Reason};
+  type Expansion={text:string;uncertainties:Uncertainty[];outletRefs:string[]};
+  type Outlet={name:string;entries:(Expansion & {id?:WorkId;label:string})[];text:string;references:string[];
+    reasons:Reason[]};
+  type Environment={character:string;player:string;trigger?:string;
+    resolve:(name:string)=>Pick<Outlet,'text'|'reasons'>|'dynamic'|'limited'|undefined};
+
+  // Only a complete, outermost macro can be substituted. Diagnostics locate
+  // the source before expansion; inserted names and outlets are never reparsed.
+  function preprocess(source:string,env:Environment):Expansion{
+    const unchanged={text:source,uncertainties:[],outletRefs:[]};
+    if(!source.includes('{{') && !source.includes('}}') && !source.includes('<%'))return unchanged;
+    const tree=TATextSpans.expressions(source);
+    const limited=():Expansion=>({...unchanged,uncertainties:[{start:0,end:source.length,reason:'limited'}]});
+    if(tree.limited)return limited();
+    const chunks:string[]=[],uncertainties:Uncertainty[]=[],refs=new Set<string>();
+    let cursor=0,trimNext=false,used=0;
+    function write(value:string){
+      if(trimNext)value=value.trimStart();
+      if(value){chunks.push(value);trimNext=false;used+=value.length;}
+    }
+    for(const atom of tree.atoms){
+      const {start,end}=atom;
+      write(source.slice(cursor,start));cursor=end;
+      function preserve(reason:Reason){
+        write(source.slice(start,end));uncertainties.push({start,end,reason});
+      }
+      if(atom.incomplete){preserve('incomplete');continue;}
+      if(atom.kind==='comment')continue;
+      if(atom.kind!=='macro'){preserve('dynamic');continue;}
+      const name=TATextSpans.macroName(atom).toLowerCase();
+      const outlet=TATextSpans.outletName(atom);
+      if(outlet!==undefined){
+        if(outlet)refs.add(outlet);
+        const value=env.resolve(outlet);
+        if(typeof value==='string')preserve(value);
+        else if(value){
+          write(value.text);
+          for(const reason of value.reasons)uncertainties.push({start,end,reason});
+        }
+      }else if(atom.parts.length!==1)preserve('dynamic');
+      else if(name==='trim'){
+        while(chunks.length){
+          const last=chunks.pop()!.trimEnd();
+          if(last){chunks.push(last);break;}
+        }
+        trimNext=true;
+      }else if(name==='char')write(env.character);
+      else if(name==='user')write(env.player);
+      else if(name==='lastgenerationtype'){
+        if(env.trigger)write(env.trigger);else preserve('missing-context');
+      }else preserve('dynamic');
+      if(used>4*TATextSpans.inputLimit)return limited();
+    }
+    write(source.slice(cursor));
+    return {text:chunks.join(''),outletRefs:[...refs],uncertainties};
+  }
+
   function assemble(input: Input = {}) {
     const {card,preset,persona,chatPreset} = input;
-    const native=chatPreset && TAChatPresetAssembly.sequence(chatPreset,input.scopeId,input.trigger,card);
+    const trigger=input.trigger ?? (chatPreset?'normal':undefined);
+    const native=chatPreset && TAChatPresetAssembly.sequence(chatPreset,input.scopeId,trigger,card);
     const book=app.TAFormats.statusBook(card,input.book);
     const profile = persona && app.TAPersonas.writing(persona);
     const character = card?.name || 'Character', player = profile?.name || 'User';
-    const names = (text: string) => text.replace(/\{\{(char|user)\}\}/gi, (_,key: string) => key.toLowerCase()==='char' ? character : player);
     let history: readonly Message[], scanText: string, messageTexts: string[] | undefined;
     if (input.messages !== undefined) {
       history = input.messages;
@@ -71,7 +146,7 @@
       // Pass the original transcript to the simulator: blank lines and scene offsets carry evidence.
       scanText = input.dialogue ?? '';
       const scene = input.storyScene ? app.TAStoryTurn.restoreScene(input.storyScene,scanText) : null;
-      const lines = scene ? scene.messages.map(row=>row.mes) : scanText.split(/\r?\n/);
+      const lines = scene ? scene.messages.map(row=>row.mes) : messageLines(scanText);
       history = lines.filter(line=>line.trim()).map(line=>speakerLine(line,character,player) ?? {role:'user',content:line});
     } else {
       scanText = greeting(card,input.greetingIndex);
@@ -84,15 +159,15 @@
     const run = book && app.TAContext.simulate(book,scanText,settings);
     const simulation: Simulation = {selected:run?.selected ?? [],skipped:run?.skipped ?? [],verifyInST:run?.verifyInST ?? [],
       budgetUsed:run?.budgetUsed ?? 0,limit:run?.limit ?? nonnegative(settings.budget,2048)};
-    type Outlet = {name: string; entries: {id?: WorkId; label: string; text: string}[]; text: string; references: string[]};
     const outlets = new Map<string,Outlet>();
     const slots = new Map<string,Block[]>();
     function add(category: Category, slot: string, source: Source, label: string, text: string | undefined,
-      role: Role = 'system', labelKey?: string, depth?: number, order?: number) {
+      role: Role = 'system', labelKey?: string, depth?: number, order?: number, limited=false) {
       if (!text?.trim()) return;
       const id = JSON.stringify([category,source.id ?? null,source.field,source.itemId ?? null]);
       const block: Block = {id,category,slot,source,label,labelKey,role,text,chars:0,tokens:0,
-        included:true,omittedReason:'',depth,order,outletRefs:[]};
+        included:true,omittedReason:'',depth,order,outletRefs:[],
+        uncertainties:limited?[{start:0,end:text.length,reason:'limited'}]:[]};
       const bucket = slots.get(slot);
       if (bucket) bucket.push(block); else slots.set(slot,[block]);
     }
@@ -102,8 +177,8 @@
         const slot = entry.position || 'before_char', label = entry.comment || String(entry.id ?? '');
         if (slot === 'outlet' && entry.outletName) {
           let outlet = outlets.get(entry.outletName);
-          if (!outlet) { outlet={name:entry.outletName,entries:[],text:'',references:[]}; outlets.set(outlet.name,outlet); }
-          outlet.entries.push({id:entry.id,label,text:names(text)});
+          if (!outlet) { outlet={name:entry.outletName,entries:[],text:'',references:[],reasons:[]}; outlets.set(outlet.name,outlet); }
+          outlet.entries.push({id:entry.id,label,text,uncertainties:[],outletRefs:[]});
         } else {
           const depth = slot === 'at_depth' ? nonnegative(entry.depth,4) : undefined;
           add(worldCategory(entry),slot,{id:book?.id,itemId:entry.id,field:'entry',name:book?.name},label,text,
@@ -112,7 +187,27 @@
         }
       }
     }
-    for (const outlet of outlets.values()) outlet.text = outlet.entries.map(entry=>entry.text).join('\n');
+    // Resolve forward references once. Keep cycles and excessively deep
+    // chains literal instead of synthesizing or recursively executing text.
+    const ready=new Set<string>(),resolving=new Set<string>();
+    const env:Environment={character,player,trigger,resolve};
+    function resolve(name:string):ReturnType<Environment['resolve']>{
+      const outlet=outlets.get(name);
+      if(!outlet || ready.has(name))return outlet;
+      if(resolving.has(name))return 'dynamic';
+      if(resolving.size>=24)return 'limited';
+      resolving.add(name);
+      const reasons=new Set<Reason>();
+      for(const row of outlet.entries){
+        Object.assign(row,preprocess(row.text,env));
+        for(const issue of row.uncertainties)reasons.add(issue.reason);
+      }
+      outlet.reasons=[...reasons];
+      outlet.text=outlet.entries.map(entry=>entry.text).join('\n');
+      resolving.delete(name);ready.add(name);
+      return outlet;
+    }
+    for(const name of outlets.keys())resolve(name);
     if (preset && !native) {
       const prompts = TAPromptPresets.presetToExport(preset).prompts;
       for (const [i, prompt] of prompts.entries()) {
@@ -192,7 +287,7 @@
         const source=rule?{id:card?.id,field:rule,name:card?.name}:
           {id:chatPreset.id,itemId:p.identifier,field:'prompt',name:chatPreset.name};
         add(rule?'card':'preset',depth===undefined?'native'+i:'at_depth',source,p.name || String(p.identifier),text,
-          roleOf(p.role),rule?'assembler.'+rule:undefined,depth,p.injection_order);
+          roleOf(p.role),rule?'assembler.'+rule:undefined,depth,p.injection_order,part.limited);
       }
       let historySeen=false;
       for(const [i,part] of native.parts.entries()){
@@ -216,17 +311,19 @@
     }
     const byCategory = Object.fromEntries(categories.map(key=>[key,{chars:0,tokens:0,share:0}])) as Record<Category,Size & {share:number}>;
     let totalChars=0, totalTokens=0;
+    const uncertainties:(Uncertainty & {blockId:string})[]=[];
     for (const block of blocks) {
-      // Expand directly referenced outlets in place. An unreferenced outlet is never another message.
-      block.text = block.text.replace(/\{\{(?:(char|user)|outlet::([^{}]+))\}\}/gi, (_,speaker: string|undefined,key: string) => {
-        if(speaker)return speaker.toLowerCase()==='char' ? character : player;
-        const name=key.trim(), outlet=outlets.get(name);
-        if (!block.outletRefs.includes(name)) {
-          block.outletRefs.push(name);
-          outlet?.references.push(block.id);
-        }
-        return outlet?.text ?? '';
-      });
+      if(!block.uncertainties.length)Object.assign(block,preprocess(block.text,env));
+      for(const issue of block.uncertainties)uncertainties.push({...issue,blockId:block.id});
+      // A nested outlet also contributes to this block. Record it once even
+      // when several direct references share it, without traversing cycles.
+      const used=new Set(block.outletRefs);
+      for(const name of used){
+        const outlet=outlets.get(name);
+        if(!outlet)continue;
+        outlet.references.push(block.id);
+        for(const entry of outlet.entries)for(const dependency of entry.outletRefs)used.add(dependency);
+      }
       if (!block.text.trim()) { block.included=false; block.omittedReason='assembler.emptyBlock'; continue; }
       Object.assign(block,app.TAContext.estimate(block.text,input.tokenProfile));
       totalChars+=block.chars; totalTokens+=block.tokens;
@@ -234,7 +331,7 @@
     }
     for (const stat of Object.values(byCategory)) stat.share=totalTokens ? stat.tokens/totalTokens : 0;
     const contextWindow=nonnegative(input.contextWindow,8192) || 8192;
-    return {blocks,outlets:Array.from(outlets.values()),simulation,totalChars,totalTokens,byCategory,contextWindow,
+    return {blocks,outlets:Array.from(outlets.values()),uncertainties,simulation,totalChars,totalTokens,byCategory,contextWindow,
       bareCardRules,skippedPrompts:native?.skippedPrompts ?? [],scopeId:native?.scopeId,
       utilization:totalTokens/contextWindow,overLimit:totalTokens>contextWindow};
   }
