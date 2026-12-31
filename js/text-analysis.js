@@ -874,79 +874,118 @@ var TAClicheRadar;
         return !span.incomplete && !span.limited && (span.kind === 'inline' || span.kind === 'fence' ||
             span.kind === 'macro' || span.kind === 'comment' || span.kind === 'ejs');
     }
-    // Pair by name, never across complete code or expression literals.
-    // A bare mention may share the outer block's only closing tag.
-    // A named invocation needs a closing tag of its own.
-    function envelopes(markers, spans) {
-        let index = 0, literalEnd = 0;
-        const tags = markers.filter(({ start }) => {
-            while (index < spans.length && spans[index].start <= start) {
-                const span = spans[index++];
-                if (completeLiteral(span))
-                    literalEnd = Math.max(literalEnd, span.end);
-            }
-            return start >= literalEnd;
-        });
-        const ends = new Map(), nearest = new Map();
-        for (let i = tags.length - 1; i >= 0; i--) {
-            const marker = tags[i], { tag, end } = marker;
-            if (marker.single) {
-                marker.until = end;
-                continue;
-            }
-            if (marker.closing) {
-                if (!ends.has(tag))
-                    ends.set(tag, []);
-                ends.get(tag).push(end);
-                nearest.set(tag, end);
-            }
-            else {
-                marker.until = ends.get(tag)?.pop() ?? nearest.get(tag);
-                if (marker.namedCall)
-                    nearest.delete(tag);
+    // An unfinished literal inside a private block can borrow a delimiter
+    // from the next block or from public prose. Check only the affected
+    // literal and the following gap, using the shared Markdown scanner.
+    function crossesClose(view, markers, at, span) {
+        const marker = markers[at];
+        let next = at + 1;
+        while (next < markers.length && markers[next].start < span.end) {
+            const other = markers[next++];
+            if ((other.nextClose ?? -1) >= span.end)
+                return true;
+        }
+        if (span.kind === 'ejs')
+            return view.slice(marker.end, span.end).includes('<%');
+        if (span.kind !== 'inline' && span.kind !== 'fence')
+            return false;
+        // A standalone example of the closing tag is unambiguous, even
+        // if more malformed Markdown follows the example.
+        if (span.bodyStart === marker.start && span.bodyEnd === marker.end)
+            return false;
+        const boundary = markers[next], stop = boundary?.start ?? view.length;
+        if (span.kind === 'fence') {
+            // A public opener with an info string can fit entirely inside the
+            // apparent fence. A bare opener instead leaves its closer unpaired.
+            return TATextSpans.markdown(view.slice(marker.end, span.end)).some(c => c.kind === 'fence' && !c.incomplete) ||
+                TATextSpans.markdown(view.slice(span.end, stop)).some(c => c.kind === 'fence' && c.incomplete && c.mark[0] === span.mark[0]);
+        }
+        // Look through one opening tag so a code example containing that
+        // tag isn't cut in half. A loose mark beyond it counts only if the
+        // alternative public code span actually encloses the tag.
+        const end = boundary?.closing ? stop : markers[next + 1]?.start ?? view.length;
+        const tail = view.slice(span.end, end);
+        for (const [offset, part] of TATextSpans.outside(tail, TATextSpans.markdown(tail))) {
+            for (const run of part.matchAll(/\x60+/g)) {
+                if (run[0] !== span.mark)
+                    continue;
+                if (!boundary || span.end + offset + run.index < stop)
+                    return true;
+                return TATextSpans.markdown(view.slice(span.bodyEnd, end)).some(c => !c.incomplete && span.bodyEnd + c.start <= stop && span.bodyEnd + c.end >= boundary.end);
             }
         }
-        const hidden = [], spills = [], unfinished = [];
-        let protectedUntil = 0, covered = 0;
-        index = 0;
-        for (const { start, until, closing } of tags) {
-            if (closing || start < covered)
-                continue;
-            // All shared protections apply outside. Discard stale spans that
-            // originated inside the previous block, including unclosed macros.
-            while (index < spans.length && spans[index].start <= start) {
-                const span = spans[index++];
-                if (span.start >= covered)
-                    protectedUntil = Math.max(protectedUntil, span.end);
-                else if (span.end > covered && spills.at(-1)?.end !== covered)
-                    spills.push(hidden.at(-1));
-            }
-            if (start < protectedUntil)
-                continue;
-            if (until === undefined)
-                unfinished.push(start);
-            else {
-                hidden.push({ start, end: until });
-                covered = until;
-            }
-        }
-        return { hidden, unfinished, spills };
+        return false;
     }
-    // Treat each verified block as one token on subsequent passes. A
-    // closing tag quoted inside its now blanked code cannot become active.
-    function isolate(markers, ranges) {
-        let index = 0;
-        const result = [];
-        for (const marker of markers) {
-            while (index < ranges.length && ranges[index].end <= marker.start)
-                index++;
-            const block = ranges[index];
-            if (!block || marker.start < block.start)
-                result.push(marker);
-            else if (marker.start === block.start)
-                result.push({ ...marker, single: true, end: block.end });
+    // Return the next marker to inspect after isolating damaged syntax.
+    // Walk in source order, nesting only explicitly named invocations.
+    function envelopes(view, markers, from, spans, hidden) {
+        let open, depth = 0, fallback = -1;
+        let index = 0, protectedUntil = 0, literal, quotedUntil = 0;
+        let quote;
+        for (let i = from; i < markers.length; i++) {
+            const marker = markers[i];
+            while (index < spans.length && spans[index].start <= marker.start) {
+                const span = spans[index++];
+                protectedUntil = Math.max(protectedUntil, span.end);
+                if (span.kind === 'quote')
+                    quote = span;
+                if (open && span.start >= open.end && completeLiteral(span) && (!literal || span.end > literal.end))
+                    literal = span;
+            }
+            if (!open) {
+                if (marker.closing || marker.start < protectedUntil)
+                    continue;
+                if (marker.single)
+                    hidden.push({ start: marker.start, end: marker.end });
+                else {
+                    open = marker;
+                    literal = undefined;
+                    fallback = -1;
+                }
+                continue;
+            }
+            if (marker.tag !== open.tag || marker.single || marker.start < quotedUntil)
+                continue;
+            if (!marker.closing) {
+                if (marker.namedCall && marker.start >= protectedUntil)
+                    depth++;
+                continue;
+            }
+            // A quoted example is distinct from a broken quote that reaches
+            // into public text. After a provisional close, respect dialogue.
+            if (quote && marker.start < quote.end) {
+                const next = markers[i + 1];
+                if (fallback >= 0 || quote.start + 1 === marker.start && quote.end === marker.end + 1)
+                    continue;
+                if (next?.closing && next.tag === open.tag && next.start >= quote.end &&
+                    /^\p{P}*$/u.test(view.slice(marker.end, quote.end - 1)))
+                    continue;
+            }
+            if (literal && marker.start < literal.end && !crossesClose(view, markers, i, literal)) {
+                quotedUntil = literal.end;
+                continue;
+            }
+            if (depth) {
+                if (fallback < 0)
+                    fallback = i;
+                depth--;
+                continue;
+            }
+            hidden.push({ start: open.start, end: marker.end });
+            open = undefined;
+            // A span crossing this exact close originates inside this block:
+            // its opener was outside all protections. Rediscover later tags
+            // only after masking this block and the preceding confirmed prefix.
+            if (protectedUntil > marker.end)
+                return i + 1;
         }
-        return result;
+        if (open) {
+            const end = fallback < 0 ? view.length : markers[fallback].end;
+            hidden.push({ start: open.start, end });
+            if (fallback >= 0)
+                return fallback + 1;
+        }
+        return markers.length;
     }
     // One space per UTF-16 unit, preserving line breaks and original offsets.
     function mask(text, ranges) {
@@ -973,47 +1012,46 @@ var TAClicheRadar;
                 namedCall: tag === 'invoke' && /\bname\s*=/i.test(attributes) });
             return '_' + token.slice(1);
         });
-        const first = TATextSpans.scan(neutral, policy);
+        const hidden = [];
         if (!markers.length)
-            return { region: first, hidden: [] };
-        let tokens = markers, view = neutral, blocks = envelopes(tokens, first.spans);
-        // A quote or broken fence crossing a close can shift the boundaries
-        // inside the next block. Resolve all such spans together. Bound work
-        // on chains of malformed blocks and never display an uncertain tail.
-        for (let pass = 0; blocks.spills.length; pass++) {
+            return { region: TATextSpans.scan(source, policy), hidden };
+        const envelopePolicy = { quotes: true, tags };
+        // This lookahead only identifies possible cross-block literals.
+        // A new opener supersedes an example with the same name.
+        const pending = new Map();
+        for (const marker of markers) {
+            if (marker.single)
+                continue;
+            if (marker.closing) {
+                const prior = pending.get(marker.tag);
+                if (prior)
+                    prior.nextClose = marker.start;
+                pending.delete(marker.tag);
+            }
+            else
+                pending.set(marker.tag, marker);
+        }
+        let view = neutral, from = 0, limited = false;
+        let scan = TATextSpans.scan(view, envelopePolicy);
+        for (let pass = 0; from < markers.length; pass++) {
+            const confirmed = hidden.length;
+            from = envelopes(view, markers, from, scan.spans, hidden);
+            if (from === markers.length)
+                break;
+            // Bound repeated damage to the shared parser's state. Never expose
+            // the uncertain remainder or rescan once per tag in normal prose.
             if (pass === maxIsolationPasses) {
-                const stop = blocks.spills[0].start;
-                blocks.hidden = blocks.hidden.filter(block => block.end <= stop);
-                blocks.hidden.push({ start: stop, end: source.length });
+                hidden.at(-1).end = source.length;
+                limited = true;
                 break;
             }
-            tokens = isolate(tokens, blocks.spills);
-            view = mask(view, blocks.spills);
-            blocks = envelopes(tokens, TATextSpans.scan(view, policy).spans);
+            view = mask(view, hidden.slice(confirmed));
+            scan = TATextSpans.scan(view, envelopePolicy);
         }
-        const { hidden, unfinished } = blocks;
-        if (!hidden.length && !unfinished.length)
-            return { region: first, hidden };
-        const masked = hidden.length ? mask(neutral, hidden) : neutral;
-        const region = hidden.length ? TATextSpans.scan(masked, policy) : first;
-        if (blocks.spills.length)
+        // Dialogue can be counted, but its literal tags are never boundaries.
+        const region = !hidden.length && policy.quotes ? scan : TATextSpans.scan(mask(neutral, hidden), policy);
+        if (limited)
             region.limited = true;
-        // Recheck unmatched openers after isolating complete blocks. A broken
-        // quote in an earlier block may have hidden the real dialogue boundary.
-        if (unfinished.length) {
-            const { prose } = policy.quotes ? region : TATextSpans.scan(masked, { tags, quotes: true });
-            let index = 0;
-            for (const start of unfinished) {
-                while (index < prose.length && prose[index].end <= start)
-                    index++;
-                if (index === prose.length || prose[index].start > start)
-                    continue;
-                while (hidden.length && hidden.at(-1).start > start)
-                    hidden.pop();
-                hidden.push({ start, end: source.length });
-                break;
-            }
-        }
         return { region, hidden };
     }
     function* proseRanges(region, hidden) {

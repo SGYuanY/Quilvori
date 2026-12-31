@@ -89,7 +89,14 @@ test('private envelopes never contribute matches or context, even across fences,
         assert.deepEqual(report.hits.map(({start})=>start),[0,closed.lastIndexOf('呼吸一滞')],closed);
         assert.ok(report.hits[0].prose.end<=before.length);
         assert.ok(report.hits[1].prose.start>=closed.length-after.length);
-        assert.equal(radar.scan(before+block+after,{ignoreQuotes:false}).total,1,block);
+        const partial=before+block+after;
+        if(tag==='invoke' && body.startsWith('<invoke name=')){
+          // A single real close ends the outer block if the named call
+          // has no second close. Check the genuinely truncated form too.
+          const fallback=radar.scan(partial,{ignoreQuotes:false});
+          assert.deepEqual(fallback.hits.map(h=>h.start),[0,partial.lastIndexOf('瞳孔骤缩'),partial.lastIndexOf('呼吸一滞')]);
+          assert.equal(radar.scan(partial.replace('</invoke>',''),{ignoreQuotes:false}).total,1,block);
+        }else assert.equal(radar.scan(partial,{ignoreQuotes:false}).total,1,block);
       }
     }
     assert.equal(radar.scan('<'+tag+' id= 瞳孔骤缩').total,0);
@@ -121,8 +128,97 @@ test('a mentioned tag cannot take over a private or status envelope',()=>{
   checkTail('<invoke><invoke name="x">心头一紧</invoke>呼吸一滞</invoke>','瞳孔骤缩',['瞳孔骤缩']);
   for(const tag of ['think','tool_call','status']){
     const open='<'+tag+'>',close='</'+tag+'>';
-    checkTail(open+open+'心头一紧'+close+'呼吸一滞'+close,'瞳孔骤缩',['瞳孔骤缩']);
+    checkTail(open+open+'心头一紧'+close,'呼吸一滞'+close+'瞳孔骤缩',['呼吸一滞','瞳孔骤缩']);
     checkTail(open+'mention '+open+close,'瞳孔骤缩'+open+'心头一紧'+close+'呼吸一滞',['瞳孔骤缩','呼吸一滞']);
+  }
+});
+
+function checkPublic(source,ignoreQuotes=true,expected=['瞳孔骤缩','呼吸一滞']){
+  const report=radar.scan(source,{ignoreQuotes,customTerms:['secret','second','code','foo']});
+  assert.equal(report.limited,false,source);
+  assert.deepEqual(report.hits.map(h=>source.slice(h.start,h.end)),expected,source);
+  for(const [i,hit] of report.hits.entries()){
+    const start=source.indexOf(expected[i]);
+    assert.deepEqual([hit.start,hit.end],[start,start+expected[i].length],source);
+    assert.ok(hit.prose.start<=hit.start && hit.end<=hit.prose.end,source);
+    assert.doesNotMatch(source.slice(hit.prose.start,hit.prose.end),/心头一紧|secret|second|code|foo|broken|unclosed/,source);
+  }
+  return report;
+}
+
+test('dialogue scanning never turns a quoted tag into a protocol boundary',()=>{
+  for(const tag of ['think','status','tool_call']){
+    const open='<'+tag+'>',close='</'+tag+'>',real=open+'secret'+close;
+    for(const dialogue of [open,close,'use '+open+' to think','close with '+close,open+'example'+close]){
+      for(const ignore of [true,false]){
+        checkPublic('"'+dialogue+'" 瞳孔骤缩 呼吸一滞',ignore);
+        checkPublic('She said "'+dialogue+'" 瞳孔骤缩 '+real+' 呼吸一滞',ignore);
+        checkPublic('🌙「'+dialogue+'」\r\n瞳孔骤缩 呼吸一滞',ignore);
+      }
+    }
+    const quoted='She said "use '+open+'瞳孔骤缩'+close+'" 呼吸一滞';
+    checkPublic(quoted,false);
+    checkPublic(quoted,true,['呼吸一滞']);
+    checkPublic('“'+open+'瞳孔骤缩'+close+'” '+real+' 呼吸一滞',false);
+  }
+});
+
+test('bare same-name mentions cannot borrow a later stray or protected close',()=>{
+  for(const line of ['She said "close with </think>."','[InitVar]</think>[/InitVar]',
+    '[mvu_update]</think>[/mvu_update]','---\ntag: </think>\n---','</think>',
+    '[{"op":"add","path":"/x","value":"</think>"}]']){
+    const source='<think>Think about <think> tag?</think>\n瞳孔骤缩\n'+line+'\n呼吸一滞';
+    for(const ignore of [true,false])checkPublic(source,ignore);
+  }
+  checkPublic('<think>mention <think></think> 瞳孔骤缩 "</think>" 呼吸一滞',false);
+  checkTail('<invoke><invoke name="x">unclosed</invoke>',' 瞳孔骤缩',['瞳孔骤缩']);
+  checkPublic('<invoke><invoke name="x">secret</invoke> 瞳孔骤缩 <think>心头一紧</think> 呼吸一滞');
+  checkPublic('<invoke><invoke name="x">secret</invoke> 瞳孔骤缩 "close </invoke>" 呼吸一滞',false);
+  checkTail('<think><invoke name="x">心头一紧</invoke>呼吸一滞</think>','瞳孔骤缩',['瞳孔骤缩']);
+});
+
+test('a private literal cannot use the delimiters of real prose or a later tool call',()=>{
+  const tick='\x60',fence=tick.repeat(3);
+  const cases=[
+    'check '+tick+'broken</think> 瞳孔骤缩 '+tick+'foo'+tick+' 呼吸一滞',
+    'check '+tick+'broken</think> 瞳孔骤缩 '+tick+'foo'+tick+' <think>second</think> 呼吸一滞',
+    'check '+tick+'broken</think> 瞳孔骤缩 '+tick+'foo <think>'+tick+' 呼吸一滞',
+    'check '+tick+'broken</think> 瞳孔骤缩 '+tick+'foo'+tick+' 呼吸一滞 '+tick+'more <status>'+tick,
+    '<% broken</think>\n瞳孔骤缩 <% x %> 呼吸一滞',
+    'broken {{x</think>\n瞳孔骤缩\n<tool_call>y}} 心头一紧</tool_call>\n呼吸一滞',
+    'broken '+tick+'x</think> 瞳孔骤缩 <tool_call>y'+tick+' 心头一紧</tool_call> 呼吸一滞',
+    '\n~~~js\nbroken\n</think>\n瞳孔骤缩\n<tool_call>\n~~~\n心头一紧</tool_call>\n呼吸一滞',
+  ];
+  for(const mark of [fence,'~~~'])for(const info of ['js','']){
+    cases.push('\n'+mark+info+'\nunclosed\n</think>\n瞳孔骤缩\n'+mark+info+'\ncode\n'+mark+'\n呼吸一滞');
+  }
+  for(const example of cases){
+    checkPublic('<think>'+example);
+    checkPublic('🌙<think id="1">'+example.replaceAll('\n','\r\n'),false);
+    checkPublic('<tool_response>'+example.replace('</think>','</tool_response>'));
+  }
+});
+
+test('complete literals inside private blocks still protect example closes and truncated tails',()=>{
+  for(const literal of ['\x60</think>\x60','\x60\x60</think>\x60\x60','\n~~~js\n</think>\n~~~\n',
+    '\n\x60\x60\x60\n</think>\n\x60\x60\x60\n','<% x="</think>" %>','{{// </think>}}']){
+    const privateText='<think>'+literal+'心头一紧';
+    for(const example of ['\x60foo\x60','\n~~~js\ncode\n~~~\n','<% x %>']){
+      const tail=' 瞳孔骤缩 '+example+' 呼吸一滞';
+      checkPublic(privateText+'</think>'+tail);
+      checkPublic(privateText+tail,true,[]);
+    }
+  }
+});
+
+test('a later independent tool call does not turn a private example into a bridge',()=>{
+  for(const example of ['\x60</think> <tool_call>\x60','\x60</think>\x60 心头一紧 \x60<tool_call>\x60',
+    '"</think>"','"{{user}}</think>"','"close with </think>."']){
+    const prefix='<think>check '+example+' secret</think>';
+    const source=prefix+' 瞳孔骤缩 <tool_call>心头一紧</tool_call> 呼吸一滞';
+    for(const ignore of [true,false]){
+      assert.ok(checkPublic(source,ignore).hits[0].prose.start>=prefix.length,source);
+    }
   }
 });
 
