@@ -317,8 +317,7 @@
           const {key,id,kind,locked,protection}=change;
           const selected=protection?'':locked?'local':kind==='conflict'?'':kind;
           const options=[['',t('请选择')],['local',t('保留本地')]];
-          if(!locked && protection!=='anchor' && !(protection && change.disk===undefined))
-            options.push(['disk',t('采用磁盘')]);
+          if(compare.canUseDisk(change))options.push(['disk',t('采用磁盘')]);
           const choice=menu('choice',options,selected);
           choice.dataset.cpChange=key;choice.disabled=locked && !protection;
           if(selected)choices[key]=selected;
@@ -328,7 +327,8 @@
             diff(change.local,change.disk));
           if(change.base!==undefined)detail.append(info('共同基线'),raw('pre',JSON.stringify(change.base,null,2)));
           if(protection)changes.append(info(protection==='anchor'?'私密块原位置已失效，请保留本地或重新定位后比对。':
-            protection==='omitted'?'磁盘包含本地导出时排除的字段，请确认保留哪个版本。':
+            protection==='relocated'?'私密块已重新定位。请核对新位置和磁盘变更，再选择保留哪个版本。':
+            protection==='omitted'?'采用磁盘可能丢失本地导出时排除的字段，请确认保留哪个版本。':
             protection==='visibility'?'不送模标记发生变化，请确认要保留的版本。':'磁盘与私密块标识冲突，请核对正文和顺序。'));
           changes.append(row(detail,choice,locked?badge(t('已锁定'),'warn'):null));
         }

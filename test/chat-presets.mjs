@@ -513,6 +513,29 @@ test('native sharing hides private IDs in all scopes and flags copied, grouped a
   assert.deepEqual(plain(restored.workState.chatPresetHistory.snapshots[0].value),preset);
 });
 
+for(const body of ['0','1','a','normal','TODO','1234567','12345678','短秘密','四字私密','private\r\n"paragraph"'])
+  test('safe sharing distinguishes private copies from public fields and array indices for '+JSON.stringify(body),()=>{
+    const prompt={identifier:'00',name:body,role:'system',content:'Public',marker:false,enabled:true,
+      system_prompt:true,forbid_overrides:false,injection_position:0,injection_depth:1,injection_order:10,
+      injection_trigger:['normal']};
+    const kept={regex_scripts:[{name:'normal mode',findRegex:'a{0,1}'},{name:'TODO item'}],
+      baibaiToolkit:{regexGroups:[[0,1],['00']]},unrelated:[{normalCase:true}]};
+    const embedded='prefix '+body+' suffix',escaped=JSON.stringify({body});
+    const {preset}=presets.importNativePreset({wi_format:'{0}',new_chat_prompt:'Start a normal chat. TODO 1',
+      extensions:{...kept,exact:['  '+body+'  '],keyCopy:{[body]:true},embedded,escaped,embeddedKey:{[embedded]:1},
+        quilvori_preset_ui:{version:1,groups:[{members:[0]}]}},
+      prompts:[{identifier:'0',content:body},prompt],prompt_order:[{character_id:0,order:[{identifier:0},{identifier:'00'}]}]});
+    preset.meta.noSendIdentifiers=[0];
+    const safe=presets.exportNativePreset(preset,{excludeUnsafeExtensions:true});
+    assert.equal(safe.wi_format,'{0}');
+    assert.equal(safe.new_chat_prompt,'Start a normal chat. TODO 1');
+    assert.deepEqual(safe.prompts,[prompt]);
+    assert.deepEqual(safe.extensions,Buffer.byteLength(body)>=8?kept:{...kept,embedded,escaped,embeddedKey:{[embedded]:1}});
+    const removed=presets.inspectExportPrivacy(preset).removed;
+    assert.equal(removed.find(r=>r.key==='quilvori_preset_ui').reason,'private_reference');
+    assert.ok(removed.filter(r=>r.key!=='quilvori_preset_ui').every(r=>r.reason==='private_copy'));
+  });
+
 test('private inspection recognizes embedded JSON copies and keeps unrelated group and version numbers',()=>{
   const body='private\n"paragraph"',group={version:1,groups:[{id:0,identifiers:['00']}]};
   const {preset}=presets.importNativePreset({extensions:{quilvori_preset_ui:group,copy:JSON.stringify({body})},

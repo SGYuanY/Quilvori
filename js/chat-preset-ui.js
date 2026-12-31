@@ -3,7 +3,8 @@
   if(!root.TAI18n)return;
   const languages=['zh','en','ja','ru','ko','th'];
   const phrases={
-    '磁盘包含本地导出时排除的字段，请确认保留哪个版本。':['磁盘包含本地导出时排除的字段，请确认保留哪个版本。','The disk copy includes fields omitted from export. Choose which version to keep.','出力時に除外した項目がディスクにあります。保持する版を選んでください。','На диске есть поля, исключённые при экспорте. Выберите версию для сохранения.','내보낼 때 제외한 필드가 디스크에 있습니다. 유지할 버전을 선택하세요.','สำเนาบนดิสก์มีช่องที่ถูกตัดออกเมื่อส่งออก เลือกฉบับที่จะเก็บ'],
+    '私密块已重新定位。请核对新位置和磁盘变更，再选择保留哪个版本。':["私密块已重新定位。请核对新位置和磁盘变更，再选择保留哪个版本。","The private block has moved. Check its new position and the changes on disk, then choose which version to keep.","非公開ブロックの位置が変わりました。新しい位置とディスク上の変更を確認し、保持する版を選んでください。","Приватный блок перемещён. Проверьте его новое положение и изменения на диске, затем выберите версию для сохранения.","비공개 블록의 위치가 바뀌었습니다. 새 위치와 디스크의 변경 사항을 확인한 뒤 유지할 버전을 선택하세요.","ย้ายบล็อกส่วนตัวแล้ว ตรวจสอบตำแหน่งใหม่และการเปลี่ยนแปลงบนดิสก์ แล้วเลือกฉบับที่จะเก็บ"],
+    '采用磁盘可能丢失本地导出时排除的字段，请确认保留哪个版本。':['采用磁盘可能丢失本地导出时排除的字段，请确认保留哪个版本。','Using the disk copy may discard fields omitted from export. Choose which version to keep.','ディスク版を使うと、出力時に除外した項目が失われる可能性があります。保持する版を選んでください。','При выборе версии с диска могут потеряться поля, исключённые при экспорте. Выберите версию для сохранения.','디스크 버전을 사용하면 내보낼 때 제외한 필드가 사라질 수 있습니다. 유지할 버전을 선택하세요.','หากใช้ฉบับบนดิสก์ ช่องที่ตัดออกตอนส่งออกอาจหายไป โปรดเลือกฉบับที่จะเก็บ'],
     '酒馆助手脚本':["酒馆助手脚本","Tavern Helper script","Tavern Helper スクリプト","Скрипт Tavern Helper","Tavern Helper 스크립트","สคริปต์ Tavern Helper"],
     '这是独立脚本，未保存或执行。请在酒馆助手的脚本库中导入原文件，仅启用可信脚本。':["这是独立脚本，未保存或执行。请在酒馆助手的脚本库中导入原文件，仅启用可信脚本。","This standalone script was not saved or run. Import the original file in the Tavern Helper script library. Only enable scripts you trust.","単体スクリプトです。保存も実行もしていません。元ファイルは Tavern Helper のスクリプトライブラリで読み込み、信頼できるものだけを有効にしてください。","Это отдельный скрипт. Он не сохранён и не запущен. Импортируйте исходный файл в библиотеке скриптов Tavern Helper. Включайте только проверенные скрипты.","독립 스크립트입니다. 저장하거나 실행하지 않았습니다. Tavern Helper 스크립트 라이브러리에서 원본을 가져오고 신뢰하는 스크립트만 켜세요.","นี่คือสคริปต์แยก แอปไม่ได้บันทึกหรือเรียกใช้ ให้นำเข้าไฟล์ต้นฉบับในคลังสคริปต์ของ Tavern Helper และเปิดใช้เฉพาะสคริปต์ที่เชื่อถือได้"],
     '纯净提取原生规则':["纯净提取原生规则","Import without scripts","スクリプトを除いて読み込む","Импорт без скриптов","스크립트 없이 가져오기","นำเข้าโดยไม่รวมสคริปต์"],
@@ -1399,8 +1400,7 @@
           const {key,id,kind,locked,protection}=change;
           const selected=protection?'':locked?'local':kind==='conflict'?'':kind;
           const options=[['',t('请选择')],['local',t('保留本地')]];
-          if(!locked && protection!=='anchor' && !(protection && change.disk===undefined))
-            options.push(['disk',t('采用磁盘')]);
+          if(compare.canUseDisk(change))options.push(['disk',t('采用磁盘')]);
           const choice=menu('choice',options,selected);
           choice.dataset.cpChange=key;choice.disabled=locked && !protection;
           if(selected)choices[key]=selected;
@@ -1410,7 +1410,8 @@
             diff(change.local,change.disk));
           if(change.base!==undefined)detail.append(info('共同基线'),raw('pre',JSON.stringify(change.base,null,2)));
           if(protection)changes.append(info(protection==='anchor'?'私密块原位置已失效，请保留本地或重新定位后比对。':
-            protection==='omitted'?'磁盘包含本地导出时排除的字段，请确认保留哪个版本。':
+            protection==='relocated'?'私密块已重新定位。请核对新位置和磁盘变更，再选择保留哪个版本。':
+            protection==='omitted'?'采用磁盘可能丢失本地导出时排除的字段，请确认保留哪个版本。':
             protection==='visibility'?'不送模标记发生变化，请确认要保留的版本。':'磁盘与私密块标识冲突，请核对正文和顺序。'));
           changes.append(row(detail,choice,locked?badge(t('已锁定'),'warn'):null));
         }

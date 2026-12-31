@@ -446,6 +446,51 @@ app.whenReady().then(async()=>{
   await act('export');await click(field('strip-scripts'));await finish('export-confirm');
   assert.deepEqual(await run(()=>presetDownloads.at(-1).data.extensions),{regex_scripts:[{id:'keep'}],vendor:[0]});
   console.log('Verified explicit consent, public baseline and private round trip, standalone script isolation and both import modes.');
+  const blocks=[{identifier:'P',content:'normal'},{identifier:'A',content:'First'},
+    {identifier:'B',name:'normal',content:'Last',injection_trigger:['normal']}];
+  const sequence=[{identifier:'P',enabled:false,vendor:42},{identifier:'A'},{identifier:'B',vendor:'normal'}];
+  await setFile({prompts:blocks,prompt_order:[{character_id:100001,order:sequence}],
+    extensions:{regex_scripts:[{name:'normal mode'}]}},'Anchors.json');
+  await act('import');await present(button('import-confirm'));await finish('import-confirm');
+  await click('[data-cp-block=P]');await click(field('noSendIdentifiers'));await act('save');await saved();
+  await act('sync');await present(button('browse'));await act('browse');await dialogIdle();
+  await edit(field('filename'),'Anchors.json');await act('plan-create');await dialogIdle();
+  await act('write');await dialogIdle();await present(button('rollback'));
+  const anchorFile=path.join(dir,'Anchors.json'),publicDoc=JSON.parse((await fs.readFile(anchorFile,'utf8')).replace(/^\uFEFF/,''));
+  assert.deepEqual(publicDoc.prompts,blocks.slice(1));
+  assert.deepEqual(publicDoc.extensions.regex_scripts,[{name:'normal mode'}]);
+  assert.deepEqual(publicDoc.prompt_order[0].order,[{identifier:'A'},{identifier:'B'}]);
+  publicDoc.prompts.shift();publicDoc.prompt_order[0].order.shift();
+  await fs.writeFile(anchorFile,JSON.stringify(publicDoc));
+  const decisions=()=>run(()=>Array.from(document.querySelectorAll('[data-cp-change]'),
+    s=>[s.dataset.cpChange,s.value,!!s.querySelector('option[value=disk]')]));
+  const keys=['prompts/A','prompt_order/100001'];
+  await act('pull');await dialogIdle();
+  assert.deepEqual(await decisions(),keys.map(key=>[key,'',false]));
+  await finish('close');
+  for(let i=0;i<2;i++)await click('[data-cp-block=P] + .cp-move-group [data-cp=down]');
+  await act('save');await saved();
+  const pullAnchors=async()=>{
+    await act('sync');await present(button('connect'));await act('connect');await dialogIdle();
+    await act('pull');await dialogIdle();
+  };
+  await pullAnchors();
+  assert.deepEqual(await decisions(),keys.map(key=>[key,'',true]));
+  assert.match(await run(()=>document.querySelector('.cp-dialog').textContent),/私密块已重新定位/);
+  for(const key of keys)await edit('[data-cp-change="'+key+'"]','disk');
+  await finish('merge');
+  const restored=await current();
+  assert.deepEqual(restored.prompts,[blocks[0],blocks[2]]);
+  assert.deepEqual(restored.prompt_order[0].order,[sequence[2],sequence[0]]);
+  assert.deepEqual(restored.meta.noSendIdentifiers,['P']);
+  publicDoc.prompt_order[0].order[0].vendor='external';
+  await fs.writeFile(anchorFile,JSON.stringify(publicDoc));
+  await pullAnchors();
+  assert.deepEqual(await decisions(),[[keys[1],'',true]]);
+  assert.match(await run(()=>document.querySelector('.cp-dialog').textContent),/采用磁盘可能丢失本地导出时排除的字段/);
+  await edit('[data-cp-change="prompt_order/100001"]','local');await finish('merge');
+  assert.deepEqual(await current(),restored);
+  console.log('Verified safe write, blocked deletion, editor relocation and explicit conflicts on protected row fields.');
   api.detach();
   assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
   console.log('Native preset UI passed. External requests 0, console and CSP errors 0.');

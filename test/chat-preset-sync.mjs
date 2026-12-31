@@ -224,6 +224,115 @@ test('a safe write and pull preserves adjacent private entries and anchors in ev
   assert.deepEqual(local,original);
 });
 
+test('a deleted anchor needs explicit confirmation after the private row moves to a surviving anchor',()=>{
+  const {preset:local}=core.importNativePreset({prompts:[{identifier:'P',content:'private text'},{identifier:'A'},{identifier:'B'}],
+    prompt_order:[{character_id:100001,order:[{identifier:'P',enabled:false,vendor:42},{identifier:'A'},{identifier:'B'}]}]});
+  local.meta.noSendIdentifiers=['P'];
+  const binding=sync.binding(local,safe(local)),disk=structuredClone(binding.base);
+  disk.prompts.shift();disk.prompt_order[0].order.shift();
+  const compare=()=>sync.plan(local,disk,binding.base,binding);
+  const keep={'prompts/A':'local','prompt_order/100001':'local'},accept={'prompts/A':'disk','prompt_order/100001':'disk'};
+  const blocked=compare();
+  assert.deepEqual(blocked.changes.map(c=>[c.key,c.kind,c.protection]),Object.keys(keep).map(k=>[k,'conflict','anchor']));
+  for(const key of Object.keys(keep))
+    assert.throws(()=>sync.merge(blocked,{...keep,[key]:'disk'}),{code:'sync.unresolved'});
+  const order=local.prompt_order[0].order;
+  order.push(order.shift());
+  const before=structuredClone({local,disk,binding}),moved=compare();
+  assert.deepEqual(moved.changes.map(c=>[c.key,c.kind]),Object.keys(keep).map(k=>[k,'conflict']));
+  assert.ok(moved.changes.every(c=>c.protection==='relocated' && sync.canUseDisk(c)));
+  for(const choices of [{},{'prompts/A':'disk'},{'prompt_order/100001':'disk'}])
+    assert.throws(()=>sync.merge(moved,choices),{code:'sync.unresolved'});
+  assert.deepEqual(sync.merge(moved,keep),local);
+  const merged=sync.merge(moved,accept);
+  assert.deepEqual(merged.prompts,[local.prompts[0],local.prompts[2]]);
+  assert.deepEqual(merged.prompt_order[0].order,[order[1],order[2]]);
+  assert.deepEqual(merged.meta.noSendIdentifiers,['P']);
+  assert.deepEqual(safe(merged),core.exportNativePreset(disk));
+  assert.deepEqual({local,disk,binding},before);
+  local.meta.lockedIdentifiers=['A'];
+  assert.throws(()=>sync.merge(compare(),accept),{code:'chatPreset.locked'});
+  local.meta.lockedIdentifiers=[];
+  for(const damage of [doc=>doc.prompts.pop(),doc=>doc.prompt_order[0].order.push({identifier:'B'})]){
+    const copy=structuredClone(disk);
+    damage(copy);
+    const unsafe=sync.plan(local,copy,binding.base,binding);
+    assert.equal(unsafe.changes.find(c=>c.section==='prompt_order').protection,'anchor');
+    assert.throws(()=>sync.merge(unsafe,accept),{code:'sync.unresolved'});
+  }
+});
+
+test('a shared definition stays protected until the last dependent scope has a safe anchor',()=>{
+  const local=original();
+  local.prompts.push({identifier:'P',content:'private'});
+  local.meta.noSendIdentifiers=['P'];
+  for(const scope of local.prompt_order)scope.order=[{identifier:'P'},{identifier:0},{identifier:'00'}];
+  const binding=sync.binding(local,safe(local)),disk=structuredClone(binding.base);
+  disk.prompts.shift();
+  for(const scope of disk.prompt_order)scope.order.shift();
+  const choices={'prompts/0':'disk','prompt_order/0':'local','prompt_order/00':'disk'};
+  for(const scope of [...local.prompt_order].reverse()){
+    scope.order.push(scope.order.shift());
+    const preview=sync.plan(local,disk,binding.base,binding);
+    if(scope.character_id==='00'){
+      assert.equal(preview.changes.find(c=>c.key==='prompts/0').protection,'anchor');
+      assert.throws(()=>sync.merge(preview,choices),{code:'sync.unresolved'});
+    }else{
+      const merged=sync.merge(preview,{...choices,'prompt_order/0':'disk'});
+      for(const item of merged.prompt_order)assert.deepEqual(item.order.map(r=>r.identifier),['00','P']);
+    }
+  }
+});
+
+test('an excluded order row field colliding on disk needs a choice in that scope, even after reordering',()=>{
+  const local=original(),secret='SECRET_PRIVATE_BLOCK_XYZ_12345';
+  local.prompts.push({identifier:'P',content:secret});
+  local.meta.noSendIdentifiers=['P'];
+  local.prompt_order[0].order[0].vendor=secret;
+  const binding=sync.binding(local,safe(local)),disk=structuredClone(binding.base);
+  assert.ok(!Object.hasOwn(disk.prompt_order[0].order[0],'vendor'));
+  const scope=disk.prompt_order[0],key='prompt_order/0';
+  scope.character_id='0';
+  scope.order.reverse();
+  scope.order[1].identifier=0;
+  scope.order[0].vendor='different ID';
+  disk.prompt_order[1].order.push({identifier:0,vendor:'different scope'});
+  const compare=()=>sync.plan(local,disk,binding.base,binding);
+  assert.ok(compare().changes.every(c=>c.kind==='disk'));
+  assert.deepEqual(sync.merge(compare()).prompt_order[0].order,[scope.order[0],{identifier:0,vendor:secret}]);
+  for(const value of ['EXTERNAL_VENDOR_VALUE',null]){
+    scope.order[1].vendor=value;
+    const preview=compare(),change=preview.changes.find(c=>c.key===key);
+    assert.equal(change.kind,'conflict');assert.equal(change.protection,'omitted');
+    assert.throws(()=>sync.merge(preview),{code:'sync.unresolved'});
+    assert.deepEqual(sync.merge(preview,{[key]:'local'}).prompt_order,[local.prompt_order[0],disk.prompt_order[1]]);
+    assert.deepEqual(sync.merge(preview,{[key]:'disk'}).prompt_order,disk.prompt_order);
+  }
+  for(const rows of [[],[{identifier:0},{identifier:'0'}]]){
+    scope.order=[{identifier:'00'},...rows];
+    const preview=compare();
+    assert.equal(preview.changes.find(c=>c.key===key).protection,'omitted');
+    assert.deepEqual(sync.merge(preview,{[key]:'local'}).prompt_order[0],local.prompt_order[0]);
+    assert.deepEqual(sync.merge(preview,{[key]:'disk'}).prompt_order[0],scope);
+  }
+});
+
+test('duplicate public IDs do not copy a private extension to a sibling row when keeping local order',()=>{
+  const local=original(),secret='PRIVATE_ROW_VALUE';
+  local.prompts.push({identifier:'P',content:secret});
+  local.meta.noSendIdentifiers=['P'];
+  const scope=local.prompt_order[0];
+  scope.order[0].vendor=secret;
+  scope.order.push({identifier:0,enabled:false});
+  const binding=sync.binding(local,safe(local)),disk=structuredClone(binding.base);
+  assert.deepEqual(sync.merge(sync.plan(local,disk,binding.base,binding)),local);
+  disk.prompt_order[0].order.pop();
+  const preview=sync.plan(local,disk,binding.base,binding);
+  assert.equal(preview.changes[0].protection,'omitted');
+  assert.deepEqual(sync.merge(preview,{'prompt_order/0':'local'}),local);
+  assert.deepEqual(sync.merge(preview,{'prompt_order/0':'disk'}).prompt_order,disk.prompt_order);
+});
+
 test('missing anchors, removed scopes, disk re-use and visibility changes require explicit resolution',()=>{
   const local=privatePreset(),binding=sync.binding(local,safe(local));
   for(const [key,mutate] of [

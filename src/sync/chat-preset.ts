@@ -6,7 +6,7 @@ namespace TAChatPresetSync {
   type Section='rawParams'|'prompts'|'prompt_order';
   type Side='local'|'disk';
   type Change={key:string;section:Section;id:Id;kind:Side|'conflict';local:unknown;disk:unknown;base:unknown;locked:boolean;
-    protection?:'visibility'|'private'|'anchor'|'omitted'};
+    protection?:'visibility'|'private'|'anchor'|'relocated'|'omitted'};
   const {sameId,valid}=TAChatPresets;
   function check(value:unknown,code='chatPreset.invalid'):asserts value{
     if(!value)throw Object.assign(Error(code),{code});
@@ -38,6 +38,9 @@ namespace TAChatPresetSync {
   type Policy={projectionVersion?:number;excluded?:{identifiers:Id[];anchors:Anchor[]};
     privateIdentifiers?:Id[];includePrivate?:boolean;stripScripts?:boolean};
   const contains=(ids:Id[],id:Id)=>ids.some(key=>sameId(key,id));
+  export function canUseDisk({locked,protection,disk}:Change){
+    return !locked && protection!=='anchor' && (!protection || protection==='relocated' || disk!==undefined);
+  }
   function anchors(doc:Document){
     const hidden=new Set(doc.meta.noSendIdentifiers.map(String)),rows:Anchor[]=[];
     for(const scope of doc.prompt_order){
@@ -91,6 +94,33 @@ namespace TAChatPresetSync {
     for(const {index,row} of insertions.reverse().sort((a,b)=>b.index-a.index))order.splice(index,0,row);
     return {...incoming,order};
   }
+  // Only the current anchors locate the private rows. Losing a previous anchor
+  // still requires confirmation, even if the new location is unambiguous.
+  function anchorConflicts(local:Document,disk:Document,base:Document|null,refs:Anchor[],saved:Anchor[]){
+    type Reason='anchor'|'relocated';
+    const prompts=new Map<string,Reason>(),scopes=new Map<string,Reason>();
+    if(!refs.length)return {prompts,scopes};
+    const deleted=new Set([...local.prompts,...(base?.prompts ?? [])].map(p=>String(p.identifier)));
+    for(const p of disk.prompts)deleted.delete(String(p.identifier));
+    const neighbors=(rows:Anchor[])=>rows.flatMap(r=>[r.before,r.after]).filter(TAChatPresets.isId).map(String);
+    for(const scope of local.prompt_order){
+      const id=String(scope.character_id),here=refs.filter(r=>sameId(r.scopeId,id));
+      if(!here.length)continue;
+      const current=neighbors(here);
+      const previous=neighbors(saved.filter(a=>sameId(a.scopeId,id) && here.some(r=>sameId(r.identifier,a.identifier))));
+      const destination=disk.prompt_order.find(s=>sameId(s.character_id,id));
+      const present=new Set(destination?.order.map(r=>String(r.identifier)));
+      const missing=(key:string)=>deleted.has(key) || !present.has(key);
+      const currentLost=current.some(missing);
+      if(!currentLost && !previous.some(missing))continue;
+      const reason=currentLost || !reinsert(scope,destination,here)?'anchor':'relocated';
+      scopes.set(id,reason);
+      // A definition may still be required in a different scope.
+      for(const key of [...current,...previous])
+        if(deleted.has(key) && prompts.get(key)!=='anchor')prompts.set(key,reason);
+    }
+    return {prompts,scopes};
+  }
   type Fields=Record<string,unknown>;
   const record=(v:unknown):v is Fields=>v!==null && typeof v==='object' && !Array.isArray(v);
   // Restore only keys deliberately absent from the public projection. A vendor
@@ -104,6 +134,29 @@ namespace TAChatPresetSync {
     if(visible===undefined)return true;
     if(!record(local) || !record(visible))return false;
     return Object.keys(local).some(k=>!Object.hasOwn(visible,k) && (!record(disk) || Object.hasOwn(disk,k)));
+  }
+  // Projection only removes rows and fields. Walk that subsequence in order,
+  // then match a possibly reordered disk row by its unique ID within the scope.
+  function* excludedRows(local:TAChatPresets.Scope,visible:TAChatPresets.Scope,next:TAChatPresets.Scope|undefined){
+    const targets=new Map<string,TAChatPresets.Scope['order'][number]|undefined>();
+    for(const row of next?.order ?? []){
+      const id=String(row.identifier);
+      targets.set(id,targets.has(id)?undefined:row);
+    }
+    const seen=new Set<string>();
+    for(const row of visible.order){
+      const id=String(row.identifier);
+      if(seen.has(id))targets.delete(id);
+      seen.add(id);
+    }
+    let i=0;
+    for(const row of local.order){
+      const shown=visible.order[i];
+      if(!shown || !sameId(row.identifier,shown.identifier))continue;
+      i++;
+      if(Object.keys(row).some(k=>!Object.hasOwn(shown,k)))
+        yield {row,shown,target:targets.get(String(row.identifier))};
+    }
   }
   function preserveExcluded(local:Document,visible:View,result:Document){
     preserveFields(local.rawParams,visible.rawParams,result.rawParams);
@@ -123,10 +176,8 @@ namespace TAChatPresetSync {
       const shown=visible.prompt_order.find(s=>sameId(s.character_id,dst.character_id));
       if(!before || !shown)continue;
       preserveFields(before,shown,dst);
-      for(const row of dst.order){
-        const a=before.order.find(r=>sameId(r.identifier,row.identifier)),b=shown.order.find(r=>sameId(r.identifier,row.identifier));
-        if(a && b)preserveFields(a,b,row);
-      }
+      for(const {row,shown:projected,target} of excludedRows(before,shown,dst))
+        if(target)preserveFields(row,projected,target);
     }
   }
   export function plan(local:Document,disk:Document,base:Document|null=null,options:Policy={}){
@@ -146,22 +197,7 @@ namespace TAChatPresetSync {
     const common=base && base.meta.noSendIdentifiers.length?publicView(base,policy):base;
     const refs=anchors(local),changes:Change[]=[];
     const hasPrompt=(doc:Document|null,id:Id)=>doc?.prompts.some(p=>sameId(p.identifier,id));
-    // The current manuscript owns the private text. The receipt also detects
-    // a lost original anchor when the author moved that block since export.
-    const saved=excluded?.anchors.filter(a=>refs.some(r=>sameId(a.scopeId,r.scopeId) && sameId(a.identifier,r.identifier))) ?? [];
-    const lost=new Set<string>(),invalidScopes=new Set<string>();
-    for(const ref of [...refs,...saved]){
-      for(const id of [ref.before,ref.after]){
-        if(id!==null && hasPrompt(base,id) && !hasPrompt(disk,id)){
-          lost.add(String(id));invalidScopes.add(String(ref.scopeId));
-        }
-      }
-    }
-    for(const ref of saved){
-      const order=disk.prompt_order.find(s=>sameId(s.character_id,ref.scopeId))?.order;
-      if(!order || [ref.before,ref.after].some(id=>id!==null && !order.some(r=>sameId(r.identifier,id))))
-        invalidScopes.add(String(ref.scopeId));
-    }
+    const conflicts=anchorConflicts(local,disk,base,refs,excluded?.anchors ?? []);
     for(const section of ['rawParams','prompts','prompt_order'] as const){
       const signature=(value:unknown)=>JSON.stringify(canonical(comparable(section,value)));
       const left=collect(visible,section),right=collect(disk,section),ancestor=common?collect(common,section):new Map<string,unknown>();
@@ -175,14 +211,22 @@ namespace TAChatPresetSync {
           const secret=contains(hidden,id),wasPrivate=contains(prior,id);
           if(secret!==wasPrivate && (wasPrivate || hasPrompt(base,id)))protection='visibility';
           else if(secret && (b!==undefined || includePrivate && c!==undefined) && first!==second)protection='private';
-          else if(lost.has(id))protection='anchor';
+          else protection=conflicts.prompts.get(id);
         }else if(section==='prompt_order'){
-          const here=refs.filter(r=>sameId(r.scopeId,id));
+          const scope=original.get(id) as TAChatPresets.Scope|undefined;
           const destination=b as TAChatPresets.Scope|undefined;
-          if(invalidScopes.has(id) || here.length && first!==second &&
-              !reinsert(original.get(id) as TAChatPresets.Scope,destination,here))protection='anchor';
+          const anchor=conflicts.scopes.get(id);
+          const here=refs.filter(r=>sameId(r.scopeId,id));
+          if(anchor==='anchor' || !anchor && scope && first!==second && here.length &&
+              !reinsert(scope,destination,here))protection='anchor';
           if(!protection && destination?.order.some(r=>contains(hidden,r.identifier)) && first!==second)
             protection='private';
+          if(!protection && scope && scope!==a && first!==second){
+            for(const {row,shown,target} of excludedRows(scope,a as TAChatPresets.Scope,destination)){
+              if(!target || collides(row,shown,target)){protection='omitted';break;}
+            }
+          }
+          if(!protection)protection=anchor;
         }
         if(!protection && first!==second && collides(original.get(id),a,b))protection='omitted';
         if(first===second && !protection)continue;
@@ -197,14 +241,14 @@ namespace TAChatPresetSync {
     const {local,disk,policy,changes}=plan(preview.local,preview.disk,preview.base,preview.policy);
     const result=structuredClone(local),refs=anchors(local);
     for(const change of changes){
-      const {section,id,key,kind,locked,protection}=change;
+      const {section,id,key,kind,locked}=change;
       const choice=Object.hasOwn(choices,key)?choices[key]:locked && kind!=='conflict'?'local':kind;
       check(choice==='local' || choice==='disk','sync.unresolved');
       if(choice==='local')continue;
       check(!locked,'chatPreset.locked');
       // Without a stable location, require local order or a new preview after
       // the user has moved the private rows. Never guess a replacement slot.
-      check(protection!=='anchor' && !(protection && change.disk===undefined),'sync.unresolved');
+      check(canUseDisk(change),'sync.unresolved');
       if(section==='rawParams'){
         if(change.disk===undefined)delete result.rawParams[id];
         else result.rawParams[id]=change.disk;

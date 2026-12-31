@@ -249,28 +249,43 @@ namespace TAChatPresets {
     const hidden=new Set(doc.meta.noSendIdentifiers.map(String));
     if(includePrivate===true || !hidden.size)return {raw,removed};
     const privateRow=(row:{identifier:Id})=>hidden.has(String(row.identifier));
-    const secrets=raw.prompts.filter(privateRow).map(p=>p.content?.trim().replace(/\r\n?/g,'\n')).filter(text).filter(Boolean);
+    const secrets=raw.prompts.filter(privateRow).map(p=>p.content?.trim()).filter(text).filter(Boolean);
     raw.prompts=raw.prompts.filter(p=>!privateRow(p));
     for(const scope of raw.prompt_order)scope.order=scope.order.filter(row=>!privateRow(row));
     if(!excludeUnsafeExtensions)return {raw,removed};
 
-    const variants=new Set(secrets.flatMap(body=>[body,JSON.stringify(body).slice(1,-1)]));
+    // Count the original text, not the JSON escape sequences. Short placeholders
+    // like "0" and "normal" only identify a copy when they fill the entire field.
+    const exact=new Set<string>(),embedded=new Set<string>();
+    const normalize=(s:string)=>s.replace(/\r\n?/g,'\n');
+    const escaped=(s:string)=>JSON.stringify(s).slice(1,-1);
+    for(const secret of secrets){
+      const body=normalize(secret),long=body.length>=8 || new TextEncoder().encode(body).length>=8;
+      const variants=[body,escaped(body)];
+      if(body!==secret)variants.push(escaped(secret));
+      for(const variant of variants){
+        exact.add(variant);
+        if(long)embedded.add(variant);
+      }
+    }
     const copies=(value:string)=>{
-      for(const body of variants)if(value.includes(body))return true;
+      const normalized=normalize(value).trim();
+      if(exact.has(normalized))return true;
+      for(const body of embedded)if(normalized.includes(body))return true;
       return false;
     };
-    const copiedKey=(key:string)=>secrets.some(body=>key===body || body.length>=8 && key.includes(body));
     // Bound inspection per vendor field. Opaque data is never decoded or run.
     function risk(value:unknown,group:boolean,budget:{nodes:number;chars:number},depth=0,reference=false):string|undefined{
       if(--budget.nodes<0 || depth>32)return 'opaque';
       if(reference && isId(value) && hidden.has(String(value)))return 'private_reference';
       if(text(value)){
         if((budget.chars-=value.length)<0 || /^data:|^[A-Za-z\d+/]{512}/i.test(value))return 'opaque';
-        if(copies(value.replace(/\r\n?/g,'\n')))return 'private_copy';
+        if(copies(value))return 'private_copy';
       }else if(value && typeof value==='object'){
+        const array=Array.isArray(value);
         for(const [key,item] of Object.entries(value)){
-          if(copiedKey(key))return 'private_copy';
-          const linked=group && (Array.isArray(value)?reference:
+          if(!array && copies(key))return 'private_copy';
+          const linked=group && (array?reference:
             ['identifiers','identifier','members','enable','disable','promptIds'].includes(key));
           const reason=risk(item,group || key==='quilvori_preset_ui',budget,depth+1,linked);
           if(reason)return reason;
@@ -280,7 +295,7 @@ namespace TAChatPresets {
     function inspect(owner:Fields,path:string,except:string[]){
       for(const [key,value] of Object.entries(owner)){
         if(except.includes(key))continue;
-        const copied=copiedKey(key);
+        const copied=copies(key);
         const reason=copied?'private_copy':scriptKey(key)?'opaque':
           risk(value,key==='quilvori_preset_ui',{nodes:8192,chars:262144});
         if(!reason)continue;
@@ -293,8 +308,8 @@ namespace TAChatPresets {
       inspect(raw.extensions,'$.extensions',[]);
       inspect(raw,'$',['prompts','prompt_order','extensions']);
     }else inspect(raw,'$',['prompts','prompt_order']);
-    raw.prompts.forEach((p,i)=>inspect(p,'$.prompts['+i+']',['identifier','role','content','marker','enabled',
-      'system_prompt','forbid_overrides','injection_position','injection_depth','injection_order']));
+    raw.prompts.forEach((p,i)=>inspect(p,'$.prompts['+i+']',['identifier','name','role','content','marker','enabled',
+      'system_prompt','forbid_overrides','injection_position','injection_depth','injection_order','injection_trigger']));
     raw.prompt_order.forEach((s,i)=>{
       const path='$.prompt_order['+i+']';
       inspect(s,path,['character_id','order']);
