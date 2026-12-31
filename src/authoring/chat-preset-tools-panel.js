@@ -1,7 +1,7 @@
 (function(root){
   'use strict';
   const core=root.TAChatPresets,ops=root.TAChatPresetStitch,compare=root.TAChatPresetSync;
-  const {el,raw,row,group,label,input,menu,info,badge,modal,pick,report,diff,t,ui,lib,has,toggle,prompt,scope,download,sameValue,roleText,scopeLabel,markerName}=
+  const {el,raw,row,group,label,input,menu,info,badge,modal,pick,report,diff,t,ui,lib,has,toggle,prompt,scope,download,exportControls,sameValue,roleText,scopeLabel,markerName}=
     root.TAChatPresetPanel.helpers;
   const titleOf=p=>ops.isMarker(p)?markerName(p):(p.name || String(p.identifier));
   const titleId=p=>titleOf(p)+' · '+p.identifier;
@@ -302,9 +302,9 @@
         binding=value;
       }catch{ui().toast(t('未能保存本机同步基线，请重新读取文件。'),{kind:'warning'});}
     }
-    function differences(disk,base,stripped,verify){
+    function differences(disk,base,stripped,verify,prior){
       ctx.guard();
-      const preview=compare.plan(doc,disk,base),choices=Object.create(null);
+      const preview=compare.plan(doc,disk,base,prior ?? undefined),choices=Object.create(null);
       const changes=el('div','stack'),summary=info('chatPreset.changes',{count:preview.changes.length});
       work.replaceChildren(report(stripped),summary,changes);
       const labels={rawParams:'采样与上下文',prompts:'提示块',prompt_order:'作用域顺序'};
@@ -314,24 +314,30 @@
         if(!rows.length)continue;
         changes.append(el('h3',null,t(title)));
         for(const change of rows){
-          const {key,id,kind,locked}=change;
-          const selected=locked?'local':kind==='conflict'?'':kind;
-          const choice=menu('choice',[['',t('请选择')],['local',t('保留本地')],['disk',t('采用磁盘')]],selected);
-          choice.dataset.cpChange=key;choice.disabled=locked;
+          const {key,id,kind,locked,protection}=change;
+          const selected=protection?'':locked?'local':kind==='conflict'?'':kind;
+          const options=[['',t('请选择')],['local',t('保留本地')]];
+          if(!locked && protection!=='anchor' && !(protection && change.disk===undefined))
+            options.push(['disk',t('采用磁盘')]);
+          const choice=menu('choice',options,selected);
+          choice.dataset.cpChange=key;choice.disabled=locked && !protection;
           if(selected)choices[key]=selected;
           choice.onchange=()=>{choices[key]=choice.value;};
           const detail=el('details','cp-version',el('summary',null,
             badge(t(sides[kind]),kind==='conflict'?'danger':kind==='disk'?'warn':'ok'),' ',raw('strong',id)),
             diff(change.local,change.disk));
           if(change.base!==undefined)detail.append(info('共同基线'),raw('pre',JSON.stringify(change.base,null,2)));
+          if(protection)changes.append(info(protection==='anchor'?'私密块原位置已失效，请保留本地或重新定位后比对。':
+            protection==='omitted'?'磁盘包含本地导出时排除的字段，请确认保留哪个版本。':
+            protection==='visibility'?'不送模标记发生变化，请确认要保留的版本。':'磁盘与私密块标识冲突，请核对正文和顺序。'));
           changes.append(row(detail,choice,locked?badge(t('已锁定'),'warn'):null));
         }
       }
       function merged(){ctx.guard();return compare.merge(preview,choices);}
-      work.append(el('div','cp-dialog-foot',box.button('merge-export','导出合并结果',()=>download(merged())),
+      work.append(el('div','cp-dialog-foot',box.button('merge-export','导出合并结果',()=>download(merged(),ctx.guard)),
         box.button('merge','合并到本地',async()=>{
           const next=merged();
-          const binding=verify && await verify();
+          const binding=verify && await verify(next);
           ctx.guard();box.signal.throwIfAborted();
           if(!sameValue(doc,next))await ctx.commit(next,'比对与同步');
           if(binding)await remember(binding);
@@ -380,11 +386,11 @@
           const file=files.value,read=checked(await bridge.stSyncReadPreset(target,file));
           const disk=core.importNativePreset(read.preset,{id:doc.id}).preset;
           const prior=matches() && file===binding.file?binding:null;
-          differences(disk,prior?.base ?? null,read.stripped,async()=>{
+          differences(disk,prior?.base ?? null,read.stripped,async next=>{
             const current=checked(await bridge.stSyncReadPreset(target,file));
             if(current.revision!==read.revision)throw Error(errors['profile-changed']);
-            return {target,file,base:disk,rollback:prior?.rollback ?? null};
-          });
+            return {target,file,...compare.binding(next,read.preset,prior ?? {}),rollback:prior?.rollback ?? null};
+          },prior);
         }),box.button('plan-overwrite','预览覆盖',()=>planWrite('overwrite'))));
       }
       if(matches() && binding.rollback && binding.rollback===result.last?.revision){
@@ -399,21 +405,35 @@
     }
     async function planWrite(mode){
       ctx.guard();work.replaceChildren();
-      const file=mode==='create'?filename.value.trim():files.value;
-      const read=mode==='overwrite'?checked(await bridge.stSyncReadPreset(target,file)):null;
-      const preset=core.exportNativePreset(doc);
-      const payload={presetFile:file,mode,preset,...(read && {expectedHash:read.hash,readRevision:read.revision})};
-      const plan=checked(await bridge.stSyncPlanNativePreset(target,payload));
-      work.append(raw('strong',target.user+' / OpenAI Settings / '+file),
-        info('仅写入此预设，覆盖时保留酒馆本机连接设置。'),report(read?.stripped || []),diff(read?.preset,preset),
-        el('div','cp-dialog-foot',box.button('write','确认写入酒馆',async()=>{
-          ctx.guard();
-          const result=checked(await bridge.stSyncApplyNativePreset(target,payload,{revision:plan.revision}));
-          const rollback=result.count?result.last.revision:matches() && binding.file===file?binding.rollback:null;
-          await remember({target,file,base:doc,rollback});
-          box.notice(t('stSync.synced',{count:result.count}));
-          await inspect(target.user);
-        },true)));
+      const location=target,file=mode==='create'?filename.value.trim():files.value;
+      const preview=el('div','stack');
+      const controls=exportControls(doc,()=>preview.replaceChildren(box.button('replan','重新预览写入',refresh,true)));
+      work.append(raw('strong',location.user+' / OpenAI Settings / '+file),controls.panel,preview);
+      async function refresh(){
+        ctx.guard();
+        const options=controls.options(),preset=core.exportNativePreset(doc,options);
+        const read=mode==='overwrite'?checked(await bridge.stSyncReadPreset(location,file)):null;
+        const payload={presetFile:file,mode,preset,...(read && {expectedHash:read.hash,readRevision:read.revision})};
+        const plan=checked(await bridge.stSyncPlanNativePreset(location,payload));
+        box.signal.throwIfAborted();
+        preview.replaceChildren(info('仅写入此预设，覆盖时保留酒馆本机连接设置。'),report(read?.stripped || []),
+          diff(read?.preset,preset),el('div','cp-dialog-foot',box.button('write','确认写入酒馆',async()=>{
+            ctx.guard();
+            if(!preview.isConnected || target!==location || !sameValue(controls.options(),options))throw Error('chatPreset.stale');
+            const result=checked(await bridge.stSyncApplyNativePreset(location,payload,{revision:plan.revision}));
+            const rollback=result.count?result.last.revision:matches() && binding.file===file?binding.rollback:null;
+            preview.replaceChildren();
+            const current=await bridge.stSyncReadPreset(location,file).catch(()=>null);
+            if(!current?.ok || current.hash!==result.hash){
+              box.notice(t('已写入，但未能核实磁盘内容。请重新读取，勿重复写入。'));
+              return;
+            }
+            await remember({target:location,file,...compare.binding(doc,current.preset,options),rollback});
+            box.notice(t('stSync.synced',{count:result.count}));
+            await inspect(location.user);
+          },true)));
+      }
+      await refresh();
     }
     path.oninput=reset;
     files.onchange=filename.oninput=()=>work.replaceChildren();

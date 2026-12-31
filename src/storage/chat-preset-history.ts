@@ -21,11 +21,13 @@ namespace TAChatPresetHistory {
     const key='工作状态备份内容无效';
     throw Error((app.TAI18n?.t(key) ?? key)+' (chatPresetHistory)');
   }
-  export function normalize(input:unknown):State {
+  export function normalize(input:unknown,{stored=false}={}):State {
     if(!exact(input,['version','snapshots','limits']) || input.version!==1 ||
        !Array.isArray(input.snapshots) || !Array.isArray(input.limits))invalid();
     const ids=new Set<string>(),limits=new Set<string>();
-    for(const row of input.snapshots){
+    const snapshots=stored?input.snapshots.map(row=>exact(row,['id','presetId','time','reason','label','value'])
+      ? {...row,value:TAChatPresets.stripLegacyCloudFields(row.value)}:row):input.snapshots;
+    for(const row of snapshots){
       if(!exact(row,['id','presetId','time','reason','label','value']) || !isId(row.id) || ids.has(String(row.id)) ||
          !isId(row.presetId) || typeof row.time!=='number' || !Number.isSafeInteger(row.time) || row.time<0 ||
          typeof row.reason!=='string' || typeof row.label!=='string' ||
@@ -39,7 +41,7 @@ namespace TAChatPresetHistory {
         TAChatPresets.hasSensitiveData(row.presetId))invalid();
       limits.add(String(row.presetId));
     }
-    const state=structuredClone(input as State);
+    const state=structuredClone({...input,snapshots} as State);
     state.snapshots.sort((a,b)=>a.time-b.time || (String(a.id)<String(b.id)?-1:1));
     return state;
   }

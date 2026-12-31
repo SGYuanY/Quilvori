@@ -114,6 +114,22 @@ app.whenReady().then(async()=>{
   assert.deepEqual(locked.meta.lockedIdentifiers,[0]);assert.deepEqual(locked.meta.noSendIdentifiers,[0]);
   assert.equal(locked.rawParams.temperature,0.32);
   assert.deepEqual((await snapshots(locked.id)).map(r=>r.value),[imported]);
+  const captureDownloads=()=>run(()=>{window.presetDownloads=[];TAUI.downloadJson=(name,data)=>presetDownloads.push({name,data});});
+  await captureDownloads();
+  await act('export');await present('[data-cp-dialog=export]');
+  assert.equal(await run(()=>document.querySelector('[data-cp-field=include-private]').checked),false);
+  await finish('export-confirm');
+  assert.doesNotMatch(JSON.stringify(await run(()=>presetDownloads)),/PRIVATE_SENTINEL|DEVICE_/);
+  await act('export');await click(field('include-private'));await act('export-confirm');await dialogIdle();
+  assert.equal(await run(()=>presetDownloads.length),1);
+  assert.equal(await run(()=>document.querySelector('.cp-message').hidden),false);
+  await click(field('ack-private'));await finish('export-confirm');
+  assert.equal(await run(()=>presetDownloads[1].data.prompts[0].content),'PRIVATE_SENTINEL');
+  await act('history');await click('.cp-version summary');await act('snapshot-export');
+  await present('[data-cp-dialog=export]');await act('export-confirm');await dialogIdle();
+  assert.equal(await run(()=>presetDownloads.length),3);
+  assert.doesNotMatch(JSON.stringify(await run(()=>presetDownloads.at(-1))),/PRIVATE_SENTINEL/);
+  await finish('close');
 
   // A failed snapshot must abort the library write, even after reloading.
   assert.ok(await run(async()=>{
@@ -121,7 +137,7 @@ app.whenReady().then(async()=>{
     try{await TAUI.commitLibrary(lib,[],false,null,{chatPresetSnapshots:[{invalid:true}]});return false;}
     catch{return true;}
   }));
-  await open();
+  await open();await captureDownloads();
   await present('[data-cp-view=shelf]');
   assert.equal(await run(()=>document.querySelectorAll('.cp-shelf-card').length),3);
   assert.doesNotMatch(await run(()=>document.querySelector('[data-cp-view=shelf]').textContent),/PRIVATE_SENTINEL/);
@@ -238,6 +254,12 @@ app.whenReady().then(async()=>{
         await fs.writeFile(path.join(process.env.QUILVORI_SYNC_SAMPLE_DIR,'structure-'+width+'.png'),image.toPNG());
       }
       await finish('close');
+      await act('export');await present(field('include-private'));
+      const consent=await run(()=>({label:document.querySelector('[data-cp-field=include-private]').closest('label').textContent,
+        fits:[...document.querySelectorAll('.cp-dialog,.cp-body,.cp-source')].every(el=>el.scrollWidth<=el.clientWidth+1)}));
+      assert.ok(consent.fits,lang+' export at '+width);
+      if(lang!=='zh')assert.doesNotMatch(consent.label,/个人完整备份/);
+      await finish('close');
     }
   }
   assert.equal(await run(()=>requestBodies.length),2);
@@ -326,6 +348,10 @@ app.whenReady().then(async()=>{
   await setFile(portable);await act('base');await dialogIdle();
   await setFile(changed);await act('compare');await dialogIdle();
   assert.equal(await run(()=>document.querySelector('[data-cp-change="rawParams/temperature"]').value),'disk');
+  await act('merge-export');await present('[data-cp-dialog=export]');
+  await act('export-confirm');await dialogIdle();
+  assert.doesNotMatch(JSON.stringify(await run(()=>presetDownloads.at(-1))),/PRIVATE_SENTINEL/);
+  assert.equal(await run(()=>presetDownloads.at(-1).data.temperature),0.72);
   await finish('merge');
   assert.equal((await current()).rawParams.temperature,0.72);
   assert.deepEqual((await snapshots(locked.id)).at(-1).value,withSnippet);
@@ -361,11 +387,32 @@ app.whenReady().then(async()=>{
   assert.equal(binding.base.rawParams.temperature,portable.temperature);
   await act('sync');await present(button('connect'));await act('connect');await dialogIdle();
   await act('plan-overwrite');await dialogIdle();
+  assert.equal(await run(()=>document.querySelector('[data-cp-field=include-private]').checked),false);
+  await click(field('include-private'));await act('replan');await dialogIdle();
+  assert.equal(await run(()=>document.querySelector('[data-cp=write]')),null);
+  await click(field('ack-private'));await act('replan');await dialogIdle();
+  assert.match(await run(()=>document.querySelector('.cp-dialog').textContent),/PRIVATE_SENTINEL/);
+  await click(field('include-private'));await act('replan');await dialogIdle();
+  assert.doesNotMatch(await run(()=>document.querySelector('.cp-dialog').textContent),/PRIVATE_SENTINEL/);
   assert.doesNotMatch(await run(()=>document.querySelector('.cp-dialog').textContent),/DEVICE_/);
   await act('write');await dialogIdle();await present(button('rollback'));
   const disk=JSON.parse((await fs.readFile(file,'utf8')).replace(/^\uFEFF/,''));
   assert.deepEqual([disk.reverse_proxy,disk.api_key,disk.custom_include_headers,disk.openai_model,disk.temperature],
     ['DEVICE_PROXY','DEVICE_KEY','DEVICE_HEADER','DEVICE_MODEL',0.72]);
+  assert.doesNotMatch(JSON.stringify(disk),/PRIVATE_SENTINEL/);
+  const written=await run(id=>TALibraryDB.readChatPresetSync(id),locked.id);
+  assert.equal(written.projectionVersion,1);
+  assert.deepEqual(written.excluded.identifiers,[0]);
+  assert.ok(written.excluded.anchors.some(row=>row.scopeId===0));
+  assert.doesNotMatch(JSON.stringify(written),/PRIVATE_SENTINEL|DEVICE_/);
+  await act('pull');await dialogIdle();
+  assert.equal(await run(()=>document.querySelectorAll('[data-cp-change]').length),0);
+  await finish('merge');
+  const roundtrip=await current();
+  assert.deepEqual(roundtrip.meta.noSendIdentifiers,[0]);
+  assert.equal(roundtrip.prompts[0].content,'PRIVATE_SENTINEL');
+  assert.deepEqual(roundtrip.prompt_order,withSnippet.prompt_order);
+  await act('sync');await present(button('connect'));await act('connect');await dialogIdle();
   await act('rollback');await dialogIdle();await finish('confirm-rollback');
   assert.deepEqual(await fs.readFile(file),bytes);
   assert.equal(await run(id=>TALibraryDB.readChatPresetSync(id),locked.id),null);
@@ -376,6 +423,28 @@ app.whenReady().then(async()=>{
   assert.equal(await run(()=>document.querySelector('[data-cp-source]:checked').dataset.cpSource),'depth');
   await finish('close');
   console.log('Verified inline snippet management, temporary source, offline merge, real IPC redaction, stale pull, overwrite and byte-exact rollback.');
+  const script={type:'script',name:'Console <img src=x>',id:0,content:'window.sentinelScriptExecuted = 1'};
+  await setFile(script);await act('import');await present('[data-cp-dialog=script]');
+  assert.equal(await run(()=>document.querySelector('[data-cp-dialog=script] strong').textContent),script.name);
+  assert.ok(await run(()=>!document.querySelector('.cp-dialog img,.cp-dialog [data-cp=import-confirm]') &&
+    !document.querySelector('.cp-dialog').textContent.includes('sentinelScriptExecuted')));
+  await finish('close');
+  assert.equal(await run(()=>TAUI.state.lib.chatPresets.length),3);
+  const bundle={prompts:[{identifier:'00',content:'Visible'}],prompt_order:[{character_id:0,order:[{identifier:'00'}]}],
+    temperature:0.44,extensions:{regex_scripts:[{id:'keep'}],vendor:[0],tavern_helper:{scripts:[script]},transam_console:{tier:1}}};
+  for(const clean of [true,false]){
+    await setFile(bundle,'Pack.json');await act('import');await present(button('import-clean'));
+    assert.match(await run(()=>document.querySelector('.cp-dialog').textContent),/extensions.tavern_helper/);
+    await finish(clean?'import-clean':'import-confirm');
+    const result=await current();
+    assert.deepEqual(result.rawParams.extensions,clean?{regex_scripts:[{id:'keep'}],vendor:[0]}:bundle.extensions);
+    assert.deepEqual(result.prompt_order,bundle.prompt_order);
+    assert.equal(result.rawParams.temperature,0.44);
+    assert.ok(await run(()=>window.sentinelScriptExecuted===undefined));
+  }
+  await act('export');await click(field('strip-scripts'));await finish('export-confirm');
+  assert.deepEqual(await run(()=>presetDownloads.at(-1).data.extensions),{regex_scripts:[{id:'keep'}],vendor:[0]});
+  console.log('Verified explicit consent, public baseline and private round trip, standalone script isolation and both import modes.');
   api.detach();
   assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
   console.log('Native preset UI passed. External requests 0, console and CSP errors 0.');

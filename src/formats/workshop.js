@@ -425,8 +425,10 @@
     ].join('\n');
   }
 
-  function checkChatPresets(library){
+  function checkChatPresets(library,stored=false){
     if(library && Object.hasOwn(library,'chatPresets')){
+      if(stored && Array.isArray(library.chatPresets) && library.chatPresets.length)
+        library={...library,chatPresets:library.chatPresets.map(root.TAChatPresets.stripLegacyCloudFields)};
       const rows=library.chatPresets;
       if(!Array.isArray(rows) || !rows.every(row=>root.TAChatPresets?.valid(row)))
         throw Error(t('存档结构无效')+' (chatPresets)');
@@ -508,7 +510,7 @@
     if (!json || json.atelier !== 'tavern-atelier' || !json.library) {
       throw new Error('这不是叙翎集的整库备份');
     }
-    return checkChatPresets(json.library);
+    return checkChatPresets(json.library,true);
   }
 
   function restoreIndexedRows(kept,extra,property,accepts,label) {
@@ -534,7 +536,7 @@
   function readBackup(json) {
     if (!json?.atelier){
       if(json && (Object.hasOwn(json,'backupVersion') || Object.hasOwn(json,'workState')))throw new Error('工作状态备份格式不受支持');
-      return {library:checkChatPresets(json),workState:null};
+      return {library:checkChatPresets(json,true),workState:null};
     }
     const library=backupLibrary(json);
     if (json.backupVersion===2) {
@@ -550,7 +552,7 @@
           state[field]=restoreIndexedRows(state[field],extra[field],'row',row=>row?.kind==='personas','personaHistory.'+field);
       }
       const hints=root.TAFileHints.forRestore(json.syncHints,library);
-      return {library:portableLibrary(library,true),workState:root.TAWorkBackup.normalize(state),...(hints.length?{syncHints:hints}:{})};
+      return {library:portableLibrary(library,true),workState:root.TAWorkBackup.normalize(state,{stored:true}),...(hints.length?{syncHints:hints}:{})};
     }
     if ((json.backupVersion!==undefined && json.backupVersion!==1) || Object.hasOwn(json,'workState')) {
       throw new Error('工作状态备份格式不受支持');

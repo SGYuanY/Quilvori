@@ -709,7 +709,7 @@
     const value=JSON.parse(raw),mark=value?.[identityField];
     const stamped=isLegacyStamp(mark);
     if(stamped){if(own(mark,'original'))value[identityField]=mark.original;else delete value[identityField];}
-    return {library:verify(value),identity:stamped?mark.id:'legacy-prior',trash:stamped?trashIndex(mark):[]};
+    return {library:verifyStored(value),identity:stamped?mark.id:'legacy-prior',trash:stamped?trashIndex(mark):[]};
   }
   function encodeLegacy(library,identity,trash=[]){
     return JSON.stringify({...library,[identityField]:{format:'quilvori-local-v1',id:identity,
@@ -798,6 +798,13 @@
     if(root.document && root.Event)root.dispatchEvent?.(new root.Event('quilvori-library-changed'));
   }
   function parseSaved(raw) { return decodeLegacy(raw).library; }
+  function verifyStored(data) {
+    if(isRecord(data) && Array.isArray(data.chatPresets) && data.chatPresets.length){
+      if(!root.TAChatPresets && typeof module!=='undefined' && module.exports)require('./chat-presets');
+      data={...data,chatPresets:data.chatPresets.map(root.TAChatPresets.stripLegacyCloudFields)};
+    }
+    return verify(data);
+  }
   function verify(data) {
     if (!isRecord(data) || ![...topRows,'graph','timeline'].some(field => own(data,field))) invalid('library');
     return normalize(data);
@@ -1342,7 +1349,7 @@
   }
 
   root.TAStore = {
-    legacyRevision,legacyIdentity:()=>legacyIdentity,parseSaved,withoutTrash,withLegacyLock,hasLegacyLocks,cleanTrashSidecars,legacyTrashRecords,migratedLegacyTrash,
+    legacyRevision,legacyIdentity:()=>legacyIdentity,parseSaved,verifyStored,withoutTrash,withLegacyLock,hasLegacyLocks,cleanTrashSidecars,legacyTrashRecords,migratedLegacyTrash,
     listTrash,getTrash,purgeTrash,trashRecord,trashChange,trashIds,trashNewest,
     personaIdentity, personaDefaults, independentAvatarKey, readdressPersona,
     collections: Object.freeze(topRows), byId, idKey, sameId, sameValue, sameDialogueOwner, hasReplySources, mergeKeyType, mergeRowKey, remapBackupReferences,

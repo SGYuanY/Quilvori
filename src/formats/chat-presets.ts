@@ -44,11 +44,13 @@ namespace TAChatPresets {
 
   const pem=/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
   const unsafe=new Set(['__proto__','constructor','prototype']);
+  const cloudFields=new Set(['vertexai_region','vertexai_express_project_id','azure_deployment_name','workers_ai_account_id']);
   // Normalize only for classification. All retained keys keep their spelling.
   function privateField(key:string){
     if(unsafe.has(key))return 'unsafe_key';
     if(pem.test(key))return 'private_key';
     const k=key.replace(/([a-z0-9])([A-Z])/g,'$1_$2').toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_|_$/g,'');
+    if(cloudFields.has(k))return 'cloud_config';
     if(/(?:^|_)tokens$/.test(k) || /^(?:token_padding|token_budget|tokenizer|token_count|(?:bos|eos|pad|stop)_token)$/.test(k))return;
     if(/(?:^|_)(?:reverse_proxy|proxy|proxy_url|custom_url|api_url|base_url|api_base|endpoint)$/.test(k))return 'proxy';
     if(/(?:^|_)headers?$/.test(k))return 'headers';
@@ -60,14 +62,14 @@ namespace TAChatPresets {
   }
   // A rejected subtree is never visited for diagnostics. The report contains
   // field addresses only, even when a header value is itself a nested object.
-  function scan(input:unknown,report?:Removal[]):unknown {
+  function scan(input:unknown,report?:Removal[],legacy=false):unknown {
     const stack=new Set<object>();
     function visit(value:unknown,path:string,depth:number):unknown {
       if(depth>256)invalid('depth');
       if(value===null || typeof value==='boolean' || Number.isFinite(value))return value;
       if(text(value)){
         if(!pem.test(value))return value;
-        if(!report)invalid('private_key');
+        if(!report || legacy)invalid('private_key');
         report.push({key:'',path,reason:'private_key'});
         return '';
       }
@@ -79,7 +81,7 @@ namespace TAChatPresets {
         if(Object.keys(value).length!==value.length)invalid('array');
         for(let i=0;i<value.length;i++){
           const item=visit(value[i],report?path+'['+i+']':'',depth+1);
-          if(report)list.push(item);
+          if(report || legacy)list.push(item);
         }
         result=list;
       }else{
@@ -89,13 +91,18 @@ namespace TAChatPresets {
           const field=report && pem.test(key)?'[redacted]':key;
           const address=report?path+'.'+field:'';
           if(reason){
+            if(legacy && reason==='cloud_config'){
+              // A new device field must not hide a previously forbidden subtree.
+              visit(child,'',depth+1);
+              continue;
+            }
             if(!report)invalid('private');
             report.push({path:address,key:field,reason});
             if(key==='content' && reason==='private_key')out[key]='';
             continue;
           }
           const item=visit(child,address,depth+1);
-          if(report)out[key]=item;
+          if(report || legacy)out[key]=item;
         }
         result=out;
       }
@@ -107,6 +114,10 @@ namespace TAChatPresets {
   export function stripSensitiveFields(raw:unknown){
     const stripped:Removal[]=[];
     return {sanitized:scan(raw,stripped),stripped};
+  }
+  // Only for stored documents, never for validating a new write or an ST import.
+  export function stripLegacyCloudFields(doc:unknown){
+    return scan(doc,undefined,true);
   }
   export function hasSensitiveData(value:unknown):boolean {
     try{scan(value);return false;}catch{return true;}
@@ -152,7 +163,7 @@ namespace TAChatPresets {
   }
   export function importNativePreset(raw:unknown,options:Options={}){
     const {sanitized,stripped}=stripSensitiveFields(raw);
-    if(!object(sanitized))invalid('document');
+    if(!object(sanitized) || sanitized.type==='script')invalid('document');
     const {prompts,prompt_order=[],...rawParams}=sanitized;
     const warnings:string[]=[];
     for(const key of reserved)if(Object.hasOwn(rawParams,key)){
@@ -178,10 +189,125 @@ namespace TAChatPresets {
     if(problem)invalid(problem);
     return {preset,stripped,warnings};
   }
-  export function exportNativePreset(doc:ChatPresetDocument){
+  const helperKeys=new Set(['tavern_helper','tavernhelper','tavernhelper_scripts','tavern_helper_scripts',
+    'tavern_helper_console','tavernhelper_console','transam_console']);
+  const scriptKey=(key:string)=>helperKeys.has(key.toLowerCase());
+  const byteCount=(value:unknown)=>new TextEncoder().encode(JSON.stringify(value)).length;
+  function scriptAssets(raw:Fields){
+    const ext=object(raw.extensions)?raw.extensions:{};
+    return [raw,ext].flatMap((owner,i)=>Object.entries(owner).filter(([key])=>scriptKey(key)).map(([key,value])=>{
+      const scripts=Array.isArray(value)?value:object(value) && Array.isArray(value.scripts)?value.scripts:[];
+      return {key,path:(i?'extensions.':'')+key,bytes:byteCount(value),count:scripts.length};
+    }));
+  }
+  export function classifyImport(raw:unknown,options:Options={}){
+    if(!object(raw))return {kind:'invalid'} as const;
+    try{
+      if(raw.type==='script'){
+        const name=text(raw.name) && !pem.test(raw.name)?raw.name:'';
+        return {kind:'script',name,type:'script',bytes:byteCount(raw)} as const;
+      }
+      const decoded=importNativePreset(raw,options),{preset}=decoded;
+      const ext=preset.rawParams.extensions;
+      const rules=new Map(preset.prompts.map(p=>[String(p.identifier),p]));
+      const scope=preset.prompt_order.find(s=>sameId(s.character_id,preset.meta.activeScopeId));
+      const seen=new Set<string>();
+      let active=0;
+      for(const row of scope?.order ?? []){
+        const id=String(row.identifier),p=rules.get(id);
+        if(!p || seen.has(id))continue;
+        seen.add(id);
+        if((row.enabled ?? p.enabled ?? true) && !p.marker && !SYSTEM_MARKER_IDS.some(key=>sameId(key,id)) &&
+          p.content?.trim() && (!p.injection_trigger?.length || p.injection_trigger.includes('normal')))active++;
+      }
+      const regex=object(ext) && Array.isArray(ext.regex_scripts)?ext.regex_scripts.length:0;
+      return {kind:'preset',...decoded,active,regex,scripts:scriptAssets(preset.rawParams)} as const;
+    }catch{return {kind:'invalid'} as const;}
+  }
+  function removeScripts(raw:Fields){
+    for(const owner of [raw,raw.extensions])if(object(owner))
+      for(const key of Object.keys(owner))if(scriptKey(key))delete owner[key];
+  }
+  export function stripExtensionScripts(doc:ChatPresetDocument){
+    if(!valid(doc))invalid('document');
+    const preset=structuredClone(doc),removed=scriptAssets(doc.rawParams);
+    removeScripts(preset.rawParams);
+    return {preset,removed};
+  }
+
+  export type ExportOptions={includePrivate?:boolean;stripScripts?:boolean;excludeUnsafeExtensions?:boolean};
+  // Inspect each vendor field as a unit. Leave public authored prose untouched.
+  // Never put a copied private value (even as a property name) in the report.
+  function project(doc:ChatPresetDocument,options:ExportOptions){
     const [problem]=diagnose(doc);
     if(problem)invalid(problem);
-    return structuredClone({...doc.rawParams,prompts:doc.prompts,prompt_order:doc.prompt_order});
+    const {includePrivate=false,stripScripts=false,excludeUnsafeExtensions=false}=options;
+    const raw:Fields & Pick<ChatPresetDocument,'prompts'|'prompt_order'>=
+      structuredClone({...doc.rawParams,prompts:doc.prompts,prompt_order:doc.prompt_order});
+    if(stripScripts)removeScripts(raw);
+    const removed:Removal[]=[];
+    const hidden=new Set(doc.meta.noSendIdentifiers.map(String));
+    if(includePrivate===true || !hidden.size)return {raw,removed};
+    const privateRow=(row:{identifier:Id})=>hidden.has(String(row.identifier));
+    const secrets=raw.prompts.filter(privateRow).map(p=>p.content?.trim().replace(/\r\n?/g,'\n')).filter(text).filter(Boolean);
+    raw.prompts=raw.prompts.filter(p=>!privateRow(p));
+    for(const scope of raw.prompt_order)scope.order=scope.order.filter(row=>!privateRow(row));
+    if(!excludeUnsafeExtensions)return {raw,removed};
+
+    const variants=new Set(secrets.flatMap(body=>[body,JSON.stringify(body).slice(1,-1)]));
+    const copies=(value:string)=>{
+      for(const body of variants)if(value.includes(body))return true;
+      return false;
+    };
+    const copiedKey=(key:string)=>secrets.some(body=>key===body || body.length>=8 && key.includes(body));
+    // Bound inspection per vendor field. Opaque data is never decoded or run.
+    function risk(value:unknown,group:boolean,budget:{nodes:number;chars:number},depth=0,reference=false):string|undefined{
+      if(--budget.nodes<0 || depth>32)return 'opaque';
+      if(reference && isId(value) && hidden.has(String(value)))return 'private_reference';
+      if(text(value)){
+        if((budget.chars-=value.length)<0 || /^data:|^[A-Za-z\d+/]{512}/i.test(value))return 'opaque';
+        if(copies(value.replace(/\r\n?/g,'\n')))return 'private_copy';
+      }else if(value && typeof value==='object'){
+        for(const [key,item] of Object.entries(value)){
+          if(copiedKey(key))return 'private_copy';
+          const linked=group && (Array.isArray(value)?reference:
+            ['identifiers','identifier','members','enable','disable','promptIds'].includes(key));
+          const reason=risk(item,group || key==='quilvori_preset_ui',budget,depth+1,linked);
+          if(reason)return reason;
+        }
+      }
+    }
+    function inspect(owner:Fields,path:string,except:string[]){
+      for(const [key,value] of Object.entries(owner)){
+        if(except.includes(key))continue;
+        const copied=copiedKey(key);
+        const reason=copied?'private_copy':scriptKey(key)?'opaque':
+          risk(value,key==='quilvori_preset_ui',{nodes:8192,chars:262144});
+        if(!reason)continue;
+        const label=copied?'[redacted]':key;
+        removed.push({path:path+'.'+label,key:label,reason});
+        delete owner[key];
+      }
+    }
+    if(object(raw.extensions)){
+      inspect(raw.extensions,'$.extensions',[]);
+      inspect(raw,'$',['prompts','prompt_order','extensions']);
+    }else inspect(raw,'$',['prompts','prompt_order']);
+    raw.prompts.forEach((p,i)=>inspect(p,'$.prompts['+i+']',['identifier','role','content','marker','enabled',
+      'system_prompt','forbid_overrides','injection_position','injection_depth','injection_order']));
+    raw.prompt_order.forEach((s,i)=>{
+      const path='$.prompt_order['+i+']';
+      inspect(s,path,['character_id','order']);
+      s.order.forEach((row,j)=>inspect(row,path+'.order['+j+']',['identifier','enabled']));
+    });
+    return {raw,removed};
+  }
+  export function inspectExportPrivacy(doc:ChatPresetDocument){
+    return {privateCount:doc.meta.noSendIdentifiers.length,scripts:scriptAssets(doc.rawParams),
+      removed:project(doc,{excludeUnsafeExtensions:true}).removed};
+  }
+  export function exportNativePreset(doc:ChatPresetDocument,options:ExportOptions={}){
+    return project(doc,options).raw;
   }
   const params={
     temperature:1,frequency_penalty:0,presence_penalty:0,top_p:1,top_k:0,top_a:0,min_p:0,repetition_penalty:1,

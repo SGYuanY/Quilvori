@@ -5,7 +5,8 @@ namespace TAChatPresetSync {
   type Id=TAChatPresets.Id;
   type Section='rawParams'|'prompts'|'prompt_order';
   type Side='local'|'disk';
-  type Change={key:string;section:Section;id:Id;kind:Side|'conflict';local:unknown;disk:unknown;base:unknown;locked:boolean};
+  type Change={key:string;section:Section;id:Id;kind:Side|'conflict';local:unknown;disk:unknown;base:unknown;locked:boolean;
+    protection?:'visibility'|'private'|'anchor'|'omitted'};
   const {sameId,valid}=TAChatPresets;
   function check(value:unknown,code='chatPreset.invalid'):asserts value{
     if(!value)throw Object.assign(Error(code),{code});
@@ -27,54 +28,207 @@ namespace TAChatPresetSync {
     return {...scope,character_id:String(scope.character_id),
       order:scope.order.map(row=>({...row,identifier:String(row.identifier)}))};
   }
-  function collect(doc:Document,section:Section):Map<string,unknown>{
+  type View=Pick<Document,'rawParams'|'prompts'|'prompt_order'>;
+  function collect(doc:View,section:Section):Map<string,unknown>{
     if(section==='rawParams')return new Map(Object.entries(doc.rawParams));
     if(section==='prompts')return new Map(doc.prompts.map(p=>[String(p.identifier),p]));
     return new Map(doc.prompt_order.map(row=>[String(row.character_id),row]));
   }
-  export function plan(local:Document,disk:Document,base:Document|null=null){
-    check(valid(local) && valid(disk) && (base===null || valid(base)));
-    const changes:Change[]=[];
-    for(const section of ['rawParams','prompts','prompt_order'] as const){
-      const signature=(value:unknown)=>JSON.stringify(canonical(comparable(section,value)));
-      const left=collect(local,section),right=collect(disk,section),ancestor=base?collect(base,section):new Map<string,unknown>();
-      for(const id of new Set([...left.keys(),...right.keys()])){
-        const a=left.get(id),b=right.get(id),c=ancestor.get(id);
-        const first=signature(a),second=signature(b);
-        if(first===second)continue;
-        const locked=section==='prompts' && local.meta.lockedIdentifiers.some(key=>sameId(key,id));
-        const common=signature(c),kind=first===common?'disk':second===common?'local':'conflict';
-        changes.push({key:section+'/'+id,section,id,local:a,disk:b,base:c,kind,locked});
+  type Anchor={scopeId:Id;identifier:Id;index:number;before:Id|null;after:Id|null};
+  type Policy={projectionVersion?:number;excluded?:{identifiers:Id[];anchors:Anchor[]};
+    privateIdentifiers?:Id[];includePrivate?:boolean;stripScripts?:boolean};
+  const contains=(ids:Id[],id:Id)=>ids.some(key=>sameId(key,id));
+  function anchors(doc:Document){
+    const hidden=new Set(doc.meta.noSendIdentifiers.map(String)),rows:Anchor[]=[];
+    for(const scope of doc.prompt_order){
+      let before:Id|null=null,start=rows.length;
+      for(const [index,row] of scope.order.entries()){
+        if(hidden.has(String(row.identifier))){
+          rows.push({scopeId:scope.character_id,identifier:row.identifier,index,before,after:null});
+        }else{
+          for(;start<rows.length;start++)rows[start]!.after=row.identifier;
+          before=row.identifier;
+        }
       }
     }
-    return structuredClone({local,disk,base,changes});
+    return rows;
+  }
+  // The baseline is the sanitized ST payload, never the local document or its notes.
+  export function binding(doc:Document,raw:unknown,options:TAChatPresets.ExportOptions={}){
+    check(valid(doc));
+    const base=TAChatPresets.importNativePreset(raw,{id:doc.id}).preset;
+    const includePrivate=options.includePrivate===true,stripScripts=options.stripScripts===true;
+    const privateIdentifiers=[...doc.meta.noSendIdentifiers];
+    const identifiers=privateIdentifiers.filter(id=>!base.prompts.some(p=>sameId(p.identifier,id)));
+    const excluded={identifiers,anchors:anchors(doc).filter(item=>contains(identifiers,item.identifier))};
+    return {projectionVersion:1,base,privateIdentifiers,excluded,includePrivate,stripScripts};
+  }
+  function publicView(doc:Document,policy:Policy):View{
+    if(!doc.meta.noSendIdentifiers.length && !policy.stripScripts)return doc;
+    const {prompts,prompt_order,...rawParams}=TAChatPresets.exportNativePreset(doc,{
+      stripScripts:policy.stripScripts,includePrivate:policy.includePrivate,excludeUnsafeExtensions:true});
+    return {prompts,prompt_order,rawParams};
+  }
+  function reinsert(scope:TAChatPresets.Scope,incoming:TAChatPresets.Scope|undefined,refs:Anchor[]){
+    if(!refs.length)return incoming;
+    if(!incoming)return;
+    // A full, explicitly chosen disk scope may already contain the protected rows.
+    const order=incoming.order.slice();
+    const privateRows=order.filter(p=>refs.some(a=>sameId(a.identifier,p.identifier)));
+    if(privateRows.length)return privateRows.length===refs.length &&
+      privateRows.every((r,i)=>sameId(r.identifier,refs[i]!.identifier))?incoming:undefined;
+    const locate=(id:Id)=>{
+      const i=order.findIndex(r=>sameId(r.identifier,id));
+      return i>=0 && !order.some((r,j)=>j!==i && sameId(r.identifier,id))?i:-1;
+    };
+    const insertions:{index:number;row:TAChatPresets.Scope['order'][number]}[]=[];
+    for(const ref of refs){
+      const prev=ref.before===null?-1:locate(ref.before),next=ref.after===null?order.length:locate(ref.after);
+      if((ref.before!==null && prev<0) || next<=prev || (ref.before===null && ref.after===null && order.length))return;
+      insertions.push({index:ref.after!==null?next:prev+1,row:scope.order[ref.index]!});
+    }
+    // Insert from right to left, retaining order inside each private run.
+    for(const {index,row} of insertions.reverse().sort((a,b)=>b.index-a.index))order.splice(index,0,row);
+    return {...incoming,order};
+  }
+  type Fields=Record<string,unknown>;
+  const record=(v:unknown):v is Fields=>v!==null && typeof v==='object' && !Array.isArray(v);
+  // Restore only keys deliberately absent from the public projection. A vendor
+  // edit in the same object must not erase a locally excluded console or copy.
+  function preserveFields(local:Fields,visible:Fields,next:Fields){
+    for(const [key,value] of Object.entries(local))
+      if(!Object.hasOwn(visible,key) && !Object.hasOwn(next,key))next[key]=value;
+  }
+  function collides(local:unknown,visible:unknown,disk:unknown){
+    if(local===undefined || disk===undefined || local===visible)return false;
+    if(visible===undefined)return true;
+    if(!record(local) || !record(visible))return false;
+    return Object.keys(local).some(k=>!Object.hasOwn(visible,k) && (!record(disk) || Object.hasOwn(disk,k)));
+  }
+  function preserveExcluded(local:Document,visible:View,result:Document){
+    preserveFields(local.rawParams,visible.rawParams,result.rawParams);
+    const ext=local.rawParams.extensions,shown=visible.rawParams.extensions;
+    if(record(ext) && record(shown) && Object.keys(ext).some(key=>!Object.hasOwn(shown,key))){
+      if(!Object.hasOwn(result.rawParams,'extensions'))result.rawParams.extensions={};
+      const target=result.rawParams.extensions;
+      if(record(target))preserveFields(ext,shown,target);
+    }
+    for(const dst of result.prompts){
+      const before=local.prompts.find(p=>sameId(p.identifier,dst.identifier));
+      const shown=visible.prompts.find(p=>sameId(p.identifier,dst.identifier));
+      if(before && shown)preserveFields(before,shown,dst);
+    }
+    for(const dst of result.prompt_order){
+      const before=local.prompt_order.find(s=>sameId(s.character_id,dst.character_id));
+      const shown=visible.prompt_order.find(s=>sameId(s.character_id,dst.character_id));
+      if(!before || !shown)continue;
+      preserveFields(before,shown,dst);
+      for(const row of dst.order){
+        const a=before.order.find(r=>sameId(r.identifier,row.identifier)),b=shown.order.find(r=>sameId(r.identifier,row.identifier));
+        if(a && b)preserveFields(a,b,row);
+      }
+    }
+  }
+  export function plan(local:Document,disk:Document,base:Document|null=null,options:Policy={}){
+    check(valid(local) && valid(disk) && (base===null || valid(base)));
+    const {projectionVersion,privateIdentifiers,includePrivate=false,stripScripts=false,excluded}=options;
+    check(projectionVersion===undefined || projectionVersion===1);
+    check(typeof includePrivate==='boolean' && typeof stripScripts==='boolean' &&
+      (privateIdentifiers===undefined || Array.isArray(privateIdentifiers) && privateIdentifiers.every(TAChatPresets.isId)) &&
+      (excluded===undefined || record(excluded) && Array.isArray(excluded.identifiers) && excluded.identifiers.every(TAChatPresets.isId) &&
+        Array.isArray(excluded.anchors) && excluded.anchors.every(a=>record(a) && TAChatPresets.isId(a.scopeId) &&
+          TAChatPresets.isId(a.identifier) && [a.before,a.after].every(key=>key===null || TAChatPresets.isId(key)))));
+    const policy={projectionVersion,privateIdentifiers,includePrivate,stripScripts,excluded};
+    const hidden=local.meta.noSendIdentifiers,prior=privateIdentifiers ?? excluded?.identifiers ?? base?.meta.noSendIdentifiers ?? [];
+    const visible=publicView(local,policy);
+    // An old binding may contain a complete, private local document. Project
+    // that ancestor too. Native JSON baselines do not have private metadata.
+    const common=base && base.meta.noSendIdentifiers.length?publicView(base,policy):base;
+    const refs=anchors(local),changes:Change[]=[];
+    const hasPrompt=(doc:Document|null,id:Id)=>doc?.prompts.some(p=>sameId(p.identifier,id));
+    // The current manuscript owns the private text. The receipt also detects
+    // a lost original anchor when the author moved that block since export.
+    const saved=excluded?.anchors.filter(a=>refs.some(r=>sameId(a.scopeId,r.scopeId) && sameId(a.identifier,r.identifier))) ?? [];
+    const lost=new Set<string>(),invalidScopes=new Set<string>();
+    for(const ref of [...refs,...saved]){
+      for(const id of [ref.before,ref.after]){
+        if(id!==null && hasPrompt(base,id) && !hasPrompt(disk,id)){
+          lost.add(String(id));invalidScopes.add(String(ref.scopeId));
+        }
+      }
+    }
+    for(const ref of saved){
+      const order=disk.prompt_order.find(s=>sameId(s.character_id,ref.scopeId))?.order;
+      if(!order || [ref.before,ref.after].some(id=>id!==null && !order.some(r=>sameId(r.identifier,id))))
+        invalidScopes.add(String(ref.scopeId));
+    }
+    for(const section of ['rawParams','prompts','prompt_order'] as const){
+      const signature=(value:unknown)=>JSON.stringify(canonical(comparable(section,value)));
+      const left=collect(visible,section),right=collect(disk,section),ancestor=common?collect(common,section):new Map<string,unknown>();
+      const original=collect(local,section);
+      for(const id of new Set([...original.keys(),...right.keys()])){
+        const a=left.get(id),b=right.get(id),c=ancestor.get(id);
+        const first=signature(a),second=signature(b);
+        const locked=section==='prompts' && contains(local.meta.lockedIdentifiers,id);
+        let protection:Change['protection'];
+        if(section==='prompts'){
+          const secret=contains(hidden,id),wasPrivate=contains(prior,id);
+          if(secret!==wasPrivate && (wasPrivate || hasPrompt(base,id)))protection='visibility';
+          else if(secret && (b!==undefined || includePrivate && c!==undefined) && first!==second)protection='private';
+          else if(lost.has(id))protection='anchor';
+        }else if(section==='prompt_order'){
+          const here=refs.filter(r=>sameId(r.scopeId,id));
+          const destination=b as TAChatPresets.Scope|undefined;
+          if(invalidScopes.has(id) || here.length && first!==second &&
+              !reinsert(original.get(id) as TAChatPresets.Scope,destination,here))protection='anchor';
+          if(!protection && destination?.order.some(r=>contains(hidden,r.identifier)) && first!==second)
+            protection='private';
+        }
+        if(!protection && first!==second && collides(original.get(id),a,b))protection='omitted';
+        if(first===second && !protection)continue;
+        const parent=signature(c),kind=protection?'conflict':first===parent?'disk':second===parent?'local':'conflict';
+        changes.push({key:section+'/'+id,section,id,local:original.get(id),disk:b,base:c,kind,locked,
+          ...(protection && {protection})});
+      }
+    }
+    return structuredClone({local,disk,base,policy,changes});
   }
   export function merge(preview:ReturnType<typeof plan>,choices:Record<string,Side>={}){
-    const {local,disk,changes}=plan(preview.local,preview.disk,preview.base);
-    const result=structuredClone(local);
+    const {local,disk,policy,changes}=plan(preview.local,preview.disk,preview.base,preview.policy);
+    const result=structuredClone(local),refs=anchors(local);
     for(const change of changes){
-      const {section,id,key,kind,locked}=change;
+      const {section,id,key,kind,locked,protection}=change;
       const choice=Object.hasOwn(choices,key)?choices[key]:locked && kind!=='conflict'?'local':kind;
       check(choice==='local' || choice==='disk','sync.unresolved');
       if(choice==='local')continue;
       check(!locked,'chatPreset.locked');
+      // Without a stable location, require local order or a new preview after
+      // the user has moved the private rows. Never guess a replacement slot.
+      check(protection!=='anchor' && !(protection && change.disk===undefined),'sync.unresolved');
       if(section==='rawParams'){
         if(change.disk===undefined)delete result.rawParams[id];
         else result.rawParams[id]=change.disk;
       }else if(section==='prompts'){
         const i=result.prompts.findIndex(p=>sameId(p.identifier,id));
         const next=disk.prompts.find(p=>sameId(p.identifier,id));
-        if(!next)result.prompts.splice(i,1);
-        else if(i<0)result.prompts.push(next);
+        if(!next){
+          check(!contains(local.meta.noSendIdentifiers,id),'sync.unresolved');
+          if(i>=0)result.prompts.splice(i,1);
+        }else if(i<0)result.prompts.push(next);
         else result.prompts[i]=next;
       }else{
         const i=result.prompt_order.findIndex(s=>sameId(s.character_id,id));
         const next=disk.prompt_order.find(s=>sameId(s.character_id,id));
-        if(!next)result.prompt_order.splice(i,1);
-        else if(i<0)result.prompt_order.push(next);
-        else result.prompt_order[i]=next;
+        if(i<0){if(next)result.prompt_order.push(next);}
+        else if(!next)result.prompt_order.splice(i,1);
+        else{
+          const restored=reinsert(result.prompt_order[i]!,next,refs.filter(r=>sameId(r.scopeId,id)));
+          check(restored,'sync.unresolved');
+          result.prompt_order[i]=restored;
+        }
       }
     }
+    if(local.meta.noSendIdentifiers.length || policy.stripScripts)preserveExcluded(local,publicView(local,policy),result);
     const retained=(id:Id)=>result.prompts.some(p=>sameId(p.identifier,id));
     result.meta.noSendIdentifiers=result.meta.noSendIdentifiers.filter(retained);
     for(const id of disk.meta.noSendIdentifiers)if(retained(id) && !result.meta.noSendIdentifiers.some(key=>sameId(key,id)))

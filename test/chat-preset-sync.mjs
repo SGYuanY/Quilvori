@@ -116,6 +116,8 @@ test('create distinguishes a case-only duplicate from a file that appeared after
 });
 
 const device={reverse_proxy:'DEVICE_PROXY',proxy_password:'DEVICE_PASSWORD',api_key:'DEVICE_KEY',
+  vertexai_region:'DEVICE_REGION',vertexai_express_project_id:'DEVICE_PROJECT',azure_deployment_name:'DEVICE_DEPLOYMENT',
+  workers_ai_account_id:'DEVICE_ACCOUNT',
   custom_include_headers:'DEVICE_HEADERS',custom_include_body:'DEVICE_BODY',chat_completion_source:'DEVICE_SOURCE',
   openai_model:'DEVICE_MODEL',vendor:{url_hint:'visible',custom_url:'DEVICE_URL',headers:{Authorization:'DEVICE_AUTH'}}};
 const overwrite=read=>({mode:'overwrite',presetFile:file,preset:structuredClone(read.preset),
@@ -172,4 +174,85 @@ test('credentials supplied by the renderer, stale previews and external edits fa
   assert.equal((await sync.planNativePreset(target,payload)).code,'profile-changed');
   assert.equal((await sync.applyNativePreset(target,payload,plan)).code,'profile-changed');
   assert.equal(await fs.readFile(name,'utf8'),changed);
+});
+
+function privatePreset(){
+  const doc=original();
+  doc.meta.noSendIdentifiers=['0','p'];doc.meta.notes='LOCAL_PRIVATE';
+  doc.prompts[0].content='LOCAL_PRIVATE';
+  doc.prompts.push({identifier:'p',content:'PRIVATE_NEIGHBOR'},{identifier:'end',content:'last'});
+  doc.prompt_order[0].order.unshift({identifier:'p',enabled:false,custom:12});
+  doc.prompt_order[1].order.push({identifier:0,enabled:false,extra:'field'},{identifier:'p'},{identifier:'end'});
+  doc.rawParams.extensions={copy:'LOCAL_PRIVATE',keep:1,tavern_helper:{scripts:[{content:'another'}]}};
+  return doc;
+}
+const safe=local=>core.exportNativePreset(local,{excludeUnsafeExtensions:true});
+test('a safe write and pull preserves adjacent private entries and anchors in every scope, including zero and 00',async t=>{
+  const {sync:bridge,target,name,read}=await profile(t);
+  const local=privatePreset(),original=structuredClone(local),preset=safe(local);
+  const payload={mode:'create',presetFile:file,preset};
+  const write=ok(await bridge.applyNativePreset(target,payload,ok(await bridge.planNativePreset(target,payload))));
+  const saved=clean(await read());assert.equal(write.hash,saved.hash);
+  const binding=sync.binding(local,saved.preset);
+  assert.equal(binding.projectionVersion,1);assert.deepEqual(binding.excluded.identifiers,['0','p']);
+  assert.deepEqual(binding.excluded.anchors.map(r=>[r.scopeId,r.identifier,r.before,r.after]),[
+    [0,'p',null,'00'],[0,'0',null,'00'],['00',0,'00','end'],['00','p','00','end']]);
+  assert.deepEqual(core.exportNativePreset(binding.base),preset);
+  assert.doesNotMatch(JSON.stringify([binding,saved]),/LOCAL_PRIVATE|PRIVATE_NEIGHBOR/);
+  for(const base of [binding.base,local,null]){
+    const plan=sync.plan(local,binding.base,base);
+    assert.deepEqual(plan.changes.filter(c=>c.section!=='rawParams'),[]);
+    assert.deepEqual(sync.merge(plan),local);
+  }
+  const disk=structuredClone(saved.preset);
+  disk.temperature=0.5;disk.extensions.keep=2;
+  disk.prompts[0].content='revised on disk';
+  disk.prompts.push({identifier:'new',content:'inserted'});
+  disk.prompt_order[0].order.push({identifier:'new'});
+  disk.prompt_order[1].order.unshift({identifier:'new'});
+  await fs.writeFile(name,JSON.stringify(disk));
+  const plan=sync.plan(local,core.importNativePreset(clean(await read()).preset).preset,binding.base,binding);
+  assert.ok(plan.changes.every(item=>item.kind==='disk'));
+  const merged=sync.merge(plan);
+  assert.equal(merged.rawParams.temperature,0.5);assert.deepEqual(merged.rawParams.extensions,{...local.rawParams.extensions,keep:2});
+  assert.deepEqual(merged.prompts[0],local.prompts[0]);assert.equal(merged.prompts[1].content,'revised on disk');
+  assert.deepEqual(merged.prompts[2],local.prompts[2]);
+  assert.deepEqual(merged.meta.noSendIdentifiers,['0','p']);
+  assert.deepEqual(merged.prompt_order[0].order,[...local.prompt_order[0].order,{identifier:'new'}]);
+  assert.deepEqual(merged.prompt_order[1].order,[{identifier:'new'},...local.prompt_order[1].order]);
+  assert.deepEqual(safe(merged),disk);
+  assert.deepEqual(local,original);
+});
+
+test('missing anchors, removed scopes, disk re-use and visibility changes require explicit resolution',()=>{
+  const local=privatePreset(),binding=sync.binding(local,safe(local));
+  for(const [key,mutate] of [
+    ['prompt_order/0',(_doc,disk)=>disk.prompt_order[0].order.shift()],
+    ['prompt_order/00',(_doc,disk)=>disk.prompt_order.pop()],
+    ['prompt_order/00',(_doc,disk)=>disk.prompt_order[1].order.reverse()],
+    ['prompts/00',(_doc,disk)=>disk.prompts.shift()],
+    ['prompts/0',(_doc,disk)=>disk.prompts.push({identifier:'0',content:'other'})],
+    ['rawParams/extensions',(_doc,disk)=>disk.rawParams.extensions.copy='external replacement'],
+    ['prompt_order/00',(doc,disk)=>{
+      doc.prompt_order[1].order.push(doc.prompt_order[1].order.shift());
+      disk.prompt_order[1].order.shift();
+    }],
+    ['prompts/0',doc=>doc.meta.noSendIdentifiers.shift()],
+    ['prompts/00',doc=>doc.meta.noSendIdentifiers.push('00')],
+  ]){
+    const doc=structuredClone(local),disk=structuredClone(binding.base);
+    mutate(doc,disk);
+    const preview=sync.plan(doc,disk,binding.base,binding);
+    const problem=preview.changes.find(c=>c.key===key);
+    assert.equal(problem?.kind,'conflict',key);
+    assert.ok(problem.protection);
+    assert.throws(()=>sync.merge(preview),{code:'sync.unresolved'});
+    const choices=Object.fromEntries(preview.changes.map(c=>[c.key,'local']));
+    assert.deepEqual(sync.merge(preview,choices),doc);
+    if(problem.protection==='anchor')
+      assert.throws(()=>sync.merge(preview,{...choices,[key]:'disk'}),{code:'sync.unresolved'});
+  }
+  const old=original(),converted=structuredClone(old);
+  converted.meta.noSendIdentifiers=['0'];
+  assert.equal(sync.plan(converted,old,old).changes.find(c=>c.key==='prompts/0')?.kind,'conflict');
 });

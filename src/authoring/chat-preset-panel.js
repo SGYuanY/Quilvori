@@ -112,8 +112,20 @@
     if(!file)return;
     if(file.size>16*1024*1024)throw Error('chatPreset.size');
     const text=await ui().readText(file);
-    try{return {json:JSON.parse(text.replace(/^\uFEFF/,'')),name:file.name.replace(/\.json$/i,'')};}
+    let json;
+    try{json=JSON.parse(text.replace(/^\uFEFF/,''));}
     catch{throw Error('chatPreset.invalid');}
+    const name=file.name.replace(/\.json$/i,'');
+    // All JSON pickers, including temporary stitch sources and offline
+    // comparisons, must stop before an independent script reaches the library.
+    if(json?.type==='script'){
+      const result=core.classifyImport(json),title=result.name || name;
+      const box=modal('酒馆助手脚本','script',title);
+      box.body.append(raw('strong',title),row(badge(result.type,'soft',true),info('chatPreset.bytes',{bytes:file.size})),
+        info('这是独立脚本，未保存或执行。请在酒馆助手的脚本库中导入原文件，仅启用可信脚本。'));
+      return;
+    }
+    return {json,name};
   }
   function report(stripped,warnings=[]){
     const block=el('details','cp-report',el('summary',null,t('chatPreset.removed',{count:stripped.length})));
@@ -169,12 +181,25 @@
   }
   async function importJson(identity){
     const data=await pick();if(!data || identity!==owner())return;
-    const {preset,stripped,warnings}=core.importNativePreset(data.json,{name:data.name});
+    const result=core.classifyImport(data.json,{name:data.name});
+    if(result.kind!=='preset')throw Error('chatPreset.invalid');
+    const {preset,stripped,warnings,scripts,active,regex}=result;
     const box=modal('导入 ST JSON','import',preset.name);
-    box.body.append(raw('strong',preset.name),report(stripped,warnings),el('div','cp-dialog-foot',
-      box.button('import-confirm','导入',async()=>{
-        await save(preset,null,'导入',identity,{stripped,warnings});box.close();
-      },true)));
+    box.body.append(raw('strong',preset.name),report(stripped,warnings),info('chatPreset.assets',{active,regex}));
+    if(scripts.length)box.body.append(scriptSummary(scripts));
+    const submit=async clean=>{
+      const copy=clean?core.stripExtensionScripts(preset).preset:preset;
+      await save(copy,null,'导入',identity,{stripped,warnings});box.close();
+    };
+    box.body.append(el('div','cp-dialog-foot',
+      scripts.length?box.button('import-clean','纯净提取原生规则',()=>submit(true)):null,
+      box.button('import-confirm',scripts.length?'保留完整资产':'导入',()=>submit(false),true)));
+  }
+  function scriptSummary(scripts){
+    const list=el('section','cp-source stack',el('strong',null,t('内嵌脚本与控制台')));
+    for(const item of scripts)list.append(row(raw('code',item.path),info('chatPreset.scriptSize',item)));
+    list.append(info('去脚本副本保留规则和正则。脚本控制台、按钮及依赖脚本的效果将不可用。'));
+    return list;
   }
   function convert(identity){
     const box=modal('复制旧预设','convert'),rows=lib().promptPresets;
@@ -193,9 +218,45 @@
     if(rows.length){box.body.append(label('旧提示词块兼容',select),summary);update();}
     else box.body.append(info('还没有预设'));
   }
-  function download(doc){
-    const data=core.exportNativePreset(doc);
-    ui().downloadJson(ui().safeName(doc.name)+'.json',data);
+  function exportControls(doc,invalidate=()=>{}){
+    const {privateCount,scripts,removed}=core.inspectExportPrivacy(doc);
+    const panel=el('section','cp-source stack');
+    let includePrivate=false,acknowledged=false,stripScripts=false;
+    if(privateCount){
+      const warning=check('ack-private','我知道目标酒馆不会继承本地不送模保护',false,on=>{
+        acknowledged=on;invalidate();
+      });
+      warning.hidden=true;
+      const safe=el('div','stack',info('chatPreset.excluded',{count:privateCount}));
+      if(removed.length)safe.append(info('疑似含私密副本或无法核实，安全导出会移除以下字段。'),
+        raw('pre',removed.map(item=>item.path).join('\n')));
+      panel.append(safe,check('include-private','个人完整备份（含不送模私密块）',false,on=>{
+        includePrivate=on;acknowledged=false;warning.querySelector('input').checked=false;
+        warning.hidden=!on;safe.hidden=on;invalidate();
+      }),warning);
+    }
+    if(scripts.length)panel.append(scriptSummary(scripts),check('strip-scripts','导出去脚本副本',false,on=>{
+      stripScripts=on;invalidate();
+    }));
+    panel.hidden=!privateCount && !scripts.length;
+    return {panel,options(){
+      if(includePrivate && !acknowledged)throw Error('请先确认不送模保护的变化。');
+      return {includePrivate,stripScripts,excludeUnsafeExtensions:!includePrivate};
+    }};
+  }
+  function download(doc,verify=()=>{}){
+    const identity=owner(),controls=exportControls(doc);
+    const send=()=>{
+      if(identity!==owner())throw Error('chatPreset.stale');
+      verify();
+      const data=core.exportNativePreset(doc,controls.options());
+      ui().downloadJson(ui().safeName(doc.name)+'.json',data);
+    };
+    if(controls.panel.hidden)return send();
+    const box=modal('导出 ST JSON','export',doc.name);
+    box.body.append(controls.panel,el('div','cp-dialog-foot',box.button('export-confirm','确认导出',()=>{
+      send();box.close();
+    },true)));
   }
   async function versions(ctx,undo=false){
     const {doc,identity,commit}=ctx;
@@ -215,7 +276,13 @@
     if(!rows.length)box.body.append(info('暂无预设快照'));
     for(const item of rows){
       const details=el('details','cp-version',raw('summary',new Date(item.time).toLocaleString()+' · '+item.reason+' · '+item.label));
-      details.append(raw('pre',JSON.stringify(core.exportNativePreset(item.value),null,2)),
+      details.append(raw('pre',JSON.stringify(core.exportNativePreset(item.value,{includePrivate:true}),null,2)),
+        box.button('snapshot-export','导出 ST JSON',()=>{
+          // The current privacy flag must also protect older, unmarked snapshots.
+          const copy=structuredClone(item.value),ids=copy.meta.noSendIdentifiers;
+          for(const id of doc.meta.noSendIdentifiers)if(prompt(copy,id) && !has(ids,id))ids.push(id);
+          download(copy,ctx.guard);
+        }),
         el('div','cp-dialog-foot',box.button('restore','恢复预设快照',async()=>{await commit(item.value,'恢复预设快照');box.close();})));
       box.body.append(details);
     }
@@ -626,7 +693,7 @@
         const stitchBtn=action('card-stitch','积木缝合器',()=>{
           const ctx=makeQuickCtx(doc);ctx.guard();return tools.stitch(ctx);
         });
-        const expBtn=action('card-export','导出 ST JSON',()=>download(doc));
+        const expBtn=action('card-export','导出 ST JSON',()=>download(doc,()=>guard(doc,identity)));
         card.append(...[topTags,raw('h3',doc.name),
           el('small','cp-card-stats',t('chatPreset.shelfMeta',stats)),
           stats.excerpt?raw('p',stats.excerpt,'cp-card-excerpt'):null,
@@ -708,7 +775,7 @@
     const utilBar=el('div','cp-secondary-actions',
       action('revise','AI 局部改稿',invoke(tools.revise)),
       action('duplicate','派生副本',invoke(duplicate)),
-      action('export','导出 ST JSON',invoke(()=>download(doc))),
+      action('export','导出 ST JSON',invoke(()=>download(doc,ctx.guard))),
       action('history','快照历史',invoke(versions)),
       action('undo','撤销上次更改',invoke(()=>versions(ctx,true))),
       action('new','新建预设',()=>newPreset(identity)),
@@ -732,5 +799,5 @@
     }else if(queued)pane.append(info('请先保存或放弃编辑。'));
   }
   root.TAChatPresetPanel={render,fromFragment,helpers:{el,raw,row,group,label,input,menu,check,info,badge,action,modal,pick,report,diff,
-    t,ui,lib,owner,has,toggle,prompt,scope,find,download,sameValue,roleText,scopeLabel,markerName}};
+    t,ui,lib,owner,has,toggle,prompt,scope,find,download,exportControls,sameValue,roleText,scopeLabel,markerName}};
 })(globalThis);

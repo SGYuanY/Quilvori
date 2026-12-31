@@ -376,3 +376,171 @@ test('v7 stores sanitized rows and work state atomically, prunes per-owner limit
   assert.equal(keys().some(k=>Array.isArray(k) && k[0].startsWith('chatPreset')),false);
   assert.deepEqual(plain((await db.workingState()).state),state());
 });
+
+const cloudKeys=['vertexai_region','vertexai_express_project_id','azure_deployment_name','workers_ai_account_id'];
+function legacyDoc(){
+  const value=doc();
+  value.rawParams.vertexai_region=secret;
+  value.rawParams.extensions={keep:42,rows:[{vertexai_express_project_id:secret}]};
+  value.prompts[0].azure_deployment_name=secret;
+  value.prompt_order[0].order[0].workers_ai_account_id=secret;
+  return value;
+}
+test('the four device fields migrate only on legacy reads, including embedded snapshots',()=>{
+  const {TAStore:store,TAFormats:formats}=runtime(),old=legacyDoc(),before=structuredClone(old);
+  const input={...old.rawParams,prompts:old.prompts,prompt_order:old.prompt_order};
+  const {preset,stripped}=presets.importNativePreset(input);
+  assert.deepEqual(stripped.map(r=>r.key).sort(),[...cloudKeys].sort());
+  assert.ok(stripped.every(r=>r.reason==='cloud_config'));
+  clean([preset,stripped]);
+  assert.ok(presets.hasSensitiveData(old));assert.deepEqual(presets.diagnose(old),['private']);
+  assert.throws(()=>store.verify({chatPresets:[old]}));
+  assert.throws(()=>formats.backupOf({chatPresets:[old]}));
+  assert.throws(()=>snapshot(old));
+  const row={...snapshot(doc()),value:old};
+  assert.throws(()=>history.normalize(withHistory(row).chatPresetHistory));
+  const packet={atelier:'tavern-atelier',backupVersion:2,library:{chatPresets:[old]},workState:withHistory(row)};
+  for(const saved of [packet,packet.library,{atelier:packet.atelier,library:packet.library}]){
+    const data=formats.readBackup(saved);
+    clean(data);
+    assert.equal(data.library.chatPresets[0].rawParams.extensions.keep,42);
+    if(saved===packet)assert.equal(data.workState.chatPresetHistory.snapshots[0].value.id,0);
+  }
+  const restored=store.parseSaved(JSON.stringify(packet.library));
+  clean(restored);assert.deepEqual(old,before);
+  const leaked=[{api_key:secret},{reverse_proxy:secret},{headers:{x:secret}},'-----BEGIN PRIVATE KEY-----'+secret];
+  for(const poison of leaked){
+    const forged=legacyDoc();forged.rawParams.vertexai_region=poison;
+    assert.throws(()=>store.parseSaved(JSON.stringify({chatPresets:[forged]})));
+    assert.throws(()=>formats.readBackup({...packet,library:{chatPresets:[forged]}}));
+    assert.throws(()=>formats.readBackup({...packet,workState:withHistory({...row,value:forged})}));
+  }
+});
+
+test('v7 reads old library, history and device-only baseline without allowing a new unclean write',async()=>{
+  const open=device(),{store,db,lib,tables}=await open(),value=doc();
+  lib.chatPresets=[value];await saveWithSnapshot(store,lib,snapshot(value));
+  await db.saveChatPresetSync('0',{file:'local.json',base:value});
+  const control=prefix=>[...tables.library].find(([key])=>JSON.parse(key)[0]===prefix)[1];
+  control('chatPresetHistory').value=legacyDoc();
+  control('chatPresetSync').value.base=legacyDoc();
+  const stored=[...tables.libraryRecords.values()].find(row=>row.value?.schemaVersion===1 && row.value.prompts);
+  stored.value=legacyDoc();
+  const live=await open();
+  clean([live.lib,await live.h.read(),await live.db.workingState(true),await live.db.readChatPresetSync(0)]);
+  assert.equal((await live.db.readChatPresetSync(0)).base.rawParams.extensions.keep,42);
+  await live.h.append(snapshot(doc(),4));
+  clean(await live.h.read());
+  assert.throws(()=>live.store.save({...live.lib,chatPresets:[legacyDoc()]}));
+  await assert.rejects(live.h.append({...snapshot(value),value:legacyDoc()}));
+  await assert.rejects(live.db.saveChatPresetSync(0,{base:legacyDoc()}));
+  control('chatPresetSync').value.base.rawParams.api_key=secret;
+  await assert.rejects(live.db.readChatPresetSync('0'));
+  control('chatPresetHistory').value.rawParams.headers={};
+  await assert.rejects(live.h.read());await assert.rejects(live.db.workingState());
+});
+
+async function workerRead(name,packet){
+  const messages=[];
+  const env=vm.createContext({structuredClone,crypto:webcrypto,URL,TextEncoder,TextDecoder,Blob,Response,ReadableStream,
+    performance,setTimeout,clearTimeout,postMessage:data=>messages.push(data)});
+  env.self=env;
+  env.importScripts=(...files)=>{
+    for(const file of files)new vm.Script(readFileSync(new URL('../js/'+file,import.meta.url),'utf8'),{filename:file}).runInContext(env);
+  };
+  env.importScripts(name+'.js');
+  const file=new Blob(['\uFEFF',JSON.stringify(packet)]);
+  if(name==='backup-preview-worker'){
+    await env.onmessage({data:{id:1,method:'prepare',args:[file,{},true]}});
+    if(!messages.at(-1).error)await env.onmessage({data:{id:2,method:'work',args:[]}});
+  }else{
+    const deviceDB=await device()();
+    env.TALibraryDB.rehearse=deviceDB.db.rehearse;
+    await env.onmessage({data:{file,name:'quilvori-rehearsal-v1-'+'a'.repeat(32)}});
+  }
+  return messages.at(-1);
+}
+for(const name of ['backup-preview-worker','rehearsal-worker'])test(name+' migrates library and history but rejects forged values',async()=>{
+  const packet={atelier:'tavern-atelier',backupVersion:2,library:{chatPresets:[legacyDoc()]},
+    workState:withHistory({...snapshot(doc()),value:legacyDoc()})};
+  const message=await workerRead(name,packet);
+  assert.equal(message.error,undefined);
+  clean(message);
+  if(message.report){
+    assert.equal(message.report.counts.chatPresetHistory,1);
+    assert.deepEqual(plain(message.report.verification.differences),[]);
+  }else{
+    assert.equal(message.value.library.chatPresets[0].id,0);
+    assert.equal(message.value.workState.chatPresetHistory.snapshots[0].value.rawParams.extensions.keep,42);
+  }
+  for(const item of [packet.library.chatPresets[0],packet.workState.chatPresetHistory.snapshots[0].value]){
+    item.rawParams.reverse_proxy=secret;
+    const failed=await workerRead(name,packet);
+    assert.ok(failed.error);clean(failed);
+    delete item.rawParams.reverse_proxy;
+  }
+});
+
+test('native sharing hides private IDs in all scopes and flags copied, grouped and opaque assets without touching the manuscript',()=>{
+  const input={temperature:0,other:{copy:'text '+secret},extensions:{
+    groups:{vendor:{nested:secret}},opaque:'x'.repeat(270000),safe:{custom:42},
+    quilvori_preset_ui:{version:1,groups:[{identifiers:[0,'00']}]}},
+    prompts:[{identifier:0,content:secret},{identifier:'00',content:'visible',vendor:[{copy:secret}]}],
+    prompt_order:[{character_id:0,extra:secret,order:[{identifier:'0'},{identifier:'00',vendor:secret},{identifier:0}]},
+      {character_id:'00',order:[{identifier:0}]}]};
+  const {preset}=presets.importNativePreset(input,{id:0});
+  assert.deepEqual(presets.exportNativePreset(preset),input);
+  preset.meta.noSendIdentifiers=['0'];preset.meta.notes=secret;
+  const before=structuredClone(preset),out=presets.exportNativePreset(preset);
+  assert.deepEqual(out.prompts.map(p=>p.identifier),['00']);
+  assert.deepEqual(out.prompt_order.map(s=>s.order.map(r=>r.identifier)),[['00'],[]]);
+  const report=presets.inspectExportPrivacy(preset);
+  assert.equal(report.privateCount,1);
+  assert.deepEqual(report.removed.map(r=>r.path).sort(),['$.extensions.groups','$.extensions.opaque',
+    '$.extensions.quilvori_preset_ui','$.other','$.prompts[0].vendor','$.prompt_order[0].extra',
+    '$.prompt_order[0].order[0].vendor'].sort());
+  const safe=presets.exportNativePreset(preset,{excludeUnsafeExtensions:true});
+  clean([report,safe]);assert.deepEqual(safe.extensions,{safe:{custom:42}});
+  assert.deepEqual(presets.exportNativePreset(preset,{includePrivate:'false'}),out);
+  assert.equal(safe.temperature,0);assert.equal(safe.prompts[0].content,'visible');
+  assert.deepEqual(presets.exportNativePreset(preset,{includePrivate:true}),input);
+  assert.deepEqual(preset,before);
+  const {TAFormats:formats}=runtime();
+  const packet=formats.backupOf({chatPresets:[preset]},withHistory(snapshot(preset)));
+  assert.equal(packet.backupVersion,2);assert.equal(packet.workState.chatPresetHistory.version,1);
+  const restored=formats.readBackup(packet);
+  assert.deepEqual(plain(restored.library.chatPresets[0]),preset);
+  assert.deepEqual(plain(restored.workState.chatPresetHistory.snapshots[0].value),preset);
+});
+
+test('private inspection recognizes embedded JSON copies and keeps unrelated group and version numbers',()=>{
+  const body='private\n"paragraph"',group={version:1,groups:[{id:0,identifiers:['00']}]};
+  const {preset}=presets.importNativePreset({extensions:{quilvori_preset_ui:group,copy:JSON.stringify({body})},
+    prompts:[{identifier:0,content:body},{identifier:'00',content:'public'}]});
+  preset.meta.noSendIdentifiers=['0'];
+  assert.deepEqual(presets.exportNativePreset(preset,{excludeUnsafeExtensions:true}).extensions,{quilvori_preset_ui:group});
+});
+
+test('detects standalone scripts without exposing code and offers lossless or script-free native assets',()=>{
+  const code='throw Error("must stay text")',script={type:'script',id:0,name:'星',content:code,button:{buttons:[]}};
+  const info=presets.classifyImport(script);
+  assert.deepEqual(info,{kind:'script',name:'星',type:'script',bytes:Buffer.byteLength(JSON.stringify(script))});
+  assert.throws(()=>presets.importNativePreset({...script,prompts:[]}));
+  for(const item of [null,{},false,[],{prompts:[{}]}])assert.equal(presets.classifyImport(item).kind,'invalid');
+  const kept={regex_scripts:[{name:'keep'}],baibaiToolkit:{regexGroups:[0]},other:{nested:[0,null,'']}},
+    scripts=[script,{...script,content:'x'.repeat(3*1024*1024)}];
+  const input={temperature:0.2,prompts:[{identifier:0,content:'visible'},{identifier:'00',content:'hidden'},
+    {identifier:'chatHistory',marker:true},{identifier:'conditional',content:'later',injection_trigger:['swipe']}],
+    prompt_order:[{character_id:0,order:[{identifier:'0'},{identifier:'00',enabled:false},
+      {identifier:'chatHistory'},{identifier:'conditional'}]}],extensions:{...kept,tavern_helper:{scripts,variables:{}},
+      TavernHelper_scripts:[script],transam_console:{settings:{a:1}}}};
+  const full=presets.classifyImport(input);
+  assert.equal(full.kind,'preset');assert.equal(full.active,1);assert.equal(full.regex,1);
+  assert.equal(full.scripts[0].count,2);assert.ok(full.scripts[0].bytes>3*1024*1024);
+  assert.equal(full.scripts[1].count,1);assert.equal(full.scripts.length,3);
+  const copy=presets.stripExtensionScripts(full.preset);
+  assert.deepEqual(copy.removed,full.scripts);assert.ok(presets.valid(copy.preset));
+  for(const output of [presets.exportNativePreset(copy.preset),presets.exportNativePreset(full.preset,{stripScripts:true})])
+    assert.deepEqual(output,{...input,extensions:kept});
+  assert.deepEqual(presets.exportNativePreset(full.preset),input);
+});

@@ -183,7 +183,7 @@
     if(row.bytesReceived!=null&&(!Number.isSafeInteger(row.bytesReceived)||row.bytesReceived<0))fail('record.bytesReceived');
     return row;
   }
-  function normalize(input) {
+  function normalize(input,{stored=false}={}) {
     if(!object(input)||!all.every(key=>Array.isArray(input[key])))fail('workState');
     const batches=new Map();
     for(const row of input.drafts){
@@ -193,7 +193,7 @@
     }
     const state={drafts:input.drafts.map(row=>draft(row,batches.get(batchKey(row?.plan)))),versions:input.versions.map(snapshot),limits:input.limits.map(limit),records:input.records.map(record)};
     if(own(input,'chatPresetHistory')){
-      const history=root.TAChatPresetHistory.normalize(input.chatPresetHistory);
+      const history=root.TAChatPresetHistory.normalize(input.chatPresetHistory,{stored});
       if(history.snapshots.length || history.limits.length)state.chatPresetHistory=history;
     }
     if(own(input,'creationSessions')){

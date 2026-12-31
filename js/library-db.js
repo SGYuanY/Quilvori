@@ -153,7 +153,7 @@
         return {...row.value,[row.body]:take(payloadKey(field,id)).value};
       })]));
     if (items.size || Object.keys(library).length!==fields.length) throw unavailable();
-    return root.TAStore.verify(library);
+    return root.TAStore.verifyStored(library);
   }
   // Scope hints only describe existing records. Insertions, deletions and bulk operations
   // without a specific scope go through full validation and replace the ordered layout.
@@ -538,7 +538,8 @@
     const versions=control.getAll(syncRange(presetVersions)),limits=control.getAll(syncRange(presetLimits));
     limits.onsuccess=()=>{
       try{
-        const before={version:1,snapshots:versions.result,limits:limits.result};
+        const before={version:1,snapshots:versions.result.map(row=>({...row,
+          value:root.TAChatPresets.stripLegacyCloudFields(row.value)})),limits:limits.result};
         const next=root.TAChatPresetHistory.apply(before,change);
         const kept=new Set(next.snapshots.map(row=>String(row.id)));
         for(const row of before.snapshots)if(!kept.has(String(row.id)))control.delete(snapshotKey(row));
@@ -560,7 +561,7 @@
     return readPresetData(async control=>{
       const [snapshots,limits]=await Promise.all([request(control.getAll(syncRange(presetVersions))),
         request(control.getAll(syncRange(presetLimits)))]);
-      return root.TAChatPresetHistory.normalize({version:1,snapshots,limits});
+      return root.TAChatPresetHistory.normalize({version:1,snapshots,limits},{stored:true});
     });
   }
   function writePresetData(write){
@@ -587,6 +588,10 @@
     const key=presetKey(presetSync,id);
     const row=await readPresetData(control=>request(control.get(key)));
     if(row===undefined)return null;
+    if(row.value?.base!=null){
+      row.value.base=root.TAChatPresets.stripLegacyCloudFields(row.value.base);
+      if(!root.TAChatPresets.valid(row.value.base))throw conflict();
+    }
     if(!root.TAStore.sameId(row.presetId,id) || root.TAChatPresets.hasSensitiveData(row))throw conflict();
     return row.value;
   }
@@ -757,7 +762,7 @@
       ...(presetRows.length || retention.length?{chatPresetHistory:{version:1,snapshots:presetRows,limits:retention}}:{}),
       ...(history?{creationSessions:history.map(row=>sessionRow(row,headIdentity(head)))}:{}),limits:keys.map((key,i)=>{
       const [kind,id]=JSON.parse(key);return {kind,id,keep:limits[i]};
-    })});
+    })},{stored:true});
     return {token:token??null,revision:head?.seq??0,state:work,library:withLibrary?unpack(parts):null,
       ...(files?{syncHints:(head?.seq??0)===expected?files.hints:[],boundWorks:files.boundWorks}:{})};
   }
@@ -997,12 +1002,12 @@
       const prior=await readControl(db,undoKey);
       try {
         if (prior?.rows) return unpack(prior.full ? prior.rows : rows,prior.full ? [] : prior.rows);
-        if (prior?.data) return store.verify(prior.data);
+        if (prior?.data) return store.verifyStored(prior.data);
       } catch (_) {}
       const checkpoint=await readControl(db,checkpointKey);
       try {
         if (checkpoint?.full) return unpack(checkpoint.rows);
-        if (checkpoint?.data) return store.verify(checkpoint.data);
+        if (checkpoint?.data) return store.verifyStored(checkpoint.data);
       } catch (_) {}
       const archived=await readControl(db,archiveKey);
       try {return store.parseSaved(archived?.raw);} catch (_) {return null;}
@@ -1036,7 +1041,7 @@
     }
     if (!initial) {
       try {
-        initial={library:head.format===format ? unpack(rows) : store.verify(head.data),persistent:true,fresh:false};
+        initial={library:head.format===format ? unpack(rows) : store.verifyStored(head.data),persistent:true,fresh:false};
       } catch (_) {
         initial={corrupt:true,raw:head.format===format ? JSON.stringify({head,rows}) :
           typeof head.data==='string' ? head.data : JSON.stringify(head.data),previous:await previousVersion()};
