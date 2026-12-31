@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createRequire } from 'node:module';
 import { EventEmitter } from 'node:events';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 import { createImporter } from '../extensions/quilvori-story/importer.js';
 import { messages } from '../extensions/quilvori-story/strings.js';
 import '../js/formats.js';
@@ -122,7 +124,10 @@ function host(t, expectedAvatar = 'Rain.png') {
         if (multipart || options.method === 'GET') assert.equal(options.headers.has('Content-Type'), false);
         else assert.equal(options.headers.get('Content-Type'), 'application/json');
         const data = options.body && (multipart ? options.body : JSON.parse(options.body));
-        if (url === '/api/settings/get') return Response.json({ settings: JSON.stringify({ extension_settings: state.settings }) });
+        if (url === '/api/settings/get') return Response.json({ settings: JSON.stringify({ extension_settings: state.settings }),
+            openai_setting_names: [...(state.native?.keys() ?? [])],
+            openai_settings: [...(state.native?.values() ?? [])].map(value => JSON.stringify(value)),
+            quickReplyPresets: state.quick ?? [] });
         if (url === '/api/worldinfo/list') {
             if (reject === url) return new Response(null, { status: 503 });
             return Response.json([...worlds.keys()].map(file_id => ({ file_id })));
@@ -187,8 +192,12 @@ function host(t, expectedAvatar = 'Rain.png') {
             state.onWorldSave?.();
             return Response.json({ ok: true });
         }
-        if (url === '/api/quick-replies/save') return new Response('OK');
+        if (url === '/api/quick-replies/save') {
+            state.quick?.push(structuredClone(data));
+            return new Response('OK');
+        }
         if (url === '/api/presets/save') {
+            state.native?.set(data.name, structuredClone(data.preset));
             await state.onPresetSave?.(data);
             return Response.json({ name: data.name });
         }
@@ -201,6 +210,214 @@ function host(t, expectedAvatar = 'Rain.png') {
         },
         setBusy(value) { busy = value; }, reject(url) { reject = url; } };
 }
+
+// Run the shipped classic worker behind an in-process message boundary. The
+// Chrome suite also exercises the same protocol using a real File and Worker.
+const workerSource = readFileSync(new URL('../extensions/quilvori-story/pack-worker.js', import.meta.url), 'utf8');
+const chatItem = (name = 'Current') => ({ name, data: { prompts: [{ identifier: 0, content: 'ORIGINAL_BODY' }],
+    prompt_order: [{ character_id: 0, order: [{ identifier: '0' }] }], openai_token_limit_parameter: 'auto',
+    extensions: { regex_scripts: [{ id: '00', scriptName: 'Snow', findRegex: '/snow/g', disabled: true }] } },
+    globalRegexRefs: ['extensions.regex_scripts:0'] });
+function workerHost(t) {
+    const fixture = host(t), { adapters, state, importer } = fixture;
+    state.native = new Map([['Current', native()]]);
+    state.quick = [];
+    const workers = [];
+    adapters.createWorker = () => {
+        const worker = {
+            calls: [], terminated: 0,
+            postMessage(data) {
+                worker.calls.push({ op: data.op, key: data.key, handle: data.handle });
+                void self.onmessage({ data });
+            },
+            terminate() { worker.terminated++; },
+        };
+        const self = { close() {}, postMessage(data) { worker.onmessage({ data: structuredClone(data) }); } };
+        vm.runInNewContext(workerSource, { self, crypto, TextDecoder, TAStPack: companion,
+            importScripts: url => assert.equal(url, './pack.js') });
+        workers.push(worker);
+        return worker;
+    };
+    const open = (assets, signal) => importer.open(new File([workshop.serialize(assets)], 'Test.quilvori-st.json'), signal);
+    return { ...fixture, workers, open };
+}
+
+test('only the active worker ticket and original private rows can authorize a native save-as', async t => {
+    const { importer, open, workers, writes, registry, live, state } = workerHost(t);
+    const original = structuredClone(live), doc = chatItem(), current = structuredClone(state.native.get('Current'));
+    const ticket = await open({ chatPresets: [doc, chatItem('Other')] });
+    const [worker] = workers;
+    assert.deepEqual(worker.calls.map(c => c.op), ['open']);
+    assert.doesNotMatch(JSON.stringify(ticket), /ORIGINAL_BODY|snow|handle/);
+    assert.equal(ticket.summary.chatPresets[0].bytes, Buffer.byteLength(JSON.stringify(doc)));
+    await assert.rejects(importer.preview(structuredClone(ticket)), { code: 'stale' });
+    await assert.rejects(importer.preview({ handle: 'fake' }), { code: 'stale' });
+    ticket.summary.chatPresets[0].key = 'chatPresets:1';
+    ticket.summary.chatPresets[0].name = 'Fake';
+    ticket.summary.chatPresets[0].data = { prompts: [] };
+    const first = await importer.preview(ticket);
+    const plan = await importer.preview(ticket);
+    await assert.rejects(importer.apply(first, all(first)), { code: 'stale' });
+    await assert.rejects(importer.apply(structuredClone(plan), all(plan)), { code: 'stale' });
+    assert.doesNotMatch(JSON.stringify(plan), /ORIGINAL_BODY|snow|Fake/);
+    assert.deepEqual(plan.items.map(row => row.type), ['chatPreset', 'chatPreset']);
+    const row = plan.items[0], name = row.name, key = row.key;
+    assert.ok(name.startsWith('Current ('));assert.notEqual(name, 'Current');
+    assert.deepEqual(row.sizes, workshop.presetSizes(name, doc.data));
+    row.name = 'Current';row.globalRegexRefs.length = 0;row.data = { prompts: [] };row.key = 'other';
+    worker.calls.length = 0;
+    let outcomes;
+    const result = await importer.apply(plan, [key], undefined, rows => { outcomes = rows; });
+    assert.deepEqual(result, { applied: 1, errors: [] });
+    assert.deepEqual(outcomes.map(row => row.outcome), ['packApplied', 'packSkipped']);
+    assert.deepEqual(worker.calls.map(c => [c.op, c.key]), [
+        ['get', 'chatPresets:0'], ['release', 'chatPresets:0'], ['dispose', undefined],
+    ]);
+    assert.ok(worker.calls[0].handle.length > 16);
+    assert.equal(worker.terminated, 1);
+    assert.deepEqual(writes, [{ url: '/api/presets/save', data: { apiId: 'openai', name, preset: doc.data } }]);
+    assert.deepEqual(state.native.get(name), doc.data);
+    assert.deepEqual(state.native.get('Current'), current);
+    assert.deepEqual(registry.presets[registry.preset_names[name]], doc.data);
+    assert.deepEqual(live, original);
+    await assert.rejects(importer.preview(ticket), { code: 'stale' });
+    await assert.rejects(importer.apply(plan, [key]), { code: 'stale' });
+    const second = await open({ chatPresets: [doc] });
+    const review = await importer.preview(second);
+    assert.notEqual(workers[1].calls.find(c => c.op === 'get').handle, worker.calls[0].handle);
+    importer.dispose(second);importer.dispose(second);
+    await assert.rejects(importer.apply(review, all(review)), { code: 'stale' });
+    assert.equal(workers[1].terminated, 1);assert.equal(writes.length, 1);
+});
+
+test('worker refuses an invalid token and a released item key before either can be used for writing', async t => {
+    const { open, workers, importer, writes } = workerHost(t);
+    const ticket = await open({ chatPresets: [chatItem()] });
+    await importer.preview(ticket);
+    const [worker] = workers, { handle, key } = worker.calls.find(call => call.op === 'get');
+    const send = data => new Promise(resolve => {
+        worker.onmessage = event => resolve(event.data);
+        worker.postMessage({ id: 50, op: 'get', handle, key, ...data });
+    });
+    assert.equal((await send({ handle: 'forged' })).error, 'stale');
+    assert.equal((await send({ key: 'chatPresets:999' })).error, 'stale');
+    assert.deepEqual((await send({})).value, chatItem());
+    await send({ op: 'release' });
+    assert.equal((await send({})).error, 'stale');
+    importer.dispose(ticket);
+    assert.deepEqual(writes, []);
+});
+
+test('a competing server create, failed validation or cancellation cannot publish a worker item', async t => {
+    const { importer, open, workers, state, writes } = workerHost(t);
+    const assets = { chatPresets: [chatItem()] };
+    const ticket = await open(assets), plan = await importer.preview(ticket);
+    const name = plan.items[0].name;
+    state.native.set(name, native());
+    const result = await importer.apply(plan, all(plan));
+    assert.equal(result.errors[0].code, 'stale');
+    assert.deepEqual(state.native.get(name), native());
+    await assert.rejects(importer.open(new File(['{'], 'Bad.json')));
+    const abort = new AbortController(), another = await open(assets, abort.signal);
+    abort.abort();
+    await assert.rejects(importer.preview(another), { code: 'stale' });
+    assert.deepEqual(workers.map(w => w.terminated), [1, 1, 1]);
+    await assert.rejects(importer.open({ size: 256 * 1024 * 1024 + 1 }), { code: 'size' });
+    assert.equal(workers.length, 3);
+    assert.deepEqual(writes, []);
+});
+
+test('mixed v2 worker plans fetch original v1 resources by key and preserve grouped injection and settings', async t => {
+    const { importer, open, workers, writes, worlds, api, ctx, state, live } = workerHost(t);
+    const assets = { files, worldBooks: [world], quickReplySets: [quick], presets: [preset],
+        regex: [script('new', 'Test', '/rain/')], chatPresets: [chatItem()] };
+    const ticket = await open(assets), preview = await importer.preview(ticket);
+    assert.doesNotMatch(JSON.stringify([ticket, preview]), /ORIGINAL_BODY|Quiet|Fog|Continue|base64/);
+    const result = await importer.apply(preview, all(preview));
+    assert.deepEqual(result, { applied: 7, errors: [] });
+    assert.equal(worlds.get('Rain').entries[0].content, 'Fog');
+    assert.equal(api.getSetByName('Replies').qrList[0].message, 'Continue');
+    assert.equal(live.prompts.find(row => row.identifier === '0').content, 'Quiet');
+    assert.equal(ctx.extensionSettings.regex.at(-1).findRegex, '/rain/');
+    assert.equal(writes.length, 6);
+    assert.equal(state.native.size, 2);
+    assert.equal(workers[0].terminated, 1);
+});
+
+for (const outcome of ['saved', 'refresh-failed', 'request-timeout', 'save-unconfirmed', 'different', 'payload-too-large']) {
+    test('native POST ' + outcome + ' reports one outcome and never retries', async t => {
+        const { importer, open, adapters, state, registry, live, workers } = workerHost(t);
+        const original = structuredClone(live);
+        adapters.requestTimeout = 10;
+        const ticket = await open({ chatPresets: [chatItem()] }), plan = await importer.preview(ticket);
+        const send = globalThis.fetch, calls = [];
+        let posted = false;
+        if (outcome === 'refresh-failed') registry.presets = new Proxy(registry.presets, { set: () => true });
+        t.mock.method(globalThis, 'fetch', async (url, options) => {
+            if (posted || url === '/api/presets/save') calls.push(url);
+            if (url === '/api/presets/save') {
+                posted = true;
+                if (outcome === 'payload-too-large') return new Response(null, { status: 413 });
+                if (outcome !== 'request-timeout') await send(url, options);
+                if (outcome === 'different') state.native.set(plan.items[0].name, native());
+                return new Promise((_, reject) => options.signal.addEventListener('abort',
+                    () => reject(new DOMException('stopped', 'AbortError')), { once: true }));
+            }
+            if (posted && outcome === 'save-unconfirmed') return new Response(null, { status: 503 });
+            return send(url, options);
+        });
+        let rows;
+        const result = await importer.apply(plan, all(plan), undefined, items => { rows = items; });
+        const expected = outcome === 'different' ? 'save-unconfirmed' : outcome;
+        assert.deepEqual(calls, outcome === 'payload-too-large' ? ['/api/presets/save'] : ['/api/presets/save', '/api/settings/get']);
+        assert.equal(result.applied, ['saved', 'refresh-failed'].includes(outcome) ? 1 : 0);
+        assert.deepEqual(result.errors.map(error => error.code), outcome === 'saved' ? [] : [expected]);
+        assert.equal(rows[0].outcome, outcome === 'saved' ? 'packApplied' : expected);
+        assert.equal(workers[0].terminated, 1);
+        assert.deepEqual(live, original);
+    });
+}
+
+for (const change of ['returned name', 'stored body', 'malformed readback']) {
+    test('native success response with a different ' + change + ' cannot refresh or overwrite a local preset', async t => {
+        const { importer, open, registry, live, state, writes } = workerHost(t);
+        const before = structuredClone(registry), ticket = await open({ chatPresets: [chatItem()] });
+        const plan = await importer.preview(ticket), send = globalThis.fetch;
+        state.onPresetSave = ({ name }) => {
+            if (change === 'stored body') state.native.set(name, native());
+            if (change === 'malformed readback') state.native.set(name, 'NOT_JSON_WITH_LOCAL_SECRET');
+        };
+        t.mock.method(globalThis, 'fetch', async (url, options) => {
+            const response = await send(url, options);
+            return change === 'returned name' && url === '/api/presets/save' ? Response.json({ name: 'Other' }) : response;
+        });
+        const result = await importer.apply(plan, all(plan));
+        assert.equal(result.applied, 0);assert.equal(result.errors[0].code, 'save-unconfirmed');
+        assert.doesNotMatch(JSON.stringify(result), /LOCAL_SECRET/);
+        assert.deepEqual(registry, before);assert.equal(live.preset_settings_openai, 'Current');
+        assert.equal(writes.length, 1);
+    });
+}
+
+test('timeouts on legacy assets check server content instead of resending or inferring from the UI', async t => {
+    const { importer, writes, adapters, state, worlds, cards, api, sprites } = workerHost(t);
+    const doc = parse({ files, worldBooks: [world], quickReplySets: [quick], presets: [preset] });
+    const plan = await importer.preview(doc, { mode: 'standalone' });
+    adapters.requestTimeout = 100;
+    const send = globalThis.fetch;
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+        const response = await send(url, options);
+        if (['/api/characters/import', '/api/sprites/upload', '/api/quick-replies/save', '/api/worldinfo/edit',
+            '/api/presets/save'].includes(url)) throw new DOMException('aborted', 'AbortError');
+        return response;
+    });
+    const result = await importer.apply(plan, all(plan));
+    assert.deepEqual(result, { applied: 5, errors: [] });
+    assert.equal(writes.length, 5);assert.equal(new Set(writes.map(entry => entry.url)).size, 5);
+    assert.equal(worlds.size, 1);assert.equal(cards.size, 1);assert.equal(sprites.size, 1);
+    assert.equal(api.listSets().length, 1);
+    assert.ok(state.native.has('Scenes'));
+});
 
 test('the companion validates a real workshop pack and previews each change before filtered hot import', async t => {
     const { importer, ctx, registry, live, writes, worlds, events, api, QuickReply } = host(t);
@@ -532,6 +749,20 @@ test('a delayed settings save must finish and read back correctly before reporti
     assert.deepEqual(await applyAll(importer, doc), { applied: 1, errors: [] });
     assert.equal(state.settings.regex[0].scriptName, 'New');
     assert.equal(listeners.listenerCount('settings-saved'), 0);
+});
+
+test('a missing native settings callback triggers readback without repeating the save', async t => {
+    const { importer, ctx, adapters, state, events } = host(t);
+    let calls = 0;
+    adapters.saveTimeout = 10;
+    adapters.saveSettings = () => {
+        calls++;
+        state.settings = structuredClone(ctx.extensionSettings);
+        return new Promise(() => {});
+    };
+    const result = await applyAll(importer, parse({ regex: [script(0, 'Changed', '/new/')] }));
+    assert.equal(calls, 1);assert.deepEqual(result, { applied: 1, errors: [] });
+    assert.equal(state.settings.regex[0].scriptName, 'Changed');assert.ok(events.includes('regex-refresh'));
 });
 
 test('a resolved save without a disk change or editing while saving does not report success', async t => {

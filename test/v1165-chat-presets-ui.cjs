@@ -739,7 +739,17 @@ async function safeDeployment({api,run,wait,open,button,field,act,click,edit,fin
         await run(()=>document.querySelector('[data-cp-field=global-copy]').scrollIntoView({block:'start'}));
         await sample('deployment-'+tag);
       }
-      if(tag!=='1440-dark-zh'){await finish('close');continue;}
+      if(tag!=='1440-dark-zh'){
+        await action('export-pack');
+        const fits=await run(async()=>{
+          await document.fonts.ready;
+          return document.querySelector('[data-cp=pack-download]')?.textContent===TAUI.t('下载预设整合包') &&
+            [...document.querySelectorAll('.cp-dialog,.cp-body,.cp-actions,.cp-asset-list')]
+              .every(n=>!n.clientWidth || n.scrollWidth<=n.clientWidth+1);
+        });
+        assert.ok(fits,tag+' pack download controls');
+        await finish('close');continue;
+      }
       await fs.appendFile(config,' ');
       await action('write');
       assert.equal(await hasWrite(),false);assert.match(await dialogText(),/酒馆文件已更改/);
@@ -771,6 +781,45 @@ async function safeDeployment({api,run,wait,open,button,field,act,click,edit,fin
   }
   assert.equal(status.size,6);assert.equal(rules.size,6);
   console.log('Verified read-only probes, forced save-as, reviewed global regex copies and byte-exact rollback in 24 layouts.');
+  await run(async source=>{
+    const lib=TAStore.emptyLibrary();
+    source.prompts.push({identifier:'hidden',content:'PRIVATE_PACK_SENTINEL'});
+    source.extensions.tavern_helper={scripts:[{content:'NEVER_RUN_PACK_SCRIPT'}]};
+    const {preset}=TAChatPresets.importNativePreset(source,{name:'Pack',id:0});
+    preset.meta.noSendIdentifiers=['hidden'];
+    lib.chatPresets=[preset];
+    await TAUI.commitLibrary(TAStore.verify(lib),[],true);
+  },source);
+  await open();await click('[data-cp-open="0"]');
+  await run(()=>{
+    window.capturedPacks=[];
+    TAUI.downloadBlob=async(name,blob)=>capturedPacks.push({name,pack:TAStPack.parse(await blob.text())});
+  });
+  for(const mode of ['public','full','clean']){
+    await act('sync');await present(button('export-pack'));await action('export-pack');
+    assert.equal(await run(()=>document.querySelector('[data-cp-field=include-private]').checked),false);
+    assert.equal(await run(()=>document.querySelectorAll('[data-cp-field=pack-ref]').length),2);
+    assert.equal(await run(()=>document.querySelectorAll('[data-cp-field=pack-ref]:checked').length),0);
+    if(mode!=='public'){
+      await click(field('include-private'));
+      assert.ok(await run(()=>!document.querySelector('[data-cp=pack-download]')));
+      await click(field('ack-private'));
+      if(mode==='clean')await click(field('strip-scripts'));
+      await click('[data-cp-field=pack-ref][data-asset="extensions.regex_scripts:0"]');
+    }
+    await finish('pack-download');
+    const {name,pack}=await run(()=>capturedPacks.at(-1));
+    assert.equal(name,'Pack.quilvori-st.json');assert.equal(pack.format,'quilvori.st-pack.v2');
+    assert.equal(pack.minCompanionVersion,'1.16.5');assert.equal(pack.regexScripts,undefined);
+    const [item]=pack.chatPresets;
+    assert.deepEqual(item.data.prompts,mode==='public'?source.prompts:[...source.prompts,{identifier:'hidden',content:'PRIVATE_PACK_SENTINEL'}]);
+    assert.deepEqual(item.globalRegexRefs,mode==='public'?undefined:['extensions.regex_scripts:0']);
+    assert.equal(!!item.data.extensions.tavern_helper,mode==='full');
+    if(mode==='public')assert.doesNotMatch(JSON.stringify(pack),/PRIVATE_PACK_SENTINEL/);
+    if(mode!=='full')assert.doesNotMatch(JSON.stringify(pack),/NEVER_RUN_PACK_SCRIPT/);
+    assert.deepEqual(item.data.extensions.regex_scripts,source.extensions.regex_scripts);
+  }
+  console.log('Verified workbench v2 download, private block removal, optional helper removal and references without extra scripts.');
 }
 
 // Exercise the shipped controls with a large external preset and no model calls.

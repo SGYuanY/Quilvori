@@ -192,6 +192,7 @@ namespace TAChatPresets {
     if(problem)invalid(problem);
     return {preset,stripped,warnings};
   }
+  // </st-pack> The companion only needs the native decoder above.
   const helperKeys=new Set(['tavern_helper','tavernhelper','tavernhelper_scripts','tavern_helper_scripts',
     'tavern_helper_console','tavernhelper_console','transam_console']);
   const scriptKey=(key:string)=>helperKeys.has(key.toLowerCase());

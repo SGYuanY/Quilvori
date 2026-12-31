@@ -8,6 +8,7 @@ import storyFiles from '../electron/story-files.js';
 import {publicFiles} from '../scripts/package-files.mjs';
 
 test('desktop and ZIP share a collision-free portable companion manifest',()=>{
+  assert.ok(storyFiles.includes('extensions/quilvori-story/pack-worker.js'));
   assert.deepEqual(storyFiles.flatten(),storyFiles.map(file=>['quilvori-story/'+path.basename(file),file]));
   for(const pair of [['a/LICENSE','license'],['a/é.js','b/E\u0301.JS'],['a/index.js','index.js']])
     assert.throws(()=>storyFiles.flatten(pair),/Duplicate companion filename/);

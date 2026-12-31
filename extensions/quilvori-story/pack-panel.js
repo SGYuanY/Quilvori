@@ -41,6 +41,16 @@ function describe(item) {
     if (item.type === 'filterAvailable' || item.type === 'enableExtension') {
         detail.append(label(item.name === 'true' ? 'packOn' : 'packOff'));
     } else detail.append(authored(item.name));
+    if (item.type === 'chatPreset' && item.sizes) {
+        detail.append(node('div', label('packCopyOnly'), 'qs-pack-note'));
+        const { compact, request, formatted } = item.sizes;
+        detail.append(node('div', label('packSizes') + ' · ' + [compact, request, formatted].join(' / '), 'qs-pack-note'));
+        if (item.globalRegexRefs.length) {
+            const refs = node('div', label('packReferences'), 'qs-pack-note');
+            for (const key of item.globalRegexRefs) refs.append(' · ', authored(key));
+            detail.append(refs);
+        }
+    }
     return detail;
 }
 function button(key, handler) {
@@ -85,26 +95,35 @@ async function showPack(file, importer, isBusy) {
     const backups = node('div', undefined, 'qs-pack-backups');
     status.setAttribute('role', 'status');
     const footer = node('footer');
-    const close = button('packClose', () => { dialog.close(); dialog.remove(); });
+    const lifetime = new AbortController();
+    let ticket;
+    function release() {
+        if (ticket) importer.dispose(ticket);
+        ticket = null;
+    }
+    function dismiss() {
+        lifetime.abort();
+        release();
+        dialog.remove();
+    }
+    const close = button('packClose', () => { dialog.close(); dismiss(); });
     const apply = button('packApply', applySelected);
     apply.hidden = true;
     footer.append(close, apply);
     body.append(authored(file.name), status, backups);
     dialog.append(title, body, footer);
-    dialog.onclose = () => dialog.remove();
+    dialog.onclose = dismiss;
     dialog.oncancel = event => { if (close.disabled) event.preventDefault(); };
     document.body.append(dialog);
     dialog.showModal();
 
-    let pack;
     try {
         if (isBusy()) { status.textContent = label('packBusy'); return; }
         if (file.size > globalThis.TAStPack.maxBytes) { status.textContent = label('size'); return; }
-        const content = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
-        if (!dialog.open) return;
-        pack = globalThis.TAStPack.parse(content);
+        ticket = await importer.open(file, lifetime.signal);
+        if (!dialog.open) { release(); return; }
     } catch (error) {
-        status.textContent = label(['size', 'duplicate'].includes(error.code) ? error.code : 'packInvalid');
+        status.textContent = label(['size', 'duplicate', 'upgrade-required'].includes(error.code) ? error.code : 'packInvalid');
         return;
     }
 
@@ -116,7 +135,7 @@ async function showPack(file, importer, isBusy) {
     const skipped = new Set();
     const wanted = new Set(), selected = new Set(), states = new Map();
     let plan;
-    if (pack.promptPresets?.length) {
+    if (ticket.summary.promptPresets?.length) {
         const modeField = node('label', label('packMode'));
         mode.append(new Option(label('packMerge'), 'inject'), new Option(label('packSave'), 'standalone'));
         let current, names = [];
@@ -172,7 +191,10 @@ async function showPack(file, importer, isBusy) {
         hint.textContent = label(targetField.hidden ? 'packSaveHint' : 'packMergeHint');
         status.textContent = label('packReading');
         try {
-            plan = await importer.preview(pack, { mode: mode.value || 'standalone', target: target.value });
+            // A retry always reopens the immutable File after the previous
+            // worker was terminated. Never resume a partially consumed ticket.
+            ticket ??= await importer.open(file, lifetime.signal);
+            plan = await importer.preview(ticket, { mode: mode.value || 'standalone', target: target.value });
             if (!dialog.open) return;
             for (const item of plan.items) {
                 const row = node('label', undefined, 'qs-pack-row');
@@ -205,6 +227,7 @@ async function showPack(file, importer, isBusy) {
             apply.hidden = false;
             count();
         } catch (error) {
+            release();
             status.replaceChildren(issue(error));
         } finally {
             controls.disabled = false;
@@ -216,9 +239,14 @@ async function showPack(file, importer, isBusy) {
         for (const [key, { state, action, detail }] of states) {
             const item = saved.get(key);
             const outcome = item?.outcome || (action === 'unchanged' ? action : 'packSkipped');
+            // A retry for a different item must not preselect another native
+            // copy, especially when the first write may already have landed.
+            if (['packApplied', 'refresh-failed', 'save-unconfirmed', 'payload-too-large', 'saved-as', 'preset-changed'].includes(outcome)) {
+                skipped.add(key);
+            }
             if (item) detail.replaceWith(describe(item));
             state.dataset.state = outcome;
-            state.textContent = label(outcome);
+            state.textContent = outcome === 'packApplied' ? label('packRefreshed') : label(outcome);
         }
     }
 
@@ -261,6 +289,7 @@ async function showPack(file, importer, isBusy) {
         } finally {
             // A partial write invalidates the preview. Keep warnings in view and
             // never submit the old selection again, even on a delayed double tap.
+            release();
             apply.hidden = true;
             close.disabled = false;
             status.scrollIntoView({ block: 'nearest' });

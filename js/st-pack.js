@@ -1,4 +1,4 @@
-/* The v1 JSON document is the interchange boundary. Only the decoder and the
+/* v1 stays the default. Only native chat presets require v2. The decoder and
    native merge rules ship in the companion. No library or provider settings. */
 // <st-pack>
 (function (root) {
@@ -10,6 +10,8 @@
   if (commonJS) require('./png');
   const {maxBytes,maxFiles} = bundle;
   const format = 'quilvori.st-pack.v1';
+  const nativeFormat = 'quilvori.st-pack.v2', companionVersion = '1.16.5';
+  const maxPresetBytes = 16 * 1024 * 1024;
   const lists = ['expressions','worldBooks','regexScripts','quickReplySets','promptPresets'];
   const types = {png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp',avif:'image/avif'};
   const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -25,18 +27,67 @@
     if (suffix) bundle.segment(value+suffix);
     return value;
   }
-  function size(source) {
-    if (!text(source)) fail();
-    // At most three UTF-8 bytes per UTF-16 code unit. Avoid a second copy for
-    // ordinary files, and bound the scratch space even for near-limit inputs.
-    if (source.length > maxBytes) fail('size');
-    if (source.length <= maxBytes/3) return;
-    const encoder = new TextEncoder(), buffer = new Uint8Array(65536);
+  const encoder = new TextEncoder(), buffer = new Uint8Array(65536);
+  function utf8(source,limit=maxBytes) {
+    if (source.length>limit) fail('size');
     let total = 0;
     for (let offset=0;offset<source.length;) {
       const {read,written} = encoder.encodeInto(source.slice(offset),buffer);
-      if ((total+=written)>maxBytes) fail('size');
+      if ((total+=written)>limit) fail('size');
       offset+=read;
+    }
+    return total;
+  }
+  function size(source) {
+    if (!text(source)) fail();
+    if (source.length>maxBytes/3) utf8(source);
+  }
+  function jsonBytes(value) {
+    return utf8(JSON.stringify(value));
+  }
+  // Measure exactly what ST sends and pretty-prints, without allocating a
+  // second, potentially much larger string for the four-space indentation.
+  function presetSizes(name,preset) {
+    const compact=jsonBytes(preset);
+    const request=compact+jsonBytes({apiId:'openai',name,preset:null})-4;
+    function padding(value,depth) {
+      if (!value || typeof value!=='object') return 0;
+      const list=Array.isArray(value), keys=Object.keys(value);
+      if (!keys.length) return 0;
+      let extra=1+depth*4+keys.length*(1+(depth+1)*4+(list?0:1));
+      for (const key of keys) extra+=padding(value[key],depth+1);
+      return extra;
+    }
+    return {compact,request,formatted:compact+padding(preset,0)};
+  }
+  function checkVersion(version) {
+    if (!text(version) || !/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/.test(version)) fail();
+    const supported=companionVersion.split('.').map(Number);
+    for (const [i,n] of version.split('.').map(Number).entries()) {
+      if (n>supported[i]) fail('upgrade-required');
+      if (n<supported[i]) break;
+    }
+  }
+  function checkNative(item,globalBodies) {
+    fields(item,['name','data','globalRegexRefs']);
+    const {data,globalRegexRefs=[]}=item;
+    if (!object(data) || !Array.isArray(globalRegexRefs) ||
+        ['__proto__','constructor','prototype'].includes(item.name)) fail('invalid-preset');
+    const {TAChatPresets:native,TAChatPresetAssets:assets}=commonJS?require('./chat-presets'):root;
+    if (native.hasSensitiveData(data)) fail('invalid-preset');
+    utf8(JSON.stringify(data),maxPresetBytes);
+    try { native.importNativePreset(data,{id:0}); }
+    catch { fail('invalid-preset'); }
+    const seen=new Set();
+    for (const ref of globalRegexRefs) {
+      const match=text(ref) && /^(extensions\.)?regex_scripts:(0|[1-9]\d*)$/.exec(ref);
+      if (!match) fail('invalid-preset');
+      if (seen.has(ref)) fail('duplicate');
+      seen.add(ref);
+      const list=(match[1]?data.extensions:data)?.regex_scripts;
+      const rule=Array.isArray(list) && list[Number(match[2])];
+      if (!assets.validRegex(rule) || (rule.scriptName && !rule.scriptName.trim())) fail('invalid-preset');
+      if (globalBodies.get(rule.findRegex)?.has(rule.replaceString ?? '')) fail('duplicate');
     }
   }
   function bytes(image) {
@@ -148,9 +199,14 @@
     preset.data = current;
   }
   function validate(pack) {
-    fields(pack,['format','character','expressionConfig','quickReplyBindings',...lists]);
-    if (pack.format!==format) fail();
+    const v2=pack?.format===nativeFormat;
+    if (v2) {
+      checkVersion(pack.minCompanionVersion);
+      if (!Array.isArray(pack.chatPresets) || !pack.chatPresets.length) fail();
+    } else if (pack?.format!==format) fail();
+    fields(pack,['format','character','expressionConfig','quickReplyBindings',...lists,...(v2?['minCompanionVersion','chatPresets']:[])]);
     let count = Object.hasOwn(pack,'character') ? 1 : 0;
+    if (v2) count+=pack.chatPresets.length;
     for (const key of lists) {
       if (!Object.hasOwn(pack,key)) continue;
       if (!Array.isArray(pack[key])) fail();
@@ -198,6 +254,17 @@
       if (preset.id!=null && idKey(preset.id)===undefined) fail('invalid-preset');
       checkStandalone(preset,!configured);
     }
+    if (v2) {
+      const bodies=new Map();
+      for (const rule of pack.regexScripts ?? []) {
+        if (!bodies.has(rule.findRegex)) bodies.set(rule.findRegex,new Set());
+        bodies.get(rule.findRegex).add(rule.replaceString);
+      }
+      for (const item of pack.chatPresets) {
+        unique('preset',name(item?.name,'.json'));
+        checkNative(item,bodies);
+      }
+    }
     if (configured) {
       const patch = pack.character ? {avatar:pack.character.stem+'.png'} : {};
       for (const key of ['expressionConfig','quickReplyBindings']) if (Object.hasOwn(pack,key)) patch[key]=pack[key];
@@ -214,7 +281,8 @@
   async function verifyImage(filename,data) {
     await bundle.checkImage(filename,data,true);
   }
-  const api = {format,maxBytes,maxFiles,bytes,parse,cardData,verifyImage,sameValue,...merge};
+  const api = {format,nativeFormat,companionVersion,maxBytes,maxFiles,maxPresetBytes,jsonBytes,presetSizes,
+    bytes,parse,cardData,verifyImage,sameValue,...merge};
   function base64(data) {
     if (data.toBase64) return data.toBase64();
     const parts = [];
@@ -285,11 +353,13 @@
     }
     return copy;
   }
-  function assemble({files=[],regex=[],presets=[],worldBooks=[],quickReplySets=[],expressionConfig,quickReplyBindings}) {
-    if (![files,regex,presets,worldBooks,quickReplySets].every(Array.isArray)) fail();
-    if (files.length+regex.length+presets.length+worldBooks.length+quickReplySets.length>maxFiles) fail('size');
+  function assemble({files=[],regex=[],presets=[],worldBooks=[],quickReplySets=[],chatPresets=[],expressionConfig,quickReplyBindings}) {
+    const sources=[files,regex,presets,worldBooks,quickReplySets,chatPresets];
+    if (!sources.every(Array.isArray)) fail();
+    if (sources.reduce((n,list)=>n+list.length,0)>maxFiles) fail('size');
     const pack={format,expressions:[],worldBooks:[],quickReplySets:[],
       regexScripts:regex,promptPresets:[]};
+    if (chatPresets.length) Object.assign(pack,{format:nativeFormat,minCompanionVersion:companionVersion,chatPresets});
     if (expressionConfig!==undefined) pack.expressionConfig=expressionConfig;
     if (quickReplyBindings!==undefined) pack.quickReplyBindings=quickReplyBindings;
     let total=0;

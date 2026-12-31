@@ -23,6 +23,8 @@ test('all six companion locales cover pack review, conflicts and partial imports
     'unavailable','quick-unavailable','quick-disabled','invalid-preset','duplicate','request-failed','refresh-failed',
     'save-failed','busy-skipped','saved-as','sprite-skipped','invalid-image','sprite-restored','sprite-changed',
     'restore-failed','preset-changed','packPending','packRetry','packDownload','conflict',
+    'chatPreset','packCopyOnly','packSizes','packReferences','packRefreshed','upgrade-required',
+    'payload-too-large','request-timeout','save-unconfirmed',
     'packReplace','packExisting','packIncoming','packScoped','packManual','packMigrate','packConflict',
     'invalid-card','replacement-required','folder-skipped','fallback-skipped','scope-skipped'];
   const keys = Object.keys(messages.en).sort();
@@ -42,7 +44,7 @@ test('all six companion locales cover pack review, conflicts and partial imports
 });
 
 // Exercise native FileList, DataTransfer, dialog focus, checkbox events and
-// object URLs in an isolated Chrome profile. Only serve the four public modules.
+// object URLs and the real, same-origin worker in an isolated Chrome profile.
 test('the real companion dialog reviews selections, handles only pack drops and offers recovery', async () => {
   const require = createRequire(import.meta.url);
   require('../js/formats');
@@ -50,7 +52,7 @@ test('the real companion dialog reviews selections, handles only pack drops and 
     name, blocks: [{ id: 'voice-id', content: name, enabled: true }],
   })) });
   const files = new Map();
-  for (const name of ['importer.js', 'pack.js', 'pack-panel.js', 'strings.js']) {
+  for (const name of ['importer.js', 'pack.js', 'pack-worker.js', 'pack-panel.js', 'strings.js']) {
     files.set('/' + name, await readFile(new URL('../extensions/quilvori-story/' + name, import.meta.url)));
   }
   const server = createServer((req, res) => {
@@ -83,7 +85,11 @@ test('the real companion dialog reviews selections, handles only pack drops and 
     }, 'isolated pack dialog');
     tab = await client(page.webSocketDebuggerUrl);
     await until(() => tab.evaluate(() => !!document.getElementById('extensions_settings')), 'extension settings');
-    assert.equal(await tab.evaluate(exercisePanel, pack, characterFixtures(require('../js/st-pack'))), true);
+    const native = require('../js/st-pack').serialize({chatPresets:['Copy','Limit','Timeout','Unknown','Refresh','Skip','Retry'].map(name=>({
+      name, data:{prompts:[{identifier:0,content:'PRIVATE_BODY_'+name}],prompt_order:[],
+        regex_scripts:[{scriptName:'Wind',findRegex:'/wind/',disabled:true}]},globalRegexRefs:['regex_scripts:0'],
+    }))});
+    assert.equal(await tab.evaluate(exercisePanel, pack, characterFixtures(require('../js/st-pack')), native), true);
     assert.deepEqual(tab.exceptions, []);
   } finally {
     if (tab) {
@@ -121,12 +127,13 @@ function characterFixtures(pack) {
   };
 }
 
-async function exercisePanel(content, fixtures) {
+async function exercisePanel(content, fixtures, native) {
   const { createImporter } = await import('/importer.js');
   const { mountPackPanel } = await import('/pack-panel.js');
   const { label } = await import('/strings.js');
   const ctx = { chatCompletionSettings: { preset_settings_openai: 'Live', prompts: [], prompt_order: [] } };
-  const importer = createImporter(() => ctx, () => false);
+  const adapters = {};
+  const importer = createImporter(() => ctx, () => false, adapters);
   const check = (condition, message) => { if (!condition) throw Error(message); };
   const wait = async fn => {
     for (let i = 0; i < 200; i++) {
@@ -278,6 +285,113 @@ async function exercisePanel(content, fixtures) {
   await review(fixtures.manual);
   check(row('regex').textContent.includes(label('packManual')) && input('regex').disabled && !input('regex').checked,
     'S01 leave other scripts to native manual authorization');
+  close();
+  window.fetch = original;
+
+  // The UI must reject oversize files before the worker (or even a byte
+  // reader) is created. Instrument a real same-origin worker for the rest.
+  let started = 0, terminated = 0, reads = 0;
+  adapters.requestTimeout = 30;
+  adapters.createWorker = () => {
+    started++;
+    const worker = new Worker('/pack-worker.js'), terminate = worker.terminate.bind(worker);
+    worker.terminate = () => { terminated++; terminate(); };
+    return worker;
+  };
+  const fake = transfer([filename]);
+  Object.defineProperty(fake.files[0], 'size', { value: 256 * 1024 * 1024 + 1 });
+  fake.files[0].arrayBuffer = () => { reads++; throw Error('read oversize'); };
+  document.body.dispatchEvent(new DragEvent('drop', { bubbles:true, cancelable:true, dataTransfer:fake }));
+  await wait(() => status().includes(label('size')));
+  check(!reads && !started, 'oversize input reached reader');
+  close();
+  content = native.replace('1.16.5', '2.0.0');
+  check(drop([filename]), 'future pack');
+  await wait(() => status().includes(label('upgrade-required')));
+  check(terminated === 1, 'validation failure leaked worker');
+  close();
+  const saved = new Map(), registry = {presets:[{prompts:[]}],preset_names:{Live:0}};
+  const manager = {getPresetList:()=>registry,getSelectedPresetName:()=>'Live',findPreset:name=>registry.preset_names[name]};
+  ctx.getPresetManager = () => manager;
+  let posting = '', ticket, lastPlan;
+  const attempts = [];
+  const v2 = JSON.parse(native);
+  v2.chatPresets[0].data.vendor = 'x'.repeat(2 * 1024 * 1024);
+  native = JSON.stringify(v2);
+  window.fetch = async (url, options) => {
+    if (url === '/api/settings/get') {
+      if (posting === 'Unknown') {posting = '';return new Response(null,{status:500});}
+      posting = '';
+      return Response.json({openai_setting_names:[...saved.keys()],openai_settings:[...saved.values()]});
+    }
+    check(url === '/api/presets/save', 'unexpected v2 write');
+    const {name, preset, apiId} = JSON.parse(options.body);
+    posting = name.split(' ')[0];
+    attempts.push(posting);
+    check(apiId==='openai' && preset.prompts[0].content==='PRIVATE_BODY_'+posting,'altered original');
+    if (posting==='Copy') check(preset.vendor.length===2 * 1024 * 1024,'lost vendor payload');
+    if (posting==='Limit') return new Response(null,{status:413});
+    if (posting!=='Timeout') saved.set(name,preset);
+    if (['Copy','Timeout','Unknown','Refresh'].includes(posting))
+      return new Promise((_,reject)=>options.signal.addEventListener('abort',()=>reject(new DOMException('timeout','AbortError'))));
+    return Response.json({name});
+  };
+  manager.findPreset = name => {
+    if(name.startsWith('Refresh ')){ctx.isGenerating=true;return null;}
+    return registry.preset_names[name];
+  };
+  const originalPreview = importer.preview;
+  importer.preview = async (handle, options) => {
+    ticket = handle;
+    check(JSON.stringify(handle).length<4096 && !JSON.stringify(handle).includes('PRIVATE_BODY_') && !handle.handle,'leaked source or token');
+    handle.summary.chatPresets[0].name = 'Tampered';
+    handle.summary.chatPresets[0].key = 'chatPresets:1';
+    const plan = lastPlan = await originalPreview(handle, options);
+    check(JSON.stringify(plan).length<4096 && !JSON.stringify(plan).includes('PRIVATE_BODY_') &&
+      plan.items[0].name.startsWith('Copy '),'preview used public data');
+    plan.items[0].name = 'Mutated row';
+    plan.items[0].data = {prompts:[]};
+    return plan;
+  };
+  const stale = async fn => {
+    try {await fn();}catch (error) {check(error.code==='stale','expected stale');return;}
+    throw Error('accepted forged or disposed ticket');
+  };
+  await review(native);
+  check(rows().length===7 && row('chatPreset').innerText.includes('regex_scripts:0'),'missing native metadata');
+  check(!document.body.innerText.includes('PRIVATE_BODY_'),'preview exposed body');
+  await stale(()=>originalPreview(structuredClone(ticket)));
+  close();
+  check(terminated===2,'close leaked worker');
+  await stale(()=>originalPreview(ticket));
+  await stale(()=>apply(lastPlan,new Set(lastPlan.items.map(r=>r.key))));
+  await review(native);
+  rows()[5].querySelector('input').click();
+  submit().click();
+  await wait(()=>submit().hidden);
+  const outcomes=rows().map(r=>r.querySelector('[data-state]')?.dataset.state);
+  check(outcomes.join(',')==='packApplied,payload-too-large,request-timeout,save-unconfirmed,refresh-failed,packSkipped,packSkipped',
+    'wrong per-item outcomes '+outcomes+' '+status());
+  check(attempts.join(',')==='Copy,Limit,Timeout,Unknown,Refresh','duplicate or redirected save');
+  check(status().includes('.quilvori-st.json') && status().includes(label('request-timeout')) &&
+    status().includes(label('save-unconfirmed')) && status().includes(label('refresh-failed')),'missing recovery guidance');
+  check(ctx.chatCompletionSettings.preset_settings_openai==='Live' && registry.presets[0].prompts.length===0,'active preset changed');
+  check(terminated===3 && started===3,'completed import retained worker');
+  await stale(()=>originalPreview(ticket));
+  ctx.isGenerating=false;
+  document.querySelector('dialog [role=status] button').click();
+  await wait(()=>!submit().hidden);
+  check(rows().map(r=>Number(r.querySelector('input').checked)).join('')==='0010001','retry reselected saved or uncertain rows');
+  check(attempts.length===5,'retry sent a new write without approval');
+  close();
+  content = native;
+  check(drop([filename]), 'early close');
+  close();
+  await wait(()=>terminated===5);
+  await review(native);
+  window.dispatchEvent(new PageTransitionEvent('pagehide'));
+  await wait(()=>terminated===6);
+  await stale(()=>apply(lastPlan,new Set(lastPlan.items.map(r=>r.key))));
   close();
   window.fetch = original;
   return true;

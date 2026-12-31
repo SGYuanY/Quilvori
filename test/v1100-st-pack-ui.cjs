@@ -56,6 +56,7 @@ suite('v1100-st-pack',async({win,open,run,click,wait,input,download})=>{
     assert.deepEqual(feedback,{receipt:[['info',true]],slip:true},'N01: Web downloads report only a request');
     const doc=JSON.parse(bytes.toString('utf8'));
     assert.equal(doc.format,'quilvori.st-pack.v1');
+    assert.ok(!Object.hasOwn(doc,'chatPresets') && !Object.hasOwn(doc,'minCompanionVersion'));
     if(doc.character)assert.equal(filename,doc.character.stem+'.quilvori-st.json');
     assert.equal(await snapshot(),before,'download leaves the live library, database revision and draft shelf intact');
     return doc;

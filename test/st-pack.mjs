@@ -65,6 +65,99 @@ test('the exported native pack is self-contained and identical in the web and co
   }
 });
 
+const nativeItem=()=>({name:'Harbor',data:{prompts:[{identifier:0,content:'Wind'},{identifier:'00',content:'Other'}],
+  prompt_order:[{character_id:'0',order:[{identifier:'0'},{identifier:'00'}]}],
+  openai_token_limit_parameter:'max_completion_tokens',
+  extensions:{regex_scripts:[{id:'0',scriptName:'Sky',findRegex:'/sky/',replaceString:'mist',disabled:true,vendor:true}]},
+  regex_scripts:[{id:'00',scriptName:'Wind',findRegex:'/wind/'}]},
+  globalRegexRefs:['extensions.regex_scripts:0','regex_scripts:0']});
+const readers=[workshop,companion];
+test('only native presets require a v2 companion and references never duplicate regex bodies',()=>{
+  assert.deepEqual(workshop.create({...assets,chatPresets:[]}),sample);
+  assert.equal(Object.hasOwn(sample,'minCompanionVersion'),false);
+  const item=nativeItem(),value={chatPresets:[item]},source=workshop.serialize(value);
+  const expected={format:'quilvori.st-pack.v2',minCompanionVersion:'1.16.5',chatPresets:[item]};
+  assert.deepEqual(workshop.create(value),expected);
+  assert.equal(source.split('/sky/').length,2);
+  const mixed=workshop.serialize({...assets,...value});
+  for(const reader of readers){
+    assert.deepEqual(reader.parse(source),expected);
+    assert.deepEqual(reader.parse(mixed),{...sample,...expected});
+    for(const version of [undefined,1,null,'','1.16','1.16.5-alpha','01.16.5','1.16.05'])
+      assert.throws(()=>reader.parse(JSON.stringify({...expected,minCompanionVersion:version})));
+    for(const version of ['1.16.6','1.17.0','2.0.0','1.100.0'])
+      assert.throws(()=>reader.parse(JSON.stringify({...expected,minCompanionVersion:version})),{code:'upgrade-required'});
+    for(const fields of [{chatPresets:[]},{minCompanionVersion:'1.16.5'},{chatPresets:[item]}])
+      assert.throws(()=>reader.parse(JSON.stringify({...sample,...fields})));
+    assert.throws(()=>reader.parse(JSON.stringify({...expected,chatPresets:[]})));
+  }
+  const sandbox={TextEncoder,TextDecoder,structuredClone};
+  vm.runInNewContext(readFileSync(new URL('../extensions/quilvori-story/pack.js',import.meta.url),'utf8'),sandbox);
+  assert.deepEqual(JSON.parse(JSON.stringify(sandbox.TAStPack.parse(source))),expected);
+  assert.deepEqual(Object.keys(sandbox).sort(),['TAStPack','TextDecoder','TextEncoder','structuredClone']);
+});
+
+test('both decoders reject hidden connection data, malformed references and cross-list target collisions',()=>{
+  const rejectNative=(item,other={},code)=>{
+    const doc={...workshop.create({chatPresets:[nativeItem()]}),...other,chatPresets:[item]};
+    for(const reader of readers)assert.throws(()=>reader.parse(JSON.stringify(doc)),code?{code}:Error);
+  };
+  const item=nativeItem(),data=item.data;
+  for(const key of ['api_key','reverse_proxy','headers','custom_model','vertexai_region','vertexai_express_project_id',
+    'azure_deployment_name','workers_ai_account_id','additional_parameters','custom_provider_state','__proto__','constructor','prototype']){
+    const dirty={...item,data:{...data,vendor:[{[key]:{body:'LOCAL_ONLY'}}]}};
+    rejectNative(dirty,{},'invalid-preset');
+    assert.throws(()=>workshop.serialize({chatPresets:[dirty]}),{code:'invalid-preset'});
+  }
+  for(const field of ['extra','__proto__','prototype','constructor'])rejectNative({...item,[field]:{}});
+  for(const bad of [null,[],{}, {...data,prompts:[{identifier:0},{identifier:'0'}]},
+    {...data,content:'-----BEGIN PRIVATE KEY-----'}, {...data,prompt_order:[{character_id:0}]}])
+    rejectNative({...item,data:bad});
+  for(const name of ['../out','NUL','a/b','foo.','__proto__'])rejectNative({...item,name});
+  rejectNative({...item,name:'E\u0301CHO'},{promptPresets:workshop.create({presets:[{...preset,name:'écho'}]}).promptPresets},'duplicate');
+  for(const refs of [null,{},'regex_scripts:0',['regex_scripts:00'],['other:0'],['regex_scripts:1'],['extensions.regex_scripts:-1'],
+    ['regex_scripts:0','regex_scripts:0'],[data.regex_scripts[0]],['regex_scripts:0\n'],[0]]){
+    rejectNative({...item,globalRegexRefs:refs});
+  }
+  for(const rule of [{findRegex:''},{findRegex:2},{findRegex:'x',disabled:1},{findRegex:'x',placement:['bad']}])
+    rejectNative({...item,data:{...data,regex_scripts:[rule]}});
+  rejectNative(item,{regexScripts:TAFormats.regexToExport([{id:0,scriptName:'Same',findRegex:'/sky/',replaceString:'mist'}])},'duplicate');
+  rejectNative(item,{regexScripts:TAFormats.regexToExport([{id:'other',scriptName:'Copy',findRegex:'/wind/'}])},'duplicate');
+});
+
+test('v2 counts native presets in both limits and measures the actual ST save and formatted file at 16 MiB',t=>{
+  const item={name:'Harbor',data:{prompts:[]}};
+  const rows=Array.from({length:4095},(_,i)=>({...item,name:String(i)}));
+  const assets={chatPresets:rows,presets:[preset]};
+  const limit=workshop.create(assets);
+  const full=workshop.serialize({chatPresets:[item]}).padEnd(256*1024*1024,' ');
+  for(const reader of readers){
+    assert.equal(reader.parse(JSON.stringify(limit)).chatPresets.length,4095);
+    assert.throws(()=>reader.parse(JSON.stringify({...limit,chatPresets:[...rows,item]})),{code:'size'});
+    assert.equal(reader.maxBytes,256*1024*1024);
+    assert.deepEqual(reader.parse(full).chatPresets,[item]);
+    assert.throws(()=>reader.parse(full+' '),{code:'size'});
+  }
+  assert.throws(()=>workshop.serialize({...assets,chatPresets:[...rows,item]}),{code:'size'});
+  const max=16*1024*1024,name='海岸',presetData={...nativeItem().data,vendor:Array(10000).fill({rows:[0,'00',null]}),tail:'海'};
+  presetData.tail+='a'.repeat(max-Buffer.byteLength(JSON.stringify(presetData)));
+  const sizes={compact:Buffer.byteLength(JSON.stringify(presetData)),
+    request:Buffer.byteLength(JSON.stringify({apiId:'openai',name,preset:presetData})),
+    formatted:Buffer.byteLength(JSON.stringify(presetData,null,4))};
+  assert.equal(sizes.compact,max);
+  assert.ok(sizes.request>max && sizes.formatted>sizes.request);
+  t.diagnostic(JSON.stringify({...sizes,requestRatio:sizes.request/max,formattedRatio:sizes.formatted/max}));
+  const source=workshop.serialize({chatPresets:[{name,data:presetData}]});
+  for(const reader of readers){
+    assert.equal(reader.maxPresetBytes,max);
+    assert.deepEqual(reader.presetSizes(name,presetData),sizes);
+    assert.equal(reader.parse(source).chatPresets[0].data.tail.length,presetData.tail.length);
+    assert.throws(()=>reader.parse(source.replace('"tail":"海','"tail":"海a')),{code:'size'});
+  }
+  presetData.tail+='a';
+  assert.throws(()=>workshop.create({chatPresets:[{name,data:presetData}]}),{code:'size'});
+});
+
 test('a V3-only input keeps its authored data and gets a V2 edition for older clients',()=>{
   const v3={...card,spec:'chara_card_v3',spec_version:'3.0',data:{...card.data,group_only_greetings:['Welcome']}};
   const doc=workshop.create({files:[{path:'characters/Mara.png',bytes:png(v3)}]});

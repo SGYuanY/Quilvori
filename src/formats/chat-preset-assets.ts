@@ -18,6 +18,19 @@ namespace TAChatPresetAssets {
   const object=(v:unknown):v is Fields=>!!v && typeof v==='object' && !Array.isArray(v);
   const integer=(v:unknown)=>Number.isSafeInteger(v) ||
     typeof v==='string' && /^-?\d+$/.test(v) && Number.isSafeInteger(Number(v));
+  // The generic importer filters nonnumeric placements. Reject malformed
+  // rows before extraction or referring to one by its address in a pack.
+  export function validRegex(value:unknown):value is Fields{
+    if(!object(value) || typeof value.findRegex!=='string' || !value.findRegex.trim())return false;
+    const placement=value.placement;
+    return (placement==null || (Array.isArray(placement)?placement.every(integer):integer(placement))) &&
+      ['minDepth','maxDepth','substituteRegex'].every(key=>value[key]==null || value[key]==='' || integer(value[key])) &&
+      ['scriptName','name','replaceString'].every(key=>value[key]==null || typeof value[key]==='string') &&
+      ['disabled','markdownOnly','promptOnly','runOnEdit'].every(key=>value[key]==null || typeof value[key]==='boolean') &&
+      (value.id==null || isId(value.id)) && (value.trimStrings==null ||
+        Array.isArray(value.trimStrings) && value.trimStrings.every(s=>typeof s==='string'));
+  }
+  // </st-pack> No workshop conversion, history or extraction in the companion.
   function check(ok:unknown,key='chatPreset.stale'):asserts ok{
     if(!ok)throw Error(key);
   }
@@ -34,15 +47,7 @@ namespace TAChatPresetAssets {
     if(typeof name==='string')item.name=name;
     if(typeof value.findRegex!=='string' || !value.findRegex.trim())return {...item,error:'chatPreset.noPattern'};
     try{
-      // The generic importer filters nonnumeric placements. Reject those rows
-      // here before removing an original could silently discard information.
-      const placement=value.placement;
-      check((placement==null || (Array.isArray(placement)?placement.every(integer):integer(placement))) &&
-        ['minDepth','maxDepth','substituteRegex'].every(key=>value[key]==null || value[key]==='' || integer(value[key])) &&
-        ['scriptName','name','replaceString'].every(key=>value[key]==null || typeof value[key]==='string') &&
-        ['disabled','markdownOnly','promptOnly','runOnEdit'].every(key=>value[key]==null || typeof value[key]==='boolean') &&
-        (value.id==null || isId(value.id)) && (value.trimStrings==null ||
-          Array.isArray(value.trimStrings) && value.trimStrings.every(s=>typeof s==='string')));
+      check(validRegex(value));
       const [script]=app.TAFormats.regexFromImport([value]);
       check(script && script.placement.every(Number.isSafeInteger) && Number.isFinite(script.substituteRegex));
       return {...item,script:structuredClone(script)};

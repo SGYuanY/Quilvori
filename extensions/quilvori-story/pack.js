@@ -302,6 +302,254 @@ globalThis.TAStPack = (function (globalThis, module) {
     } catch { invalid(); }
   }
   globalThis.TAStBundle = {maxFiles,maxBytes,segment,checkImage};
+"use strict";
+// Native Chat Completion documents. The same decoder runs before the store
+// loads, in backup workers and in the desktop process without a renderer.
+var TAChatPresets;
+(function (TAChatPresets) {
+    const app = globalThis;
+    TAChatPresets.SYSTEM_MARKER_IDS = Object.freeze(['worldInfoBefore', 'personaDescription', 'charDescription',
+        'charPersonality', 'scenario', 'worldInfoAfter', 'dialogueExamples', 'chatHistory']);
+    TAChatPresets.BUILTIN_EDITABLE_IDS = Object.freeze(['main', 'nsfw', 'jailbreak', 'enhanceDefinitions']);
+    const reserved = new Set(['id', 'schemaVersion', 'meta', 'rawParams', 'prompts', 'prompt_order']);
+    const text = (v) => typeof v === 'string';
+    const strings = (v) => Array.isArray(v) && v.every(text);
+    const object = (v) => v !== null && typeof v === 'object' &&
+        !Array.isArray(v) && Object.prototype.toString.call(v) === '[object Object]';
+    TAChatPresets.isId = (v) => text(v) ? !!v.trim() : Number.isSafeInteger(v);
+    TAChatPresets.sameId = (a, b) => app.TAStore?.sameId(a, b) ??
+        (TAChatPresets.isId(a) && TAChatPresets.isId(b) && String(a) === String(b));
+    function uid(prefix) {
+        return app.TAStore?.uid(prefix) ?? prefix + '_' + (app.crypto?.randomUUID?.() ??
+            Date.now().toString(36) + '_' + Math.random().toString(36).slice(2));
+    }
+    TAChatPresets.uid = uid;
+    function invalid(field) {
+        const key = '提示词预设字段格式无效';
+        throw Object.assign(Error(app.TAI18n?.t(key) ?? key), { presetField: field });
+    }
+    const pem = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
+    const unsafe = new Set(['__proto__', 'constructor', 'prototype']);
+    // ST 1.20 stores request overrides as a single per-provider object. Never
+    // export any of its body, header or provider-specific children separately.
+    const cloudFields = new Set(['vertexai_region', 'vertexai_express_project_id', 'azure_deployment_name', 'workers_ai_account_id',
+        'additional_parameters', 'custom_provider_state']);
+    // Normalize only for classification. All retained keys keep their spelling.
+    function privateField(key) {
+        if (unsafe.has(key))
+            return 'unsafe_key';
+        if (pem.test(key))
+            return 'private_key';
+        const k = key.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+        if (cloudFields.has(k))
+            return 'cloud_config';
+        if (/(?:^|_)tokens$/.test(k) || /^(?:token_padding|token_budget|tokenizer|token_count|(?:bos|eos|pad|stop)_token)$/.test(k))
+            return;
+        if (/(?:^|_)(?:reverse_proxy|proxy|proxy_url|custom_url|api_url|base_url|api_base|endpoint)$/.test(k))
+            return 'proxy';
+        if (/(?:^|_)headers?$/.test(k))
+            return 'headers';
+        if (/(?:^|_)model(?:_?id)?$/.test(k) || k === 'chat_completion_source')
+            return 'model';
+        if (/^custom_(?:include|exclude)_body$/.test(k))
+            return 'request_body';
+        if (/(?:^|_)(?:api_?key|secret|password|passwd|private_?key|access_key|secret_key|authorization|bearer|cookies?|service_?account|credentials?|token)$/.test(k) ||
+            /(?:^|_)(?:api_?key|access_key|private_?key|service_?account|access_token|refresh_token)_(?:json|file|path|id|key|pem)$/.test(k))
+            return 'credential';
+    }
+    // A rejected subtree is never visited for diagnostics. The report contains
+    // field addresses only, even when a header value is itself a nested object.
+    function scan(input, report, legacy = false) {
+        const stack = new Set();
+        function visit(value, path, depth) {
+            if (depth > 256)
+                invalid('depth');
+            if (value === null || typeof value === 'boolean' || Number.isFinite(value))
+                return value;
+            if (text(value)) {
+                if (!pem.test(value))
+                    return value;
+                if (!report || legacy)
+                    invalid('private_key');
+                report.push({ key: '', path, reason: 'private_key' });
+                return '';
+            }
+            if (!Array.isArray(value) && !object(value) || stack.has(value))
+                invalid('json');
+            stack.add(value);
+            let result;
+            if (Array.isArray(value)) {
+                const list = [];
+                if (Object.keys(value).length !== value.length)
+                    invalid('array');
+                for (let i = 0; i < value.length; i++) {
+                    const item = visit(value[i], report ? path + '[' + i + ']' : '', depth + 1);
+                    if (report || legacy)
+                        list.push(item);
+                }
+                result = list;
+            }
+            else {
+                const out = {};
+                for (const [key, child] of Object.entries(value)) {
+                    const reason = privateField(key) ?? (text(child) && pem.test(child) ? 'private_key' : undefined);
+                    const field = report && pem.test(key) ? '[redacted]' : key;
+                    const address = report ? path + '.' + field : '';
+                    if (reason) {
+                        if (legacy && reason === 'cloud_config') {
+                            // A new device field must not hide a previously forbidden subtree.
+                            visit(child, '', depth + 1);
+                            continue;
+                        }
+                        if (!report)
+                            invalid('private');
+                        report.push({ path: address, key: field, reason });
+                        if (key === 'content' && reason === 'private_key')
+                            out[key] = '';
+                        continue;
+                    }
+                    const item = visit(child, address, depth + 1);
+                    if (report || legacy)
+                        out[key] = item;
+                }
+                result = out;
+            }
+            stack.delete(value);
+            return result;
+        }
+        return visit(input, '$', 0);
+    }
+    function stripSensitiveFields(raw) {
+        const stripped = [];
+        return { sanitized: scan(raw, stripped), stripped };
+    }
+    TAChatPresets.stripSensitiveFields = stripSensitiveFields;
+    // Only for stored documents, never for validating a new write or an ST import.
+    function stripLegacyCloudFields(doc) {
+        return scan(doc, undefined, true);
+    }
+    TAChatPresets.stripLegacyCloudFields = stripLegacyCloudFields;
+    function hasSensitiveData(value) {
+        try {
+            scan(value);
+            return false;
+        }
+        catch {
+            return true;
+        }
+    }
+    TAChatPresets.hasSensitiveData = hasSensitiveData;
+    const ownKeys = (row, allowed) => Object.keys(row).every(key => allowed.includes(key));
+    const flag = (v) => typeof v === 'boolean';
+    const timestamp = (v) => text(v) && Number.isFinite(Date.parse(v));
+    function prompt(row) {
+        return object(row) && TAChatPresets.isId(row.identifier) &&
+            ['name', 'role', 'content'].every(k => !Object.hasOwn(row, k) || text(row[k])) &&
+            ['marker', 'enabled', 'system_prompt', 'forbid_overrides'].every(k => !Object.hasOwn(row, k) || flag(row[k])) &&
+            ['injection_position', 'injection_depth', 'injection_order'].every(k => !Object.hasOwn(row, k) || Number.isSafeInteger(row[k])) &&
+            (!Object.hasOwn(row, 'injection_trigger') || strings(row.injection_trigger));
+    }
+    function scope(row) {
+        return object(row) && TAChatPresets.isId(row.character_id) && Array.isArray(row.order) &&
+            row.order.every(item => object(item) && TAChatPresets.isId(item.identifier) && (!Object.hasOwn(item, 'enabled') || flag(item.enabled)));
+    }
+    const unique = (values) => new Set(values.map(String)).size === values.length;
+    function diagnose(value) {
+        if (!object(value) || !ownKeys(value, ['id', 'name', 'schemaVersion', 'rawParams', 'prompts', 'prompt_order', 'meta']) ||
+            value.schemaVersion !== 1 || !TAChatPresets.isId(value.id) || !text(value.name) || !value.name.trim())
+            return ['document'];
+        if (hasSensitiveData(value))
+            return ['private'];
+        if (!object(value.rawParams) || Object.keys(value.rawParams).some(k => reserved.has(k)))
+            return ['rawParams'];
+        if (!Array.isArray(value.prompts) || !value.prompts.every(prompt))
+            return ['prompts'];
+        const ids = new Set(value.prompts.map(p => String(p.identifier)));
+        if (ids.size !== value.prompts.length)
+            return ['prompts.identifier'];
+        if (!Array.isArray(value.prompt_order) || !value.prompt_order.every(scope))
+            return ['prompt_order'];
+        const scopes = value.prompt_order.map(s => s.character_id);
+        if (!unique(scopes))
+            return ['prompt_order.character_id'];
+        const m = value.meta;
+        const refs = (list) => Array.isArray(list) && list.every(id => TAChatPresets.isId(id) && ids.has(String(id))) && unique(list);
+        if (!object(m) || !ownKeys(m, ['tags', 'group', 'notes', 'lockedIdentifiers', 'noSendIdentifiers',
+            'derivedFrom', 'activeScopeId', 'createdAt', 'updatedAt']) || !strings(m.tags) || !text(m.group) || !text(m.notes) ||
+            !refs(m.lockedIdentifiers) || !refs(m.noSendIdentifiers) || !(m.derivedFrom === null || TAChatPresets.isId(m.derivedFrom)) ||
+            !(m.activeScopeId === null || scopes.some(id => TAChatPresets.sameId(id, m.activeScopeId))) ||
+            !timestamp(m.createdAt) || !timestamp(m.updatedAt))
+            return ['meta'];
+        return [];
+    }
+    TAChatPresets.diagnose = diagnose;
+    function valid(value) {
+        return !diagnose(value).length;
+    }
+    TAChatPresets.valid = valid;
+    function importNativePreset(raw, options = {}) {
+        const { sanitized, stripped } = stripSensitiveFields(raw);
+        if (!object(sanitized) || sanitized.type === 'script')
+            invalid('document');
+        const { prompts, prompt_order = [], ...rawParams } = sanitized;
+        const warnings = [];
+        for (const key of reserved)
+            if (Object.hasOwn(rawParams, key)) {
+                delete rawParams[key];
+                warnings.push('reserved.' + key);
+            }
+        if (!Array.isArray(prompts) || !prompts.every(prompt))
+            invalid('prompts');
+        if (!Array.isArray(prompt_order) || !prompt_order.every(scope))
+            invalid('prompt_order');
+        const ids = new Set(prompts.map(row => String(row.identifier)));
+        for (const [i, group] of prompt_order.entries()) {
+            for (const [j, item] of group.order.entries())
+                if (!ids.has(String(item.identifier)))
+                    warnings.push('prompt_order[' + i + '].order[' + j + '].identifier');
+        }
+        const activeScopeId = options.activeScopeId ?? prompt_order.find(s => TAChatPresets.sameId(s.character_id, 100001))?.character_id ??
+            prompt_order[0]?.character_id ?? null;
+        const now = new Date().toISOString();
+        const preset = {
+            id: options.id ?? uid('chat'), name: options.name ?? (text(rawParams.name) && rawParams.name.trim() ? rawParams.name : 'Chat'),
+            schemaVersion: 1, rawParams, prompts, prompt_order,
+            meta: { tags: [], group: '', notes: '', lockedIdentifiers: [], noSendIdentifiers: [], derivedFrom: null,
+                activeScopeId, createdAt: now, updatedAt: now },
+        };
+        const [problem] = diagnose(preset);
+        if (problem)
+            invalid(problem);
+        return { preset, stripped, warnings };
+    }
+    TAChatPresets.importNativePreset = importNativePreset;
+})(TAChatPresets || (TAChatPresets = {}));
+"use strict";
+// Native regex assets are data. Only the workshop's disposable Worker may
+// evaluate a pattern. Opaque helper/console fields never leave the inventory.
+var TAChatPresetAssets;
+(function (TAChatPresetAssets) {
+    const app = globalThis;
+    const { sameId, isId } = TAChatPresets;
+    const object = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+    const integer = (v) => Number.isSafeInteger(v) ||
+        typeof v === 'string' && /^-?\d+$/.test(v) && Number.isSafeInteger(Number(v));
+    // The generic importer filters nonnumeric placements. Reject malformed
+    // rows before extraction or referring to one by its address in a pack.
+    function validRegex(value) {
+        if (!object(value) || typeof value.findRegex !== 'string' || !value.findRegex.trim())
+            return false;
+        const placement = value.placement;
+        return (placement == null || (Array.isArray(placement) ? placement.every(integer) : integer(placement))) &&
+            ['minDepth', 'maxDepth', 'substituteRegex'].every(key => value[key] == null || value[key] === '' || integer(value[key])) &&
+            ['scriptName', 'name', 'replaceString'].every(key => value[key] == null || typeof value[key] === 'string') &&
+            ['disabled', 'markdownOnly', 'promptOnly', 'runOnEdit'].every(key => value[key] == null || typeof value[key] === 'boolean') &&
+            (value.id == null || isId(value.id)) && (value.trimStrings == null ||
+            Array.isArray(value.trimStrings) && value.trimStrings.every(s => typeof s === 'string'));
+    }
+    TAChatPresetAssets.validRegex = validRegex;
+})(TAChatPresetAssets || (TAChatPresetAssets = {}));
+  Object.assign(globalThis,{TAChatPresets,TAChatPresetAssets});
 /* PNG tEXt chunk read/write for SillyTavern character cards.
    The card JSON is UTF-8, then base64, stored in a tEXt chunk named "chara"
    immediately before IEND. No dependencies. */
@@ -1397,6 +1645,8 @@ globalThis.TAStPack = (function (globalThis, module) {
   if (commonJS) require('./png');
   const {maxBytes,maxFiles} = bundle;
   const format = 'quilvori.st-pack.v1';
+  const nativeFormat = 'quilvori.st-pack.v2', companionVersion = '1.16.5';
+  const maxPresetBytes = 16 * 1024 * 1024;
   const lists = ['expressions','worldBooks','regexScripts','quickReplySets','promptPresets'];
   const types = {png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp',avif:'image/avif'};
   const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -1412,18 +1662,67 @@ globalThis.TAStPack = (function (globalThis, module) {
     if (suffix) bundle.segment(value+suffix);
     return value;
   }
-  function size(source) {
-    if (!text(source)) fail();
-    // At most three UTF-8 bytes per UTF-16 code unit. Avoid a second copy for
-    // ordinary files, and bound the scratch space even for near-limit inputs.
-    if (source.length > maxBytes) fail('size');
-    if (source.length <= maxBytes/3) return;
-    const encoder = new TextEncoder(), buffer = new Uint8Array(65536);
+  const encoder = new TextEncoder(), buffer = new Uint8Array(65536);
+  function utf8(source,limit=maxBytes) {
+    if (source.length>limit) fail('size');
     let total = 0;
     for (let offset=0;offset<source.length;) {
       const {read,written} = encoder.encodeInto(source.slice(offset),buffer);
-      if ((total+=written)>maxBytes) fail('size');
+      if ((total+=written)>limit) fail('size');
       offset+=read;
+    }
+    return total;
+  }
+  function size(source) {
+    if (!text(source)) fail();
+    if (source.length>maxBytes/3) utf8(source);
+  }
+  function jsonBytes(value) {
+    return utf8(JSON.stringify(value));
+  }
+  // Measure exactly what ST sends and pretty-prints, without allocating a
+  // second, potentially much larger string for the four-space indentation.
+  function presetSizes(name,preset) {
+    const compact=jsonBytes(preset);
+    const request=compact+jsonBytes({apiId:'openai',name,preset:null})-4;
+    function padding(value,depth) {
+      if (!value || typeof value!=='object') return 0;
+      const list=Array.isArray(value), keys=Object.keys(value);
+      if (!keys.length) return 0;
+      let extra=1+depth*4+keys.length*(1+(depth+1)*4+(list?0:1));
+      for (const key of keys) extra+=padding(value[key],depth+1);
+      return extra;
+    }
+    return {compact,request,formatted:compact+padding(preset,0)};
+  }
+  function checkVersion(version) {
+    if (!text(version) || !/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/.test(version)) fail();
+    const supported=companionVersion.split('.').map(Number);
+    for (const [i,n] of version.split('.').map(Number).entries()) {
+      if (n>supported[i]) fail('upgrade-required');
+      if (n<supported[i]) break;
+    }
+  }
+  function checkNative(item,globalBodies) {
+    fields(item,['name','data','globalRegexRefs']);
+    const {data,globalRegexRefs=[]}=item;
+    if (!object(data) || !Array.isArray(globalRegexRefs) ||
+        ['__proto__','constructor','prototype'].includes(item.name)) fail('invalid-preset');
+    const {TAChatPresets:native,TAChatPresetAssets:assets}=commonJS?require('./chat-presets'):root;
+    if (native.hasSensitiveData(data)) fail('invalid-preset');
+    utf8(JSON.stringify(data),maxPresetBytes);
+    try { native.importNativePreset(data,{id:0}); }
+    catch { fail('invalid-preset'); }
+    const seen=new Set();
+    for (const ref of globalRegexRefs) {
+      const match=text(ref) && /^(extensions\.)?regex_scripts:(0|[1-9]\d*)$/.exec(ref);
+      if (!match) fail('invalid-preset');
+      if (seen.has(ref)) fail('duplicate');
+      seen.add(ref);
+      const list=(match[1]?data.extensions:data)?.regex_scripts;
+      const rule=Array.isArray(list) && list[Number(match[2])];
+      if (!assets.validRegex(rule) || (rule.scriptName && !rule.scriptName.trim())) fail('invalid-preset');
+      if (globalBodies.get(rule.findRegex)?.has(rule.replaceString ?? '')) fail('duplicate');
     }
   }
   function bytes(image) {
@@ -1535,9 +1834,14 @@ globalThis.TAStPack = (function (globalThis, module) {
     preset.data = current;
   }
   function validate(pack) {
-    fields(pack,['format','character','expressionConfig','quickReplyBindings',...lists]);
-    if (pack.format!==format) fail();
+    const v2=pack?.format===nativeFormat;
+    if (v2) {
+      checkVersion(pack.minCompanionVersion);
+      if (!Array.isArray(pack.chatPresets) || !pack.chatPresets.length) fail();
+    } else if (pack?.format!==format) fail();
+    fields(pack,['format','character','expressionConfig','quickReplyBindings',...lists,...(v2?['minCompanionVersion','chatPresets']:[])]);
     let count = Object.hasOwn(pack,'character') ? 1 : 0;
+    if (v2) count+=pack.chatPresets.length;
     for (const key of lists) {
       if (!Object.hasOwn(pack,key)) continue;
       if (!Array.isArray(pack[key])) fail();
@@ -1585,6 +1889,17 @@ globalThis.TAStPack = (function (globalThis, module) {
       if (preset.id!=null && idKey(preset.id)===undefined) fail('invalid-preset');
       checkStandalone(preset,!configured);
     }
+    if (v2) {
+      const bodies=new Map();
+      for (const rule of pack.regexScripts ?? []) {
+        if (!bodies.has(rule.findRegex)) bodies.set(rule.findRegex,new Set());
+        bodies.get(rule.findRegex).add(rule.replaceString);
+      }
+      for (const item of pack.chatPresets) {
+        unique('preset',name(item?.name,'.json'));
+        checkNative(item,bodies);
+      }
+    }
     if (configured) {
       const patch = pack.character ? {avatar:pack.character.stem+'.png'} : {};
       for (const key of ['expressionConfig','quickReplyBindings']) if (Object.hasOwn(pack,key)) patch[key]=pack[key];
@@ -1601,7 +1916,8 @@ globalThis.TAStPack = (function (globalThis, module) {
   async function verifyImage(filename,data) {
     await bundle.checkImage(filename,data,true);
   }
-  const api = {format,maxBytes,maxFiles,bytes,parse,cardData,verifyImage,sameValue,...merge};
+  const api = {format,nativeFormat,companionVersion,maxBytes,maxFiles,maxPresetBytes,jsonBytes,presetSizes,
+    bytes,parse,cardData,verifyImage,sameValue,...merge};
   function base64(data) {
     if (data.toBase64) return data.toBase64();
     const parts = [];

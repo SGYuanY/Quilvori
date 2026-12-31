@@ -14,6 +14,7 @@ const itemName = row => ['enableExtension', 'filterAvailable'].includes(row.type
 
 function errorInfo(error) {
     const code = ['busy', 'stale', 'unavailable', 'quick-unavailable', 'invalid-preset', 'duplicate',
+        'payload-too-large', 'request-timeout', 'save-unconfirmed', 'refresh-failed',
         'save-failed', 'invalid-image', 'sprite-restored', 'restore-failed', 'sprite-changed', 'sprite-skipped', 'saved-as',
         'folder-skipped', 'binding-skipped', 'preset-changed', 'invalid-card', 'replacement-required',
         'scope-skipped', 'active-scripts', 'active-sprite'].includes(error.code)
@@ -42,12 +43,108 @@ async function request(ctx, url, body, output = 'json', signal) {
         headers, cache: 'no-store', redirect: 'error', signal,
         body: multipart ? body : JSON.stringify(body),
     });
+    if (response.status === 413) fail('payload-too-large');
     if (!response.ok) fail('request-failed', url + ' · HTTP ' + response.status);
     if (output === 'bytes') return new Uint8Array(await response.arrayBuffer());
     if (output === 'empty') return; // Quick Reply returns plain text "OK".
-    const result = await response.json();
+    let result;
+    try { result = await response.json(); }
+    catch (error) {
+        if (['AbortError', 'TimeoutError'].includes(error.name)) throw error;
+        fail('request-failed', url); // Never echo part of a settings response.
+    }
     if (!result || result.error || result.ok === false) fail('request-failed', url);
     return result;
+}
+
+// A response can disappear after the server committed a POST. Only a fresh
+// server read can resolve that ambiguity. Never replay the write on timeout.
+async function timed(ms, run) {
+    const controller = new AbortController();
+    let timer;
+    try {
+        const timeout = new Promise((_, reject) => {
+            timer = setTimeout(() => {
+                controller.abort();
+                reject(new DOMException('Timeout', 'TimeoutError'));
+            }, ms);
+        });
+        return await Promise.race([run(controller.signal), timeout]);
+    } finally { clearTimeout(timer); }
+}
+
+async function writeRequest(ctx, adapters, url, body, output, observe) {
+    try {
+        return await timed(adapters.requestTimeout ?? 30000, signal => request(ctx, url, body, output, signal));
+    } catch (error) {
+        if (!['AbortError', 'TimeoutError'].includes(error.name)) throw error;
+        let result;
+        try { result = await timed(adapters.readbackTimeout ?? 10000, observe); }
+        catch { fail('save-unconfirmed'); }
+        if (result === false) fail('request-timeout');
+        if (!result) fail('save-unconfirmed');
+        return result;
+    }
+}
+
+function observed(stored, expected, previous) {
+    if (pack.sameValue(stored, expected)) return true;
+    if (pack.sameValue(stored, previous)) return false;
+    // A different version could be a concurrent edit. It is unsafe to retry.
+    return undefined;
+}
+
+async function diskPresets(ctx, signal) {
+    const { openai_setting_names: names, openai_settings: presets } =
+        await request(ctx, '/api/settings/get', {}, 'json', signal);
+    if (!Array.isArray(names) || !names.every(name => typeof name === 'string') ||
+        !Array.isArray(presets) || names.length !== presets.length) fail('unavailable');
+    return { names, presets };
+}
+
+async function diskPreset(ctx, name, signal) {
+    const { names, presets } = await diskPresets(ctx, signal);
+    if (!exists(names, name)) return null;
+    const value = presets[names.indexOf(name)];
+    let data;
+    try { data = typeof value === 'string' ? JSON.parse(value) : value; }
+    catch { fail('unavailable'); }
+    if (!data || !Array.isArray(data.prompts)) fail('unavailable');
+    return data;
+}
+
+async function savePreset(ctx, adapters, name, preset, previous) {
+    let verified = false;
+    const saved = await writeRequest(ctx, adapters, '/api/presets/save', { apiId: 'openai', name, preset }, 'json',
+        async signal => {
+            const match = observed(await diskPreset(ctx, name, signal), preset, previous);
+            verified = match === true;
+            return verified ? { name } : match;
+        });
+    if (saved.name !== name) fail('save-unconfirmed');
+    return verified;
+}
+
+// ST has no exclusive-create route. Use a fresh suffix even for apparently
+// free names and check both the registry and server again just before saving.
+function copyName(name) {
+    const nonce = crypto.getRandomValues(new Uint32Array(3));
+    const suffix = ' (' + Array.from(nonce, n => n.toString(16).padStart(8, '0')).join('') + ')';
+    const encoder = new TextEncoder();
+    let stem = '';
+    for (const char of name) {
+        if (encoder.encode(stem + char + suffix + '.json').length > 255) break;
+        stem += char;
+    }
+    return stem.trimEnd() + suffix;
+}
+
+async function diskWorld(ctx, name, signal) {
+    const list = await request(ctx, '/api/worldinfo/list', {}, 'json', signal);
+    const present = exists(list.map(item => item.file_id), name);
+    const data = present ? await request(ctx, '/api/worldinfo/get', { name }, 'json', signal) : null;
+    if (present && !data?.entries) fail('unavailable');
+    return data;
 }
 
 function emit(ctx, type, ...args) {
@@ -146,6 +243,28 @@ async function readCharacter(host, avatar, occupied) {
     if (names.size !== 1 || current.name !== name || current.data?.name !== name) fail('stale', [avatar, ...names].join(' · '));
     if (local && (local.chat !== current.chat || favorite(local) !== favorite(current))) fail('stale');
     return { bytes, card, data: current.data, chat: current.chat, fav: favorite(current), create_date: current.create_date };
+}
+
+async function saveCard(ctx, adapters, avatar, body, candidate, old, occupied) {
+    const create = !old;
+    return writeRequest(ctx, adapters, create ? '/api/characters/import' : '/api/characters/edit', body,
+        create ? 'json' : 'empty', async signal => {
+            const list = await request(ctx, '/api/characters/all', {}, 'json', signal);
+            const names = list.map(row => row.avatar);
+            if (!exists(names, avatar)) {
+                // Import may have allocated an unexpected suffix.
+                if (!create || names.some(name => !occupied.has(fold(name)))) return;
+                return false;
+            }
+            const key = { avatar_url: avatar };
+            const stored = await request(ctx, '/api/characters/get', key, 'json', signal);
+            const bytes = await request(ctx, '/api/characters/export', { ...key, format: 'png' }, 'bytes', signal);
+            if (stored.avatar !== avatar || (old && (stored.chat !== old.chat || favorite(stored) !== old.fav))) return;
+            const file = body.get('avatar');
+            if (pack.sameValue(authoredData(stored), authoredData(candidate)) &&
+                (!file || await samePortrait(bytes, new Uint8Array(await file.arrayBuffer())))) return { file_name: stem(avatar) };
+            if (old && sameBytes(bytes, old.bytes) && pack.sameValue(stored.data, old.data)) return false;
+        });
 }
 
 async function verifiedCard(ctx, avatar, candidate, old, error = 'refresh-failed') {
@@ -278,16 +397,16 @@ async function quickRegistry(ctx, adapters) {
                 // and omit workshop-only fields such as atelierColor.
                 return { stored: quickSnapshot(api.getSetByName(name)), incoming: quickSnapshot(hydrate(source)) };
             },
-            reserve(source) {
-                let set = api.getSetByName(source.name);
+            reserve(name) {
+                let set = api.getSetByName(name);
                 if (!set) {
-                    set = QuickReplySet.from({ version: 2, name: source.name });
+                    set = QuickReplySet.from({ version: 2, name });
                     QuickReplySet.list.push(set);
                 }
                 // Native context links resolve names in QuickReply.from().
                 // Reserve every successfully saved set before binding links,
                 // including forward references and cycles between sets.
-                return async () => {
+                return async source => {
                     const incoming = hydrate(source);
                     for (const key of ['disableSend', 'placeBeforeInput', 'injectInput', 'color', 'onlyBorderColor', 'idIndex', 'qrList']) {
                         set[key] = incoming[key];
@@ -308,7 +427,7 @@ async function quickRegistry(ctx, adapters) {
             if (!exists(list.map(item => item.name), name)) return null;
             return { stored: structuredClone(list.find(item => item.name === name)), incoming: source };
         },
-        reserve: source => async () => {
+        reserve: () => async source => {
             const index = list.findIndex(item => item.name === source.name);
             if (index < 0) list.push(source);
             else list[index] = source;
@@ -324,11 +443,8 @@ async function readWorld(ctx, name, cache) {
         if (exists(ctx.getWorldInfoNames(), name)) fail('unavailable');
         return null;
     }
-    const list = await request(ctx, '/api/worldinfo/list', {});
-    const present = exists(list.map(item => item.file_id), name);
-    const data = present ? await request(ctx, '/api/worldinfo/get', { name }) : null;
-    if (present && !data?.entries) fail('unavailable');
-    const local = cache ? cache.get(name) : present && ctx.loadWorldInfo ? await ctx.loadWorldInfo(name) : undefined;
+    const data = await diskWorld(ctx, name);
+    const local = cache ? cache.get(name) : data && ctx.loadWorldInfo ? await ctx.loadWorldInfo(name) : undefined;
     if (local != null && !pack.sameValue(local, data)) fail('stale');
     return data;
 }
@@ -350,9 +466,9 @@ async function verifyImage(filename, image, prepared) {
     finally { clearTimeout(timer); }
 }
 
-async function readSprite(ctx, image, folders) {
+async function readSprite(ctx, image, folders, signal) {
     const folder = image.character;
-    if (!folders.has(folder)) folders.set(folder, request(ctx, '/api/sprites/get?name=' + encodeURIComponent(folder)));
+    if (!folders.has(folder)) folders.set(folder, request(ctx, '/api/sprites/get?name=' + encodeURIComponent(folder), undefined, 'json', signal));
     const list = await folders.get(folder);
     const prefix = '/characters/' + folder + '/';
     const files = list.map(row => {
@@ -366,7 +482,7 @@ async function readSprite(ctx, image, folders) {
     // Construct our own same-origin URL. Never forward CSRF headers to a
     // server-supplied URL or an arbitrary path in an imported document.
     const url = '/characters/' + encodeURIComponent(folder) + '/' + encodeURIComponent(filename);
-    return { filename, bytes: await request(ctx, url, undefined, 'bytes') };
+    return { filename, bytes: await request(ctx, url, undefined, 'bytes', signal) };
 }
 
 const sameSprite = (a, b) => a === b || !!(a && b && a.filename === b.filename && sameBytes(a.bytes, b.bytes));
@@ -385,13 +501,18 @@ function checkSpritePath(host, target, image, old) {
     }
 }
 
-async function writeSprite(host, image, old, ready) {
+async function writeSprite(host, image, old, ready, adapters) {
     const spriteName = stem(image.name);
     const fields = { name: image.character, spriteName, label: spriteName.split(/[-.]/)[0] || spriteName };
-    const upload = (file, filename) => request(ready(), '/api/sprites/upload', form(file, fields, filename));
+    const upload = (file, filename) => writeRequest(ready(), adapters, '/api/sprites/upload', form(file, fields, filename),
+        'json', async signal => {
+            const current = await readSprite(host, image, new Map(), signal);
+            if (sameSprite(current, { filename, bytes: file.bytes ?? pack.bytes(file) })) return true;
+            return sameSprite(current, old) ? false : undefined;
+        });
     try { await upload(image, image.name); }
     catch (error) {
-        if (!old || error.code === 'busy') throw error;
+        if (!old || ['busy', 'payload-too-large', 'request-timeout', 'save-unconfirmed'].includes(error.code)) throw error;
         // ST deletes the original before copying the new file. A failed
         // response can also mean the write succeeded or another tab won.
         // Only restore into an observed vacancy, then verify the exact bytes.
@@ -509,27 +630,32 @@ async function persistSettings(ctx, adapters, next, fields, progress) {
     const save = adapters.saveSettings ?? ctx.saveSettings;
     const event = ctx.eventTypes?.SETTINGS_UPDATED;
     const bus = ctx.eventSource;
-    let timer, listener;
-    const controller = new AbortController();
+    let listener;
     try {
         if (!ctx.getRequestHeaders || (!save && (!event || !bus?.on || !bus.removeListener))) fail('save-failed');
         for (const key of fields) settings[key] = structuredClone(next[key]);
         progress();
-        const persist = async () => {
-            if (save) await save.call(ctx);
-            else await new Promise(resolve => {
+        try {
+            await timed(adapters.saveTimeout ?? 10000, () => save ? save.call(ctx) : new Promise(resolve => {
                 listener = resolve;
                 bus.on(event, listener);
                 ctx.saveSettingsDebounced();
-            });
-            const { settings: raw } = await request(ctx, '/api/settings/get', {}, 'json', controller.signal);
-            const stored = (typeof raw === 'string' ? JSON.parse(raw) : raw)?.extension_settings;
-            if (!fields.every(key => sameSetting(key, stored?.[key], next[key]) && sameSetting(key, settings[key], next[key]))) {
-                fail('save-failed');
-            }
-        };
-        await Promise.race([persist(), new Promise((_, reject) => { timer = setTimeout(reject, adapters.saveTimeout ?? 10000); })]);
-    } catch {
+            }));
+        } catch (error) {
+            // A missing native save event is not proof that the write failed.
+            if (!['AbortError', 'TimeoutError'].includes(error.name)) throw error;
+        }
+        let stored;
+        try {
+            const { settings: raw } = await timed(adapters.readbackTimeout ?? 10000,
+                signal => request(ctx, '/api/settings/get', {}, 'json', signal));
+            stored = (typeof raw === 'string' ? JSON.parse(raw) : raw)?.extension_settings;
+            if (!stored) fail('save-unconfirmed');
+        } catch { fail('save-unconfirmed'); }
+        if (!fields.every(key => sameSetting(key, stored[key], next[key]) && sameSetting(key, settings[key], next[key]))) {
+            fail('save-failed');
+        }
+    } catch (error) {
         // A concurrent editor owns any changes made while saving. Roll back
         // only our own unchanged values so a fresh preview can retry the save.
         for (const [key, value] of previous) {
@@ -538,10 +664,8 @@ async function persistSettings(ctx, adapters, next, fields, progress) {
                 else settings[key] = value;
             }
         }
-        fail('save-failed');
+        fail(error?.code === 'save-unconfirmed' ? 'save-unconfirmed' : 'save-failed');
     } finally {
-        clearTimeout(timer);
-        controller.abort();
         if (listener) bus.removeListener(event, listener);
     }
 }
@@ -574,7 +698,7 @@ function remapStickers(scripts, target) {
 
 // A suffix is known only after creation. Re-read the newly allocated card
 // before a metadata-only edit and change only paths in the verified rules.
-async function followStickerSuffix(ready, target, avatar, saved) {
+async function followStickerSuffix(ready, target, avatar, saved, adapters) {
     const scripts = remapStickers(target.scope.scripts, { ...target, avatar });
     if (pack.sameValue(scripts, target.scope.scripts)) return;
     const current = await readCharacter(ready(), avatar, new Set());
@@ -584,7 +708,7 @@ async function followStickerSuffix(ready, target, avatar, saved) {
     const scope = { ...target.scope, scripts };
     pack.checkStickerScope(scope, updated);
     if (scope.manual !== target.scope.manual) fail('stale');
-    await request(ready(), '/api/characters/edit', editCharacter(null, avatar, current, updated), 'empty');
+    await saveCard(ready(), adapters, avatar, editCharacter(null, avatar, current, updated), updated, current);
     await ready().getCharacters();
     await verifiedCard(ready(), avatar, updated, current);
     target.candidate = updated;
@@ -737,13 +861,13 @@ async function eligibleSettings(ctx, adapters, job, chosen, result) {
         }
         if (row.type === 'quick') {
             if (!(ctx.quickReplyApi ?? globalThis.quickReplyApi)?.getSetByName) return false;
-            const current = (await quickRegistry(ctx, adapters)).read(target.replies.get(row.name).set);
+            const current = (await quickRegistry(ctx, adapters)).read(await target.replies.get(row.name).load());
             return current && pack.sameValue(current.stored, current.incoming);
         }
         const image = sprites.get(row);
         const character = spriteFolder(target, image.character);
         const stored = await readSprite(ctx, { ...image, character }, cache);
-        return stored?.filename === image.name && sameBytes(stored.bytes, pack.bytes(image));
+        return stored?.filename === image.name && sameBytes(stored.bytes, pack.bytes(await target.item(image)));
     }
     function usable(row) {
         if (!checked.has(row)) checked.set(row, verify(row).catch(() => false));
@@ -819,32 +943,133 @@ async function applySettings({ job, indices }, ready, adapters, result, onProgre
         const issue = errorInfo(error);
         if (issue.code === 'busy') issue.code = 'busy-skipped';
         const failed = chosen.filter(row => !row.outcome);
-        for (const row of failed) row.outcome = 'packSkipped';
+        for (const row of failed) row.outcome = issue.code;
         result.errors.push({ name: failed.map(itemName).join(', '), ...issue });
     }
 }
 
+// Only a ticket issued by this importer has a worker, a private manifest and
+// an active generation. Neither the handle nor the RPC transport enters the UI.
+function packSession(worker, signal, invalidate) {
+    const requests = new Map();
+    let handle, serial = 0, closed = false;
+    function dispose() {
+        if (closed) return;
+        closed = true;
+        invalidate();
+        signal?.removeEventListener('abort', dispose);
+        globalThis.removeEventListener?.('pagehide', dispose);
+        try { if (handle) worker.postMessage({ op: 'dispose', handle }); }
+        catch { /* A crashed worker has no remaining source to release. */ }
+        worker.terminate();
+        for (const { reject } of requests.values()) reject(Object.assign(Error('stale'), { code: 'stale' }));
+        requests.clear();
+    }
+    worker.onmessage = ({ data }) => {
+        const rpc = requests.get(data.id);
+        if (!rpc) return;
+        requests.delete(data.id);
+        if (data.error) {
+            rpc.reject(Object.assign(Error(data.error), { code: data.error }));
+            dispose();
+        } else rpc.resolve(data.value);
+    };
+    worker.onerror = worker.onmessageerror = dispose;
+    globalThis.addEventListener?.('pagehide', dispose);
+    signal?.addEventListener('abort', dispose, { once: true });
+    function call(op, args) {
+        if (closed || signal?.aborted) fail('stale');
+        return new Promise((resolve, reject) => {
+            const id = ++serial;
+            requests.set(id, { resolve, reject });
+            worker.postMessage({ id, op, handle, ...args });
+        });
+    }
+    return {
+        async open(file) {
+            const response = await call('open', { file });
+            handle = response.handle;
+            if (closed || !handle) fail('stale');
+            this.summary = response.summary;
+        },
+        get: item => call('get', { key: item.key }),
+        release: item => call('release', { key: item.key }),
+        check() { if (closed) fail('stale'); },
+        dispose,
+    };
+}
+
 export function createImporter(getContext, isBusy, adapters = {}) {
     const pending = new WeakMap();
+    const sessions = new WeakMap();
+    async function open(file, signal) {
+        if (file.size > pack.maxBytes) fail('size');
+        if (signal?.aborted) fail('stale');
+        const worker = adapters.createWorker?.() ?? new Worker(new URL('./pack-worker.js', import.meta.url));
+        const session = packSession(worker, signal, () => {
+            if (session.plan) pending.delete(session.plan);
+            session.plan = null;
+        });
+        try {
+            await session.open(file);
+            const ticket = { summary: structuredClone(session.summary) };
+            sessions.set(ticket, session);
+            return ticket;
+        } catch (error) {
+            session.dispose();
+            throw error;
+        }
+    }
+    function dispose(ticket) {
+        sessions.get(ticket)?.dispose();
+        sessions.delete(ticket);
+    }
     let applying = false;
-    function ready() {
+    function activeContext(session) {
+        session?.check();
         const ctx = getContext();
         if (adapters.isGenerating?.() || isBusy() || ctx.isChatSaving === true || ctx.isGenerating === true ||
             (typeof ctx.isGenerating === 'function' && ctx.isGenerating())) fail('busy');
         return ctx;
+    }
+    function reviewed(plan) {
+        const record = pending.get(plan);
+        if (!record) fail('stale');
+        record.session?.check();
+        return record;
     }
     function targets() {
         const { names, current } = presetRegistry(getContext());
         return { names, current };
     }
 
-    // The panel passes only TAStPack.parse() results. Keep a private copy:
-    // changing the visible rows or the input after review cannot change writes.
-    async function preview(input, { mode = 'inject', target = targets().current } = {}) {
+    async function preview(input, options) {
+        const session = sessions.get(input);
+        // Retain the v1 parsed-document API for hosts without a file picker.
+        // A copied ticket, raw v2 object or expired plan is never a capability.
+        if (!session && (input?.format !== pack.format || 'summary' in input || 'chatPresets' in input)) fail('stale');
+        if (session?.reviewing || session?.writing) fail('stale');
+        try {
+            session?.check();
+            if (session?.plan) pending.delete(session.plan);
+            if (session) session.reviewing = true;
+            const plan = await review(session ? { ...session.summary } : structuredClone(input), session, options);
+            session?.check();
+            if (session) session.plan = plan;
+            return plan;
+        } catch (error) {
+            if (session) dispose(input);
+            throw error;
+        } finally { if (session) session.reviewing = false; }
+    }
+    async function review(source, session, { mode = 'inject', target = targets().current } = {}) {
+        const ready = () => activeContext(session);
         const ctx = ready();
-        const source = structuredClone(input);
+        const item = entry => session ? session.get(entry) : entry;
+        if (source.expressionConfig) source.expressionConfig = await item(source.expressionConfig);
+        if (source.quickReplyBindings) source.quickReplyBindings = await item(source.quickReplyBindings);
         const items = [], jobs = [], folders = new Map();
-        async function add(type, names, { read, diff, write, check, folder, equal = pack.sameValue, warning }) {
+        async function add(type, names, { read, diff, write, check, folder, equal = pack.sameValue, warning, release }) {
             const rows = names.map((name, index) => ({ type, name, key: type + '-' + (items.length + index) }));
             items.push(...rows);
             try {
@@ -855,7 +1080,7 @@ export function createImporter(getContext, isBusy, adapters = {}) {
                     else Object.assign(row, states[index]);
                     if (warning) row.warning = warning;
                 }
-                jobs.push({ rows, before, read, write, equal, check, folder });
+                jobs.push({ rows, before, read, write, equal, check, folder, release });
             } catch (error) {
                 const { code, message } = errorInfo(error);
                 for (const row of rows) Object.assign(row, { error: code, message });
@@ -864,26 +1089,38 @@ export function createImporter(getContext, isBusy, adapters = {}) {
         }
 
         const character = source.character;
-        const resources = { original: character?.stem, images: [], replies: new Map() };
-        const upload = character && { mime: character.mime, bytes: pack.bytes(character) };
-        if (upload && source.expressions?.length) {
-            const prepared = pack.scopeStickers(upload.bytes, source.regexScripts, source.expressions);
-            source.regexScripts = prepared.regex;
-            resources.scope = prepared.scope;
-            upload.bytes = prepared.bytes;
+        const resources = { original: character?.stem, images: [], replies: new Map(), item };
+        let upload;
+        // Only a card and its associated settings can require a joint merge.
+        // Drop this temporary working set between the review and the write.
+        async function prepare() {
+            if (session && session.summary.regexScripts) {
+                source.regexScripts = [];
+                for (const entry of session.summary.regexScripts) source.regexScripts.push(await item(entry));
+            }
+            if (!character) return;
+            const image = await item(character);
+            upload = { mime: image.mime, bytes: pack.bytes(image) };
+            if (source.expressions?.length) {
+                const prepared = pack.scopeStickers(upload.bytes, source.regexScripts, source.expressions);
+                source.regexScripts = prepared.regex;
+                resources.scope = prepared.scope;
+                upload.bytes = prepared.bytes;
+            }
+            resources.incoming = pack.cardData(upload.bytes);
         }
+        await prepare();
         const extended = !!(source.expressionConfig || source.quickReplyBindings || resources.scope || source.regexScripts?.some(stickerScript));
         if (character) {
             const avatar = character.stem + '.png';
             const occupied = new Set();
             const authorized = resources.isAuthorized = host => host.extensionSettings?.character_allowed_regex?.includes(avatar) === true;
             resources.avatar = avatar;
-            resources.incoming = pack.cardData(upload.bytes);
             resources.character = await add('character', [character.name], {
                 folder: character.stem,
                 read: host => readCharacter(host, avatar, occupied),
                 async diff(old) {
-                    await verifyImage(avatar, character, upload.bytes);
+                    await verifyImage(avatar, upload, upload.bytes);
                     const incoming = resources.incoming;
                     resources.saved = old;
                     if (incoming?.data?.name !== character.stem || character.name !== character.stem ||
@@ -910,11 +1147,9 @@ export function createImporter(getContext, isBusy, adapters = {}) {
                 async write(host, old) {
                     if (authorized(host) !== resources.authorized) fail('stale');
                     let actual = avatar;
-                    if (old) {
-                        await request(host, '/api/characters/edit', editCharacter(upload, avatar, old, resources.candidate), 'empty');
-                    } else {
-                        const body = form(upload, { file_type: 'png' }, avatar);
-                        const reply = await request(host, '/api/characters/import', body);
+                    const body = old ? editCharacter(upload, avatar, old, resources.candidate) : form(upload, { file_type: 'png' }, avatar);
+                    const reply = await saveCard(host, adapters, avatar, body, resources.candidate, old, occupied);
+                    if (!old) {
                         if (typeof reply.file_name !== 'string' || !reply.file_name) fail('request-failed', '/api/characters/import');
                         if (reply.file_name !== character.stem) {
                             actual = reply.file_name + '.png';
@@ -935,7 +1170,7 @@ export function createImporter(getContext, isBusy, adapters = {}) {
                         const ctx = getContext();
                         if (actual !== avatar) pack.settings({}, { avatar: actual });
                         const stored = await verifiedCard(ctx, actual, resources.candidate, old);
-                        if (actual !== avatar && resources.scope) await followStickerSuffix(ready, resources, actual, stored);
+                        if (actual !== avatar && resources.scope) await followStickerSuffix(ready, resources, actual, stored, adapters);
                         resources.avatar = actual;
                         resources.saved = stored;
                         if (actual !== avatar) resources.character.name = actual;
@@ -950,31 +1185,36 @@ export function createImporter(getContext, isBusy, adapters = {}) {
                 folder: image.character,
                 read: (host, cache) => readSprite(host, resolved(), cache),
                 async diff(old) {
-                    await verifyImage(image.name, image);
+                    const incoming = await item(image);
+                    await verifyImage(image.name, incoming);
                     checkSpritePath(ctx, resources, resolved(), old);
-                    return [!old ? 'create' : old.filename === image.name && sameBytes(old.bytes, pack.bytes(image)) ? 'unchanged' : 'update'];
+                    return [!old ? 'create' : old.filename === image.name && sameBytes(old.bytes, pack.bytes(incoming)) ? 'unchanged' : 'update'];
                 },
                 // There is no preview approval to replace an existing image
                 // in a different directory chosen by the server.
                 equal: (before, current) => folder() === image.character ? sameSprite(before, current) : current === null,
-                write(host, old) {
+                async write(host, old) {
                     if (resources.isAuthorized && resources.isAuthorized(host) !== resources.authorized) fail('stale');
                     checkSpritePath(host, resources, resolved(), old);
                     row.name = folder() + '/' + image.name;
-                    return writeSprite(host, resolved(), old, ready);
+                    return writeSprite(host, { ...await item(image), character: folder() }, old, ready, adapters);
                 },
             });
             if (extended && resources.character?.state === 'create' && row.state === 'unchanged' &&
                 fold(image.character) === fold(resources.original)) row.conditional = true;
             resources.images.push({ row, image });
         }
-        for (const { name, data } of source.worldBooks ?? []) {
+        for (const entry of source.worldBooks ?? []) {
+            const { name } = entry;
             const cache = adapters.worldInfoCache;
             await add('world', [name], {
+                release: session && (() => session.release(entry)),
                 read: host => readWorld(host, name, cache),
-                diff: old => [state(old, data)],
+                diff: async old => [state(old, (await item(entry)).data)],
                 async write(host, old) {
-                    await request(host, '/api/worldinfo/edit', { name, data });
+                    const { data } = await item(entry);
+                    await writeRequest(ready(), adapters, '/api/worldinfo/edit', { name, data }, 'json',
+                        async signal => observed(await diskWorld(host, name, signal), data, old));
                     return async () => {
                         if (cache?.has(name) && !pack.sameValue(cache.get(name), old)) fail('refresh-failed');
                         cache?.set(name, structuredClone(data));
@@ -989,31 +1229,46 @@ export function createImporter(getContext, isBusy, adapters = {}) {
             });
         }
         const settings = reviewSettings(ctx, adapters, source, resources, items);
-        for (const set of source.quickReplySets ?? []) {
-            // Only the private copy of a newly bound set needs a native color.
-            // Old unbound v1 files keep their exact upload payload.
-            if (set.color === '' && source.quickReplyBindings?.sets.includes(set.name)) set.color = 'transparent';
-            const row = await add('quick', [set.name], {
+        for (const entry of source.quickReplySets ?? []) {
+            const { name } = entry;
+            const bound = source.quickReplyBindings?.sets.includes(name);
+            async function load() {
+                const set = await item(entry);
+                if (set.color === '' && bound) set.color = 'transparent';
+                return set;
+            }
+            const row = await add('quick', [name], {
                 warning: ctx.extensionSettings?.quickReplyV2?.isEnabled === false &&
-                    !(source.quickReplyBindings?.enableExtension && source.quickReplyBindings.sets.includes(set.name))
+                    !(source.quickReplyBindings?.enableExtension && bound)
                     ? 'quick-unavailable' : undefined,
-                read: async host => (await quickRegistry(host, adapters)).read(set),
-                diff: old => [state(old?.stored, old?.incoming)],
+                async read(host) {
+                    const current = (await quickRegistry(host, adapters)).read(await load());
+                    return { stored: current?.stored, state: state(current?.stored, current?.incoming) };
+                },
+                diff: old => [old.state],
                 equal: (a, b) => pack.sameValue(a?.stored, b?.stored),
-                async write(host) {
-                    await request(host, '/api/quick-replies/save', set, 'empty');
+                async write(host, old) {
+                    const set = await load();
+                    await writeRequest(ready(), adapters, '/api/quick-replies/save', set, 'empty', async signal => {
+                        const { quickReplyPresets: list } = await request(host, '/api/settings/get', {}, 'json', signal);
+                        if (!Array.isArray(list)) fail('unavailable');
+                        const found = exists(list.map(item => item.name), name);
+                        const stored = found ? quickSnapshot(list.find(item => item.name === name)) : undefined;
+                        return observed(stored, quickSnapshot(set), old.stored);
+                    });
                     return async () => {
-                        const activate = (await quickRegistry(host, adapters)).reserve(set);
+                        const activate = (await quickRegistry(host, adapters)).reserve(name);
                         return async () => {
-                            await activate();
+                            const incoming = await load();
+                            await activate(incoming);
                             const fresh = await quickRegistry(getContext(), adapters);
-                            const check = fresh.read(set);
+                            const check = fresh.read(incoming);
                             if (!check || !pack.sameValue(check.stored, check.incoming)) fail('refresh-failed');
                         };
                     };
                 },
             });
-            resources.replies.set(set.name, { row, set });
+            resources.replies.set(name, { row, load });
         }
         const presets = source.promptPresets ?? [];
         const groups = mode === 'inject' ? [presets] : presets.map(preset => [preset]);
@@ -1026,21 +1281,25 @@ export function createImporter(getContext, isBusy, adapters = {}) {
             }
             await add('preset', group.map(preset => preset.name), {
                 read: host => readPreset(host, adapters.openai, name),
-                diff: old => group.map(entry => {
-                    // A protected marker in one source must not prevent the
-                    // user from selecting other presets for the same target.
-                    try { return state(old?.data, merge(old, [entry])); }
-                    catch (error) {
-                        const { code, message } = errorInfo(error);
-                        return { error: code, message };
+                async diff(old) {
+                    const states = [];
+                    for (const entry of group) {
+                        // A protected marker in one source must not prevent
+                        // selection of other presets for the same target.
+                        try { states.push(state(old?.data, merge(old, [await item(entry)]))); }
+                        catch (error) {
+                            const { code, message } = errorInfo(error);
+                            states.push({ error: code, message });
+                        }
                     }
-                }),
+                    return states;
+                },
                 check(old, indices) {
                     const selection = indices.map(i => group[i]);
                     const seen = new Map(), duplicate = new Set(), affected = new Set();
                     for (const [index, entry] of selection.entries()) {
-                        const ids = entry.blocks.map(block => block.stIdentifier ?? block.id);
-                        for (const id of [...ids, ...(entry.disabledIdentifiers ?? [])].map(String)) {
+                        const ids = entry.blocks.map(block => block.stIdentifier ?? block.id).concat(entry.disabledIdentifiers ?? []);
+                        for (const id of ids.map(String)) {
                             if (seen.has(id)) {
                                 duplicate.add(id);
                                 affected.add(seen.get(id)).add(indices[index]);
@@ -1051,21 +1310,71 @@ export function createImporter(getContext, isBusy, adapters = {}) {
                     if (duplicate.size) throw Object.assign(new Error([...duplicate].join(', ')), { code: 'duplicate', affected });
                     merge(old, selection);
                 },
+                release: session && (async () => {
+                    for (const entry of group) await session.release(entry);
+                }),
                 async write(host, old, indices) {
-                    const preset = merge(old, indices.map(i => group[i]));
-                    const saved = await request(host, '/api/presets/save', { apiId: 'openai', name, preset });
-                    if (saved.name !== name) fail('request-failed', '/api/presets/save');
+                    const selection = [];
+                    for (const i of indices) {
+                        const entry = await item(group[i]);
+                        if (session && mode === 'inject') delete entry.data;
+                        selection.push(entry);
+                    }
+                    const preset = merge(old, selection);
+                    await savePreset(ready(), adapters, name, preset, old?.saved ?? old?.data ?? null);
                     return () => registerPreset(getContext, adapters.openai, name, preset, old);
                 },
+            });
+        }
+        // Share only a set of names for the preview. Never keep the server's
+        // entire settings response, or use that cached set to authorize a write.
+        let occupiedNames;
+        for (const entry of source.chatPresets ?? []) {
+            const name = copyName(entry.name);
+            await add('chatPreset', [name], {
+                read: () => null,
+                async diff() {
+                    occupiedNames ??= timed(adapters.readbackTimeout ?? 10000, signal => diskPresets(ctx, signal))
+                        .then(({ names }) => new Set(names.map(fold)));
+                    if ((await occupiedNames).has(fold(name)) || readPreset(ctx, adapters.openai, name)) fail('stale');
+                    const { data, globalRegexRefs = [] } = await item(entry);
+                    return [{ state: 'create', globalRegexRefs, sizes: pack.presetSizes(name, data) }];
+                },
+                async write(host) {
+                    const { data } = await item(entry);
+                    const prior = await timed(adapters.readbackTimeout ?? 10000, signal => diskPreset(host, name, signal));
+                    if (prior || readPreset(ready(), adapters.openai, name)) fail('stale');
+                    const verified = await savePreset(ready(), adapters, name, data, null);
+                    if (!verified) {
+                        let stored;
+                        try { stored = await timed(adapters.readbackTimeout ?? 10000, signal => diskPreset(host, name, signal)); }
+                        catch { fail('save-unconfirmed'); }
+                        if (!pack.sameValue(stored, data)) fail('save-unconfirmed');
+                    }
+                    return async () => {
+                        if (readPreset(getContext(), adapters.openai, name)) fail('refresh-failed');
+                        await registerPreset(getContext, adapters.openai, name, data, null);
+                    };
+                },
+                release: () => session.release(entry),
             });
         }
         // Keep the v1.10 preview order. Save settings only after every
         // selected asset, including cyclic Quick Reply links, has settled.
         if (settings) jobs.push(settings);
         dependencies(resources, settings, items, source);
+        if (session) {
+            source.regexScripts = upload = resources.scope = resources.incoming = resources.candidate = undefined;
+            resources.prepare = async () => {
+                await prepare();
+                if (!character || resources.character.error) return;
+                resources.candidate = resources.saved ? pack.mergeCard(resources.saved.card, resources.incoming) : resources.incoming;
+                pack.checkStickerScope(resources.scope, resources.candidate);
+            };
+        }
         ready();
         const plan = { items: structuredClone(items) };
-        pending.set(plan, { jobs, resources });
+        pending.set(plan, { jobs, resources, session });
         const selected = items.map(row => row.key);
         for (const issue of conflicts(plan, selected)) {
             for (const row of plan.items) {
@@ -1076,8 +1385,7 @@ export function createImporter(getContext, isBusy, adapters = {}) {
     }
 
     function selection(plan, selected) {
-        const jobs = pending.get(plan)?.jobs;
-        if (!jobs) fail('stale');
+        const { jobs } = reviewed(plan);
         const keys = new Set(selected), groups = [];
         for (const job of jobs) {
             const indices = job.rows.flatMap((row, index) =>
@@ -1102,14 +1410,13 @@ export function createImporter(getContext, isBusy, adapters = {}) {
     // Consent belongs to this exact preview. Neither selecting every row
     // programmatically nor mutating the public copy can authorize a replacement.
     function confirmReplacement(plan, confirmed) {
-        const target = pending.get(plan)?.resources;
+        const target = reviewed(plan).resources;
         if (!target?.character?.replaceCard) fail('stale');
         target.confirmed = confirmed === true;
     }
 
     function blockedItems(plan, selected) {
-        const target = pending.get(plan)?.resources;
-        if (!target) fail('stale');
+        const target = reviewed(plan).resources;
         const keys = new Set(selected), blocked = new Map(), checked = new Set();
         function usable(row) {
             return row && !row.error && (row.state === 'unchanged' || keys.has(row.key)) &&
@@ -1128,11 +1435,18 @@ export function createImporter(getContext, isBusy, adapters = {}) {
     }
 
     async function apply(plan, selected, onProgress, onResults) {
-        ready();
+        const { session } = reviewed(plan);
+        activeContext(session);
         if (applying) fail('busy');
+        if (session) session.writing = true;
+        try { return await commit(plan, selected, onProgress, onResults); }
+        finally { session?.dispose(); }
+    }
+    async function commit(plan, selected, onProgress, onResults) {
         const keys = new Set(selected);
         const groups = selection(plan, keys);
-        const { resources } = pending.get(plan);
+        const { resources, session, jobs } = reviewed(plan);
+        const ready = () => activeContext(session);
         const settings = groups.at(-1)?.job.source ? groups.pop() : null;
         const result = { applied: 0, errors: conflicts(plan, keys) };
         const card = resources.character;
@@ -1153,6 +1467,7 @@ export function createImporter(getContext, isBusy, adapters = {}) {
         let blocked, interrupted = false;
         applying = true;
         try {
+            if (cardGroup || settings) await resources.prepare?.();
             if (cardGroup && required.size) {
                 const job = cardGroup.job;
                 try {
@@ -1175,7 +1490,7 @@ export function createImporter(getContext, isBusy, adapters = {}) {
                             if (!required.has(row)) continue;
                             if (row.state !== 'unchanged' && row.outcome !== 'packApplied') fail('scope-skipped');
                             const savedImage = await readSprite(ready(), image, folders);
-                            if (savedImage?.filename !== image.name || !sameBytes(savedImage.bytes, pack.bytes(image))) fail('scope-skipped');
+                            if (savedImage?.filename !== image.name || !sameBytes(savedImage.bytes, pack.bytes(await resources.item(image)))) fail('scope-skipped');
                         }
                     }
                     // Never share a sprite directory across writes, even for
@@ -1201,9 +1516,9 @@ export function createImporter(getContext, isBusy, adapters = {}) {
                         interrupted = true;
                         break;
                     }
-                    if (saved) for (const i of indices) job.rows[i].outcome = issue.code;
+                    for (const i of indices) job.rows[i].outcome = issue.code;
                     result.errors.push({ name, ...issue });
-                }
+                } finally { await job.release?.(); }
             }
             for (const { name, activate, row } of replies) {
                 try { await activate(); row.outcome = 'packApplied'; }
@@ -1216,14 +1531,14 @@ export function createImporter(getContext, isBusy, adapters = {}) {
                 if (interrupted) result.errors.push({ name: settings.name, code: 'busy-skipped' });
                 else await applySettings(settings, ready, adapters, result, onProgress);
             }
-            if (settings) groups.push(settings);
             const ctx = getContext();
             const active = ctx.groupId == null && ctx.characters?.[ctx.characterId]?.avatar;
             const refreshSprites = active && active === resources.avatar && resources.images.some(({ row }) => row.outcome === 'packApplied');
-            onResults?.(groups.flatMap(({ job, indices }) => indices.map(i => ({ ...job.rows[i] }))),
+            onResults?.(jobs.flatMap(job => job.rows.filter(row => !row.error && (row.state !== 'unchanged' || row.conditional))
+                .map(row => ({ ...row, outcome: row.outcome ?? 'packSkipped' }))),
                 { refreshSprites, quickEnabled: ctx.extensionSettings?.quickReplyV2?.isEnabled });
         } finally { applying = false; }
         return result;
     }
-    return { targets, preview, conflicts, confirmReplacement, blockedItems, apply };
+    return { open, dispose, targets, preview, conflicts, confirmReplacement, blockedItems, apply };
 }
