@@ -557,60 +557,109 @@
   async function reconcilePresetHistory(control){
     // A works-only replacement keeps the separate history. Reconcile all
     // previous owners, including those with orphaned summaries or pointers.
-    await ensurePresetIds(control);
+    await ensurePresetIds(control,true);
     const keys=await Promise.all([presetVersions,presetMeta,presetLatest].map(name=>request(control.getAllKeys(syncRange(name)))));
     for(const id of new Set(keys.flat().map(key=>key[1])))await presetIndex(control,id);
   }
-  // Older v7 clients only wrote bodies. Establish global uniqueness from keys
-  // alone, including owners whose history has never been opened on this client.
+  // Older v7 clients only wrote bodies. A replacement can keep both the
+  // count and the canonical ID while changing its owner or native key type.
   async function ensurePresetIds(control,audit=false){
+    const affected=new Set();
     if(!audit){
       const [bodies,ids]=await Promise.all([presetVersions,presetIds].map(name=>request(control.count(syncRange(name)))));
-      if(bodies===ids)return;
+      if(bodies===ids)return affected;
     }
-    // A legacy append with retention can replace a key without changing
-    // the count. Before allocating IDs audit the key sets, never the values.
-    const [keys,registered]=await Promise.all([presetVersions,presetIds].map(name=>request(control.getAllKeys(syncRange(name)))));
-    const stale=new Set(registered.map(key=>key[1])),seen=new Set();
+    const registered=new Map(),seen=new Set();
+    const [keys]=await Promise.all([
+      request(control.getAllKeys(syncRange(presetVersions))),
+      eachRecord(control,syncRange(presetIds),(key,bodyKey)=>{
+        if(key.length===2 && typeof key[1]==='string')registered.set(key[1],bodyKey);
+        else control.delete(key);
+      })]);
     for(const key of keys){
-      if(key.length!==3 || typeof key[1]!=='string' || !root.TAChatPresets.isId(key[2]) || seen.has(String(key[2])))throw conflict();
-      seen.add(String(key[2]));
-      if(!stale.delete(String(key[2])))control.add(key,presetKey(presetIds,key[2]));
+      const name=String(key[2]);
+      if(key.length!==3 || typeof key[1]!=='string' || !root.TAChatPresets.isId(key[2]) || seen.has(name))throw conflict();
+      seen.add(name);
+      const previous=registered.get(name);
+      if(!sameKey(previous,key)){
+        control.put(key,presetKey(presetIds,key[2]));
+        // Follow a reused ID to both owners, leaving unrelated legacy
+        // histories without a registry entry lazy until first opened.
+        if(Array.isArray(previous) && previous[0]===presetVersions && root.TAChatPresets.isId(previous[1])){
+          affected.add(String(previous[1]));
+          affected.add(key[1]);
+        }
+      }
+      registered.delete(name);
     }
-    for(const id of stale)control.delete([presetIds,id]);
+    for(const id of registered.keys())control.delete([presetIds,id]);
+    return affected;
   }
   function storedSnapshot(value,key){
     const row=root.TAChatPresetHistory.validateSnapshot(value,true);
     if(!sameKey(key,[...presetKey(presetVersions,row.presetId),row.id]))throw conflict();
     return row;
   }
-  // Inspect only the two key ranges for this owner. Never materialize an
-  // indexed body while opening a list, changing retention or appending a row.
-  async function presetIndex(control,id){
-    const [bodies,keys,latest,limit]=await Promise.all([
-      request(control.getAllKeys(ownerRange(presetVersions,id))),request(control.getAllKeys(ownerRange(presetMeta,id))),
+  function matchesSummary(key,info){
+    const history=root.TAChatPresetHistory;
+    try{return sameKey(key,history.metaKey(history.validateSummary(info)));}
+    catch{return false;} // A bad derived header is recoverable from its body.
+  }
+  async function registeredBody(control,bodyKey){
+    return sameKey(await request(control.get(presetKey(presetIds,bodyKey[2]))),bodyKey);
+  }
+  // Only inspect this owner's keys and lightweight headers. Read a body
+  // solely when its header is missing or no longer addresses that exact key.
+  async function presetIndex(control,id,onRepair){
+    const [bodies,latest,limit]=await Promise.all([
+      request(control.getAllKeys(ownerRange(presetVersions,id))),
       request(control.get(presetKey(presetLatest,id))),request(control.get(presetKey(presetLimits,id)))]);
     const history=root.TAChatPresetHistory,missing=new Map(),index=new Map();
+    let repaired=false;
     if(limit!==undefined && !root.TAStore.sameId(history.validateLimit(limit).presetId,id))throw conflict();
     for(const key of bodies){
       if(key.length!==3 || !root.TAChatPresets.isId(key[2]) || missing.has(String(key[2])))throw conflict();
       missing.set(String(key[2]),key);
     }
-    for(const key of keys){
+    await eachRecord(control,ownerRange(presetMeta,id),(key,info)=>{
       const bodyKey=missing.get(key[3]);
-      if(!bodyKey || key.length!==4){control.delete(key);continue;}
+      if(!bodyKey || !matchesSummary(key,info) || !sameKey(info.bodyKey,bodyKey)){
+        control.delete(key);repaired=true;return;
+      }
       missing.delete(key[3]);
       index.set(key[3],{key,bodyKey,time:key[2],id:bodyKey[2]});
-    }
+    });
     for(const [name,bodyKey] of missing){
       const row=storedSnapshot(await request(control.get(bodyKey)),bodyKey);
       const info=history.summary(row),key=history.metaKey(info);
-      control.put(info,key);
+      control.put(info,key);repaired=true;
+      onRepair?.(row);
       index.set(name,{key,bodyKey,time:row.time,id:row.id});
     }
     const pointer=latest && sameKey(latest,index.get(latest[3])?.key)?latest:null;
-    if(latest!==undefined && !pointer)control.delete(presetKey(presetLatest,id));
-    return {index,pointer,keep:limit?.keep};
+    if(latest!==undefined && !pointer){control.delete(presetKey(presetLatest,id));repaired=true;}
+    return {index,pointer,keep:limit?.keep,repaired};
+  }
+  // Audit the registry at most once per transaction. A clear needs only
+  // the physical keys, so do not rebuild bodies about to be removed.
+  async function presetIndexes(control,owners,{audit=false,clear,onRepair}={}){
+    const indexes=new Map();
+    if(clear!==undefined)audit=true;
+    for(const id of owners){
+      const owner=String(id);
+      const entry=root.TAStore.sameId(owner,clear)?{index:new Map()}:await presetIndex(control,owner,onRepair);
+      indexes.set(owner,entry);
+      if(entry.repaired)audit=true;
+      // Earlier v7 repairs could leave correct summaries but a stale registry.
+      // Check only this owner's exact addresses before trusting equal counts.
+      if(!audit){
+        const registered=await Promise.all([...entry.index.values()].map(item=>registeredBody(control,item.bodyKey)));
+        if(registered.includes(false))audit=true;
+      }
+    }
+    const affected=await ensurePresetIds(control,audit);
+    for(const owner of affected)if(!indexes.has(owner))await presetIndex(control,owner);
+    return indexes;
   }
   async function editPresetHistory(control,change){
     const history=root.TAChatPresetHistory;
@@ -628,7 +677,7 @@
       if(fresh.has(String(row.id)))throw conflict();
       fresh.add(String(row.id));
     }
-    await ensurePresetIds(control,fresh.size>0);
+    const indexes=await presetIndexes(control,owners.keys(),{audit:fresh.size>0,clear:change.clear});
     for(const [id,rows] of owners){
       const lastKey=presetKey(presetLatest,id),limitKey=presetKey(presetLimits,id);
       if(root.TAStore.sameId(id,change.clear)){
@@ -637,7 +686,7 @@
         for(const name of [presetVersions,presetMeta])control.delete(ownerRange(name,id));
         control.delete(lastKey);control.delete(limitKey);
       }
-      const {index,pointer,keep}=await presetIndex(control,id);
+      const {index,pointer,keep}=indexes.get(id);
       const limit=root.TAStore.sameId(id,change.limit?.presetId)?change.limit:null;
       if(limit)control.put(limit,limitKey);
       const priority=[];
@@ -697,12 +746,14 @@
   // Page cursors and detail reads belong to one committed manuscript and
   // work revision. Index-only repairs leave that logical revision unchanged.
   function historyTransaction(mode,expected,operation){
+    if(!activeDatabase)throw unavailable();
     const identity=libraryIdentity,seq=currentRevision,db=activeDatabase;
     return enqueue(()=>new Promise((resolve,reject)=>{
       const tx=db.transaction('library',mode),control=tx.objectStore('library');
       let failure,result;
       tx.onabort=()=>reject(storageError(failure || tx.error));
       tx.oncomplete=()=>{
+        if(failure)return reject(storageError(failure));
         if(db!==activeDatabase || identity!==libraryIdentity || seq!==currentRevision)reject(staleRevision());
         else resolve(result);
       };
@@ -755,8 +806,8 @@
     return historyTransaction(before?'readonly':'readwrite',revision,async(control,current)=>{
       let keep;
       if(!before){
-        await ensurePresetIds(control);
-        ({keep}=await presetIndex(control,id));
+        const indexes=await presetIndexes(control,[id]);
+        keep=indexes.get(String(id)).keep;
       }else keep=(await request(control.get(presetKey(presetLimits,id))))?.keep;
       return {...await summaryPage(control,id,before,size),keep,revision:current};
     });
@@ -776,14 +827,18 @@
       const latest=await request(control.get(presetKey(presetLatest,id)));
       if(Array.isArray(latest) && latest.length===4 && latest[0]===presetMeta && latest[1]===root.TAStore.idKey(id)){
         const item=await request(control.get(latest));
-        if(item && sameKey(latest,root.TAChatPresetHistory.metaKey(root.TAChatPresetHistory.validateSummary(item))) &&
-            await request(control.getKey(item.bodyKey)))return loadPresetSnapshot(control,item);
+        if(matchesSummary(latest,item) && await request(control.getKey(item.bodyKey)) &&
+          await registeredBody(control,item.bodyKey))return loadPresetSnapshot(control,item);
       }
-      await ensurePresetIds(control);
-      const {pointer}=await presetIndex(control,id);
+      let restored;
+      const indexes=await presetIndexes(control,[id],{onRepair:row=>{
+        if(!restored || row.time>restored.time || row.time===restored.time && String(row.id)>String(restored.id))restored=row;
+      }});
+      const {pointer}=indexes.get(String(id));
       const item=pointer?root.TAChatPresetHistory.validateSummary(await request(control.get(pointer))):
         (await summaryPage(control,id,null,1)).rows[0];
       if(pointer && !sameKey(root.TAChatPresetHistory.metaKey(item),pointer))throw conflict();
+      if(restored && restored.id===item?.id)return restored;
       return item?loadPresetSnapshot(control,item):null;
     });
   }
@@ -1049,6 +1104,8 @@
   }
   function commit(db,expected,batch,options={}) {
     const {guard,snapshots=[],importSnapshots=[],chatPresetSnapshots=[],draft,clear,archive,epoch,transfer,session}=options;
+    // Replacing the collection owns the history indexes for the entire transaction.
+    if(chatPresetSnapshots.length && (transfer || clear || options.identity))throw conflict();
     const detach=options.identity && !clear && transfer?.data.creationSessions===undefined && db.objectStoreNames?.contains(sessions);
     const history=root.TAHistory,trash=options.trash;
     const tables=['library',records];
@@ -1140,10 +1197,7 @@
             }
             if (importSnapshots.length) history.appendImported(tx,importSnapshots,snapshots,abort);
             else if (snapshots.length) history.append(tx,snapshots);
-            if(chatPresetSnapshots.length){
-              if(transfer || clear)throw conflict();
-              editPresetHistory(control,{snapshots:chatPresetSnapshots}).catch(abort);
-            }
+            if(chatPresetSnapshots.length)editPresetHistory(control,{snapshots:chatPresetSnapshots}).catch(abort);
             if (clear || transfer || draft || session || snapshots.length || importSnapshots.length || chatPresetSnapshots.length)
               touchWork(tx,transfer?.epoch);
           } catch (error) { abort(error); }

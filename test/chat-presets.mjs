@@ -285,7 +285,7 @@ test('keep, take and copy resolve one whole preset and retarget both snapshot ow
 // Minimal v7 transaction fixture. Keys are compared by value (including
 // compound keys) and a failed transaction never publishes pending writes.
 function device(){
-  const storage=new Map(),databases=new Map(),reads=[],writes=[];
+  const storage=new Map(),databases=new Map(),reads=[],writes=[],scans=[];
   const compare=(a,b)=>{
     const type=v=>Array.isArray(v)?2:typeof v==='string'?1:0;
     if(type(a)!==type(b))return type(a)-type(b);
@@ -295,7 +295,7 @@ function device(){
     }
     return a.length-b.length;
   };
-  const bound=(lo,hi,fromOpen=false,toOpen=false)=>({includes:key=>
+  const bound=(lo,hi,fromOpen=false,toOpen=false)=>({lower:lo,includes:key=>
     compare(key,lo)>=(fromOpen?1:0) && compare(key,hi)<=(toOpen?-1:0)});
   function database(name){
     const tables=Object.fromEntries(['library','libraryRecords','drafts','versions','versionInfo','versionLimits',
@@ -311,7 +311,8 @@ function device(){
       const tx={abort(){aborted=true;},addEventListener(){},objectStoreNames:{contains:key=>names.includes(key)},objectStore(table){
         assert.ok(names.includes(table));
         const rows=()=>pending[table];
-        function entries(range){
+        function entries(range,countOnly=false){
+          if(table==='library' && !countOnly && (!range || range.lower?.length===1))scans.push(range?.lower[0]);
           return [...rows()].map(([k,v])=>[JSON.parse(k),v]).filter(([k])=>!range || range.includes(k))
             .sort(([a],[b])=>compare(a,b));
         }
@@ -338,7 +339,7 @@ function device(){
         return {put,add:put,openKeyCursor:(range,d)=>cursor(range,d,true),openCursor:cursor,clear:()=>request(()=>rows().clear()),
           get:key=>request(()=>read(key,rows().get(JSON.stringify(key)))),getKey:key=>request(()=>rows().has(JSON.stringify(key))?key:undefined),
           getAll:range=>request(()=>entries(range).map(pair=>read(...pair))),getAllKeys:range=>request(()=>entries(range).map(([k])=>k)),
-          count:range=>request(()=>entries(range).length),
+          count:range=>request(()=>entries(range,true).length),
           delete:key=>request(()=>{
             assert.equal(mode,'readwrite');
             if(table==='library')writes.push(key);
@@ -375,7 +376,7 @@ function device(){
     env.TAUI={mount:(_,result)=>{loaded=result;}};
     await db.start({});
     assert.ok(loaded.library,loaded.message);
-    return {env,store,db,lib:loaded.library,tables:db.database().tables,h:env.TAChatPresetHistory,reads,writes,databases};
+    return {env,store,db,lib:loaded.library,tables:db.database().tables,h:env.TAChatPresetHistory,reads,writes,scans,databases};
   };
 }
 const saveWithSnapshot=(store,lib,row)=>store.save(lib,null,[],null,null,null,null,[],null,[],false,null,null,null,[row]);
@@ -481,6 +482,171 @@ test('v7 repairs missing and orphan keys by owner without touching indexed bodie
   const {state:work}=await db.workingState();
   assert.deepEqual(Object.keys(work.chatPresetHistory).sort(),['limits','snapshots','version']);
   assert.doesNotMatch(JSON.stringify(work),/HistoryMeta|HistoryLatest|HistoryId|bodyKey/);
+});
+
+// Legacy v7 only updates bodies. Do not call another repairing API before
+// verifying that the operation under test reconciled all derived indexes.
+function legacySwap(tables,prior,next){
+  const address=row=>key('chatPresetHistory',String(row.presetId),row.id);
+  assert.ok(tables.library.delete(address(prior)));
+  tables.library.set(address(next),next);
+}
+async function verifyHistory({env,db},snapshots,limits=[]){
+  const disk=await db.workingState(true);
+  const expected=snapshots.length || limits.length?state({chatPresetHistory:{version:1,snapshots,limits}}):state();
+  const result=env.TARecoveryVerification.compare(disk.library,disk.library,{state:expected,diskState:disk.state});
+  assert.deepEqual(plain(result.differences),[]);
+}
+for(const action of ['page','latest','setLimit','works-only','clear'])
+  test('v7 '+action+' reconciles a legacy replacement with unchanged body and ID counts',async()=>{
+    const live=await device()(),{store,lib,tables,h,reads,writes,scans}=live;
+    const old=storedRow(0,'old'),next=storedRow(0,'new',10);
+    await h.setLimit(0,1);await h.append(old);
+    legacySwap(tables,old,next);
+    reads.length=0;
+    if(action==='page')assert.deepEqual(plain((await h.page('0')).rows),[history.summary(next)]);
+    if(action==='latest')assert.deepEqual(plain(await h.latest(0)),next);
+    if(action==='setLimit')await h.setLimit(0,2);
+    if(action==='works-only')await store.save(lib,null,[],null,null,null,null,[],null,[],true);
+    if(action==='clear')await h.clear(0);
+    assert.equal(tables.library.has(key('chatPresetHistoryId','old')),false);
+    assert.equal(tables.library.has(key('chatPresetHistoryMeta','0',7,'old')),false);
+    if(action==='clear'){
+      assert.equal(bodies(reads).length,0);
+      assert.ok(![...tables.library.keys()].some(k=>k.startsWith('["chatPresetHistory')));
+      await verifyHistory(live,[]);
+      return;
+    }
+    assert.deepEqual(tables.library.get(key('chatPresetHistoryId','new')),['chatPresetHistory','0','new']);
+    await verifyHistory(live,[next],[{presetId:0,keep:action==='setLimit'?2:1}]);
+    reads.length=writes.length=scans.length=0;
+    assert.deepEqual(plain((await h.page(0)).rows),[history.summary(next)]);
+    assert.equal(bodies(reads).length,0);
+    assert.deepEqual(scans,[]);assert.deepEqual(writes,[]);
+  });
+
+test('v7 opening an already rebuilt header also reconciles a stale ID registry',async()=>{
+  const live=await device()(),{tables,h,reads}=live;
+  const old=storedRow(0,'old'),next=storedRow(0,'new');
+  await h.append(old);
+  legacySwap(tables,old,next);
+  // An earlier repair rebuilt the header and removed the invalid pointer,
+  // but skipped the ID registry because its count did not change.
+  tables.library.delete(key('chatPresetHistoryLatest','0'));
+  tables.library.delete(key('chatPresetHistoryMeta','0',7,'old'));
+  tables.library.set(key('chatPresetHistoryMeta','0',7,'new'),history.summary(next));
+  reads.length=0;
+  assert.deepEqual(plain((await h.page(0)).rows),[history.summary(next)]);
+  assert.equal(bodies(reads).length,0);
+  await verifyHistory(live,[next]);
+});
+
+test('v7 latest repairs a wrong native ID in the registry even with a valid undo pointer',async()=>{
+  const live=await device()(),{tables,h,reads}=live;
+  const row=storedRow(0,'0');
+  await h.append(row);
+  tables.library.set(key('chatPresetHistoryId','0'),['chatPresetHistory','0',0]);
+  reads.length=0;
+  assert.deepEqual(plain(await h.latest(0)),row);
+  assert.deepEqual(plain(bodies(reads)),[['chatPresetHistory','0','0']]);
+  await verifyHistory(live,[row]);
+});
+
+for(const action of ['page','latest'])test('v7 '+action+' rebuilds only the malformed header',async()=>{
+  const live=await device()(),{tables,h,reads}=live;
+  const sibling=storedRow(0,'00',11),row=storedRow(0,0,10);
+  await h.append(sibling);await h.append(row);
+  for(const patch of [{bytes:-1},{time:9},{bodyKey:['chatPresetHistory','0','0']}]){
+    tables.library.set(key('chatPresetHistoryMeta','0',10,'0'),{...history.summary(row),...patch});
+    reads.length=0;
+    if(action==='page')assert.deepEqual(plain((await h.page(0)).rows),[history.summary(sibling),history.summary(row)]);
+    else assert.deepEqual(plain(await h.latest('0')),row);
+    assert.deepEqual(plain(bodies(reads)),[['chatPresetHistory','0',0]]);
+    await verifyHistory(live,[row,sibling]);
+  }
+});
+
+for(const [from,to] of [[0,'0'],['0',0]])for(const action of ['page','latest','append'])
+  test('v7 '+action+' repairs a '+typeof from+' snapshot ID replaced by its '+typeof to+' spelling',async()=>{
+    const live=await device()(),{tables,h,reads}=live;
+    const old=storedRow(0,from,10),next=storedRow('0',to,10),sibling=storedRow(0,'00',9),extra=storedRow(0,'new',8);
+    await h.append(sibling);await h.append(old);
+    legacySwap(tables,old,next);
+    reads.length=0;
+    if(action==='latest')assert.deepEqual(plain(await h.latest(0)),next);
+    if(action==='append')await h.append(extra);
+    const page=action==='page'?await h.page('0'):null;
+    assert.deepEqual(tables.library.get(key('chatPresetHistoryId','0')),['chatPresetHistory','0',to]);
+    assert.deepEqual(plain(bodies(reads)),[['chatPresetHistory','0',to]]);
+    await verifyHistory(live,action==='append'?[extra,sibling,next]:[sibling,next]);
+    const {rows,revision}=page ?? await h.page(0);
+    assert.deepEqual(plain(rows[0]),history.summary(next));
+    reads.length=0;
+    assert.deepEqual(plain(await h.load(rows[0],revision)),next);
+    assert.deepEqual(plain(bodies(reads)),[['chatPresetHistory','0',to]]);
+    assert.deepEqual(plain(await h.latest(0)),action==='append'?extra:next);
+  });
+
+for(const first of [0,'00'])test('v7 reconciles both owners of a moved ID when opening '+key(first),async()=>{
+  const live=await device()(),{tables,h,reads}=live;
+  const old=storedRow(0,0),moved=storedRow('00','0'),other=storedRow('00','00',1);
+  await h.append(old);await h.append(other);
+  legacySwap(tables,old,moved);
+  reads.length=0;
+  await h.page(first);
+  assert.deepEqual(tables.library.get(key('chatPresetHistoryId','0')),['chatPresetHistory','00','0']);
+  assert.deepEqual(plain(bodies(reads)),[['chatPresetHistory','00','0']]);
+  assert.ok(!tables.library.has(key('chatPresetHistoryLatest','0')));
+  await verifyHistory(live,[other,moved]);
+  assert.equal(await h.latest(0),null);
+  assert.deepEqual(plain(await h.latest('00')),other,'a valid local commit pointer wins over a newer imported row');
+  const {rows,revision}=await h.page('00');
+  assert.deepEqual(plain(await h.load(rows[0],revision)),moved);
+  await assert.rejects(h.append(storedRow(0,0)));
+  await h.clear(0);await verifyHistory(live,[other,moved]);
+});
+
+test('v7 append reconciles a moved ID before its previous owner is reopened',async()=>{
+  const live=await device()(),{tables,h,reads}=live;
+  const old=storedRow(0,0),moved=storedRow('00',0),extra=storedRow('00','next',1);
+  await h.append(old);
+  legacySwap(tables,old,moved);
+  reads.length=0;
+  await h.append(extra);
+  assert.deepEqual(plain(bodies(reads)),[['chatPresetHistory','00',0]]);
+  await verifyHistory(live,[extra,moved]);
+  assert.equal(await h.latest(0),null);
+  assert.deepEqual(plain(await h.latest('00')),extra);
+});
+
+test('v7 replacement cannot share a commit with local preimages',async()=>{
+  const {db,store,lib,tables,h}=await device()();
+  await h.append(storedRow(0,0));
+  const before=structuredClone(tables),identity=db.identity(),revision=db.revision();
+  await assert.rejects(store.save({...lib,chatPresets:[doc()]},null,[],null,null,null,null,[],null,[],true,
+    null,null,null,[storedRow(0,'new')]),/资料库已变化/);
+  assert.deepEqual(tables,before);assert.equal(db.identity(),identity);assert.equal(db.revision(),revision);
+});
+
+test('v7 failed history checks still reject if the transaction completes before abort',async()=>{
+  const {db}=await device()(),database=db.database(),transaction=database.transaction.bind(database);
+  let aborts=0;
+  database.transaction=(name,mode)=>{
+    assert.equal(mode,'readonly');
+    const tx=transaction(name,mode);
+    tx.abort=()=>{aborts++;throw Error('Transaction already finished');};
+    return tx;
+  };
+  await assert.rejects(db.checkChatPresetRevision({seq:-1}),{code:'library-revision'});
+  assert.equal(aborts,1);
+});
+
+test('history transactions without a live database report storage unavailable',async()=>{
+  const {TALibraryDB:db}=runtime(),summary=history.summary(storedRow(0,0));
+  for(const action of [()=>db.readChatPresetPage(0),()=>db.latestChatPresetSnapshot(0),
+    ()=>db.readChatPresetSnapshot(summary,{}),()=>db.checkChatPresetRevision({}),
+    ()=>db.updateChatPresetHistory({snapshots:[],clear:0})])
+    await assert.rejects(async()=>action(),{name:'Error',message:'无法打开本机资料库'});
 });
 
 test('v7 replacement and merge rebuild local indexes, rehearsal detects lost or corrupt metadata independently',async()=>{
