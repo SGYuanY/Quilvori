@@ -282,8 +282,11 @@ namespace TAChatPresetSync {
     if(config){
       const retained=config.scopes.filter(settings=>{
         const {scopeId}=settings,scope=scopes.get(String(scopeId));
-        if(!scope)issues.push({scopeId,field:'scope',reason:'scope'});
-        const listed=new Set(scope?.order.map(r=>String(r.identifier)));
+        if(!scope){
+          issues.push({scopeId,field:'scope',reason:'scope'});
+          return false;
+        }
+        const listed=new Set(scope.order.map(r=>String(r.identifier)));
         function inspect(ids:Id[],field:Reference['field'],ownerId?:Id){
           return ids.filter(identifier=>{
             const id=String(identifier),p=byId.get(id);
@@ -307,7 +310,7 @@ namespace TAChatPresetSync {
           settings.groups=settings.groups.filter(g=>g.members.length);
           settings.presets=settings.presets.filter(p=>p.enable.length || p.disable.length);
         }
-        return !!scope;
+        return true;
       });
       if(clean)config.scopes=retained;
     }

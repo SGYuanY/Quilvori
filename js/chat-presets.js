@@ -1646,9 +1646,11 @@ var TAChatPresetSync;
         if (config) {
             const retained = config.scopes.filter(settings => {
                 const { scopeId } = settings, scope = scopes.get(String(scopeId));
-                if (!scope)
+                if (!scope) {
                     issues.push({ scopeId, field: 'scope', reason: 'scope' });
-                const listed = new Set(scope?.order.map(r => String(r.identifier)));
+                    return false;
+                }
+                const listed = new Set(scope.order.map(r => String(r.identifier)));
                 function inspect(ids, field, ownerId) {
                     return ids.filter(identifier => {
                         const id = String(identifier), p = byId.get(id);
@@ -1678,7 +1680,7 @@ var TAChatPresetSync;
                     settings.groups = settings.groups.filter(g => g.members.length);
                     settings.presets = settings.presets.filter(p => p.enable.length || p.disable.length);
                 }
-                return !!scope;
+                return true;
             });
             if (clean)
                 config.scopes = retained;

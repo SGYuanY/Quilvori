@@ -207,6 +207,27 @@ test('unchanged orders still expose shared impacts, broken references and option
   assert.deepEqual(sync.cleanReferences(future).rawParams,future.rawParams);
 });
 
+test('a deleted scope produces one warning and cleanup drops only its configuration',()=>{
+  const removed={scopeId:'0',toggleableIdentifiers:[0,'00'],
+    groups:[{id:0,name:'Both',members:['0','00']}],
+    presets:[{id:0,name:'Switch',enable:[0],disable:['00']}]};
+  const live={scopeId:'00',toggleableIdentifiers:['00'],groups:[],presets:[],vendor:[0]};
+  const local=extended({quilvori_preset_ui:{version:1,scopes:[removed,live]}});
+  const disk=structuredClone(local);
+  disk.prompt_order.shift();disk.meta.activeScopeId='00';
+  const next=sync.merge(sync.plan(local,disk,local));
+  assert.deepEqual(sync.auditReferences(next),[{scopeId:'0',field:'scope',reason:'scope'}]);
+  const cleaned=sync.cleanReferences(next);
+  assert.deepEqual(cleaned.rawParams.extensions.quilvori_preset_ui.scopes,[live]);
+  assert.deepEqual(sync.auditReferences(cleaned),[]);
+  assert.deepEqual(next.rawParams,local.rawParams);
+  // Block 0 exists but is not listed in the remaining scope.
+  cleaned.rawParams.extensions.quilvori_preset_ui.scopes[0].toggleableIdentifiers.push(0);
+  assert.deepEqual(sync.auditReferences(cleaned).map(r=>[r.scopeId,r.field,r.identifier,r.reason]),
+    [['00','toggleableIdentifiers',0,'unlisted']]);
+  assert.deepEqual(sync.cleanReferences(cleaned).rawParams.extensions.quilvori_preset_ui.scopes,[live]);
+});
+
 const file='Rain.json';
 const ok=result=>{assert.equal(result.ok,true,JSON.stringify(result));return result;};
 const clean=result=>{assert.doesNotMatch(JSON.stringify(result),/DEVICE_/);return ok(result);};

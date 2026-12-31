@@ -103,6 +103,20 @@ test('duplicate choices, selective source removal and one undo preserve unrelate
   assert.deepEqual(plain(undo.regexScripts),[existing[0],existing[1],{...existing[2],scriptName:'Later'}]);
 });
 
+test('duplicate regex actions have six local translations without the image or status editors',()=>{
+  const labels={};
+  vm.runInNewContext(readFileSync(new URL('../src/authoring/chat-preset-phrases.js',import.meta.url),'utf8'),{
+    TAI18n:{add:phrases=>Object.assign(labels,phrases)},
+  });
+  for(const key of ['跳过','另存新条','覆盖']){
+    assert.equal(labels[key]?.zh,key);
+    for(const lang of ['en','ja','ru','ko','th']){
+      assert.ok(labels[key][lang]?.trim(),key+' '+lang);
+      assert.notEqual(labels[key][lang],key,key+' '+lang);
+    }
+  }
+});
+
 test('the conflict label and both readback counts are available in six languages',()=>{
   const catalog={};
   runtime({TAI18n:{add:(phrases,templates)=>Object.assign(catalog,phrases,templates),t:key=>key}});

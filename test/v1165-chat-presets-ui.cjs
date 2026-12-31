@@ -1116,6 +1116,11 @@ async function migrateAndExtract({api,run,wait,open,button,field,act,click,edit,
   await finish('undo-extract');assertRestored((await state()).library,prior.library);
   console.log('Verified Worker success, timeout and cancellation, duplicate choices, atomic failure, both histories, undo and drift guards.');
 
+  const policyKeys=['跳过','另存新条','覆盖'];
+  const translations=await run(keys=>{
+    const {phrases}=TAI18n.catalog();
+    return keys.map(key=>phrases[key]);
+  },policyKeys);
   for(const width of [390,1440]){
     await api.sendCommand('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});
     await wait(w=>innerWidth===w,'migration viewport',width);
@@ -1126,6 +1131,15 @@ async function migrateAndExtract({api,run,wait,open,button,field,act,click,edit,
         if(name==='migrate'){
           await edit(field('old-preset'),'00');await edit(field('current-preset'),'update');
           await action('preview-migration');await click('.cp-version summary');
+        }else{
+          const options=await run(()=>Array.from(document.querySelector('[data-cp-field="asset-policy"]').options,
+            o=>[o.value,o.textContent]));
+          const [skip,save,overwrite]=translations.map((row,i)=>{
+            assert.ok(row?.[lang]?.trim(),lang+' '+policyKeys[i]);
+            if(lang!=='zh')assert.notEqual(row[lang],policyKeys[i],lang+' '+policyKeys[i]);
+            return row[lang];
+          });
+          assert.deepEqual(options,[['skip',skip],['new',save],['overwrite',overwrite+' · Prior · 0']],lang);
         }
         const overflow=await run(async()=>{
           await document.fonts.ready;
