@@ -147,6 +147,63 @@ test('dialogue, isolated colons and Markdown paragraphs are not standalone YAML'
   }
 });
 
+test('dialogue detection follows the spoken values across scripts and letter cases',()=>{
+  for(const text of [
+    '林汐: 她轻轻叹了口气。\n沈砚: 你还好吗？',
+    '爱丽丝: "你好，{{user}}！"\n鲍勃: "欢迎回来。"',
+    '旁白: 夜色渐深，雨点敲打着窗棂。\n少女: 「别走，{{user}}。」',
+    'アリス: 「こんにちは。」\nボブ: 「元気？」',
+    '지민: "안녕, {{user}}!"\n민수: "어서 와."',
+    'GM: "Roll for initiative."\nNPC: "You cannot pass!"',
+    'анна: Где ты?\r\nИГОРЬ: Я здесь.',
+    'มิน: “สวัสดี”\nแอน: “กลับบ้าน”',
+  ]){
+    const scan=spans.scan(text);
+    assert.deepEqual(parts(text,scan,'yaml'),[],text);
+    assert.equal(prose(text,scan),text.replace('{{user}}',''),text);
+    assert.deepEqual(scan.bareMacros,[],text);
+  }
+  for(const text of ['姓名: {{user}}\n等级: 2','title: "Starfall"\nauthor: "Tide"',
+    'Name: "Tide"\nTitle: "Starfall"','- title: "Hello!"\n- title: "Goodbye!"']){
+    const scan=spans.scan(text);
+    assert.deepEqual(parts(text,scan,'yaml'),[text]);
+    assert.deepEqual(scan.bareMacros.map(s=>cut(text,s)),text.includes('{{user}}')?['{{user}}']:[]);
+  }
+});
+
+test('adjacent mappings leave both ends of a dialogue in prose',()=>{
+  const before='name: {{user}}\nlevel: 2',after='姓名: {{char}}\n等级: 3';
+  const dialogue='林汐: 这么晚了。\n沈砚: 走吗？\n旁白: 「灯亮了。」';
+  const text=before+'\n'+dialogue+'\n'+after,scan=spans.scan(text);
+  assert.deepEqual(parts(text,scan,'yaml'),[before,after]);
+  assert.equal(prose(text,scan),'\n'+dialogue+'\n');
+  assert.deepEqual(scan.bareMacros.map(s=>cut(text,s)),['{{user}}','{{char}}']);
+});
+
+test('horizontal rules surrounding a scene do not turn dialogue or narrative into front matter',()=>{
+  for(const text of [
+    'Scene 1\n---\nShe thought: this is the end.\nShe stepped onto the wet cobblestones.\n---\nScene 2',
+    'Intro\n---\n{{user}}: Wait!\nShe turned around slowly.\n---\nOutro',
+    '🌙\r\n---\r\n雨停了。\r\n玩家: {{user}}\r\n---\r\n尾声',
+    '---\n林汐: 雨停了。\n沈砚: 走吗？\n---',
+    '---\n{{user}}: Wait!\n---',
+    '---\n{{user}}: Wait!\n{{char}}: Why?\n---',
+    '---\n{{user}}: Hi\n{{char}}: Hello\n---',
+    '---\n> A voice: Wait!\n> She turned.\n---',
+  ]){
+    const scan=spans.scan(text);
+    assert.deepEqual(parts(text,scan,'yaml'),[],text);
+    assert.deepEqual(scan.bareMacros,[],text);
+    assert.equal(prose(text,scan),text.replace(/\{\{(?:user|char)\}\}/g,''),text);
+  }
+  const doc='---\ntitle: "Hello!"\nsubtitle: "Welcome."\nplayer: {{user}}\n---';
+  const mixed='Intro\n---\n{{char}}: Wait!\nShe paused.\n'+doc+'\nEnd',scan=spans.scan(mixed);
+  assert.deepEqual(parts(mixed,scan,'yaml'),[doc]);
+  assert.deepEqual(scan.bareMacros.map(s=>cut(mixed,s)),['{{user}}']);
+  for(const keys of ['---\n{{user}}: 1\n{{char}}: 2\n...','---\n{{user}}: true\n{{char}}: null\n---'])
+    assert.deepEqual(spans.scan(keys).bareMacros.map(s=>cut(keys,s)),['{{user}}','{{char}}']);
+});
+
 test('YAML containers own single lines and bare keys even without surrounding mappings',()=>{
   for(const [open,close] of [['~~~yaml','~~~'],['\x60\x60\x60yml','\x60\x60\x60'],
     ['[InitVar]','[/InitVar]'],['---','---'],['---','...']]){
@@ -169,6 +226,47 @@ test('standalone mappings need structural evidence and end before a fresh paragr
     assert.deepEqual(parts(text,scan,'yaml'),[block]);
     assert.deepEqual(scan.bareMacros.map(s=>cut(text,s)),['{{user}}']);
     assert.equal(prose(text,scan),tail.replace('{{char}}',''));
+  }
+});
+
+test('a blank line continues a standalone block scalar only at a deeper indentation',()=>{
+  for(const block of ['属性:\n  摘要: |\n    值','属性:\n  摘要: >-\n    值\n\n    续行']){
+    for(const tail of ['\n\nNote: important prose here.','\n\nAlice: "Hello, she shivered."','\r\n \t\r\n  Note: {{user}} welcome!']){
+      const text=block+tail,scan=spans.scan(text);
+      assert.deepEqual(parts(text,scan,'yaml'),[block],text);
+      assert.deepEqual(scan.bareMacros,[],text);
+      assert.equal(prose(text,scan),tail.replace('{{user}}',''),text);
+    }
+  }
+});
+
+test('inline backticks stay inside YAML documents and standalone block scalars',()=>{
+  const standalone='属性:\n  摘要: |\n    \x60code\x60 here\n    下一行';
+  assert.deepEqual(parts(standalone,spans.scan(standalone),'yaml'),[standalone]);
+  for(const close of ['---','...'])for(const body of [
+    'desc: |\n  \x60code\x60\nplayer: {{user}}',
+    'desc: >- # fold\n  \x60code\x60\n  {{char}}\nplayer: {{user}}',
+    '# note\r\nstory: |-\r\n  {{char}}\r\n\r\n  \x60code\x60\r\n  ---\r\n\r\nplayer: {{user}}',
+  ]){
+    const doc='---\n'+body+'\n'+close,text='🌟\r\n'+doc+'\r\nAfter',scan=spans.scan(text);
+    assert.deepEqual(parts(text,scan,'yaml'),[doc]);
+    assert.deepEqual(parts(text,scan,'inline'),['\x60code\x60']);
+    assert.equal(prose(text,scan),'🌟\r\n\r\nAfter');
+    assert.deepEqual(scan.bareMacros.map(s=>s.start),[text.indexOf('{{user}}')]);
+  }
+});
+
+test('bare YAML macros are determined at the start of a scalar, irrespective of its suffix',()=>{
+  for(const [line,bare] of [
+    ['key: foo-{{user}}',false],['key: Hello {{user}}',false],['key: foo- {{user}}',false],
+    ['greeting: {{user}} is here',true],['list:\n  - {{user}} text',true],['- {{char}}',true],
+    ['  {{char}} text',true],['list: [{{user}} text]',true],['list: [one, {{char}} text]',true],
+    ['map: { {{user}}: 1 }',true],['key: "{{user}} is here"',false],['# who: {{char}} text',false],
+  ]){
+    const text='🌊\r\n[InitVar]\r\n'+line+'\r\n[/InitVar]',scan=spans.scan(text);
+    assert.equal(scan.macros[0].owner,'yaml',line);
+    assert.equal(scan.macros[0].bare,bare,line);
+    assert.deepEqual(scan.bareMacros.map(s=>s.start),bare?[text.indexOf('{{')]:[],line);
   }
 });
 

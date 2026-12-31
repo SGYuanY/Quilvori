@@ -482,62 +482,104 @@ var TATextSpans;
         }
         return result;
     }
-    const blockScalar = /^[|>](?:[+-][1-9]?|[1-9][+-]?)?(?:[ \t]|$)/;
+    // YAML block headers allow indicators and a comment, never inline prose.
+    const blockScalar = /^[|>](?:[+-][1-9]?|[1-9][+-]?)?(?:[ \t]+(?:#.*)?)?$/;
+    function yamlLine(raw, start) {
+        const body = raw.trimStart(), spaces = raw.length - body.length;
+        const list = /^-(?:[ \t]|$)/.test(body);
+        // Marked documents may have keys containing spaces or a macro. Require
+        // compact keys when inferring an unmarked mapping in a manuscript.
+        const key = /^(?:-[ \t]+)?[\p{L}\p{M}\p{N}_.-]+:(?=[ \t]|$)/u.exec(body);
+        const field = key ?? /^[^#:|>\s][^:]*:(?=[ \t]|$)/.exec(body);
+        const value = field ? body.slice(field[0].length).trimStart() : list ? body.slice(1).trimStart() : body;
+        const block = blockScalar.test(value);
+        // Speech cues work across alphabets. ST speakers can also exchange short
+        // unpunctuated replies. Keep numeric, boolean and null macro keys as data.
+        const sentence = !!field && !list && !block && (/^[“‘「『]/.test(value) || /[.!?。！？…]["'”’」』]?\s*$/.test(value));
+        const reply = /^\{\{(?:user|char)\}\}:/i.test(body) && /^["']?\p{L}/u.test(value) &&
+            !/^(?:true|false|null)(?:[ \t]+(?:#.*)?)?$/i.test(value);
+        return { start, end: start + raw.length, body, spaces, list, key: !!key, field: !!field, block,
+            empty: !value || value.startsWith('#'), speech: sentence || reply, dialogue: sentence && !key };
+    }
+    // Delay one line so neither end of a dialogue run can be appended to
+    // neighbouring mappings. A single punctuation mark in a value is allowed.
+    function* yamlLines(text) {
+        let previous;
+        for (const match of text.matchAll(/([^\r\n]*)(?:\r\n?|\n|$)/g)) {
+            const line = yamlLine(match[1], match.index);
+            if (previous) {
+                if (previous.speech && line.speech && previous.spaces === line.spaces)
+                    previous.dialogue = line.dialogue = true;
+                yield previous;
+            }
+            previous = line;
+        }
+        if (previous)
+            yield previous;
+    }
     // A fence or InitVar owns even a single scalar. In prose, wait for a
     // second structural line before committing a possible mapping.
     function yamlRegions(text, code, sections) {
         const lines = [], docs = [], fenced = [], init = [];
-        for (const item of code)
-            if (item.kind === 'fence' && /^(?:yaml|yml)(?:\s|$)/i.test(item.info))
+        const fences = code.filter(item => item.kind === 'fence');
+        for (const item of fences)
+            if (/^(?:yaml|yml)(?:\s|$)/i.test(item.info))
                 fenced.push({ kind: 'yaml', start: item.bodyStart, end: item.bodyEnd });
         for (const item of sections)
             if (item.kind === 'initvar') {
                 const close = '[/initvar]', closed = text.slice(item.end - close.length, item.end).toLowerCase() === close;
                 init.push({ kind: 'yaml', start: item.start + '[InitVar]'.length, end: closed ? item.end - close.length : item.end });
             }
-        const skip = cover(ordered(code, sections));
-        let current, indent = 0, empty = false, scalar = -1, index = 0, speaker = false;
-        let document = -1, evidence = false;
-        for (const line of text.matchAll(/([^\r\n]*)(?:\r\n?|\n|$)/g)) {
-            const raw = line[1], body = raw.trimStart(), start = line.index, end = start + raw.length, spaces = raw.length - body.length;
+        // Inline code can be part of a YAML value, including a block scalar.
+        const skip = cover(ordered(fences, sections));
+        let current, indent = 0, empty = false, scalar = -1, index = 0, gap = false;
+        let doc;
+        for (const line of yamlLines(text)) {
+            const { start, end, body, spaces, list, key, field, block, dialogue } = line;
             while (index < skip.length && skip[index].end <= start + spaces)
                 index++;
             if (index < skip.length && skip[index].start <= start + spaces) {
                 current = undefined;
-                document = -1;
+                doc = undefined;
                 scalar = -1;
                 continue;
             }
             if (!body) {
-                if (scalar < 0)
-                    current = undefined;
+                gap = true;
                 continue;
             }
+            const continuation = scalar >= 0 && spaces > scalar;
+            if (gap && !continuation) {
+                current = undefined;
+                scalar = -1;
+            }
+            gap = false;
             // A Markdown horizontal rule alone must not hide the manuscript.
-            const marker = /^(---|\.\.\.)[ \t]*(?:#.*)?$/.exec(raw);
+            const marker = !spaces && /^(---|\.\.\.)[ \t]*(?:#.*)?$/.exec(body);
             if (marker) {
-                if (document >= 0 && evidence) {
-                    docs.push({ kind: 'yaml', start: document, end });
-                    document = -1;
+                if (doc?.evidence) {
+                    docs.push({ kind: 'yaml', start: doc.start, end });
+                    doc = undefined;
                 }
                 else
-                    document = marker[1] === '---' ? start : -1;
-                evidence = false;
+                    doc = marker[1] === '---' ? { start, scalar: -1, evidence: false } : undefined;
                 current = undefined;
                 scalar = -1;
                 continue;
             }
-            const list = /^-(?:[ \t]|$)/.test(body);
-            if (document >= 0 && (list || /^[^#:\s][^:]*:(?:[ \t]|$)/.test(body) ||
-                /^\{\{(?:user|char)\}\}[ \t]*(?:#.*)?$/i.test(body)))
-                evidence = true;
-            // Outside a document exclude sentence prefixes, ST speaker macros
-            // and adjacent named dialogue. A lone quoted value can be a mapping.
-            const key = /^(?:-[ \t]+)?[\p{L}\p{M}\p{N}_.-]+:(?=[ \t]|$)/u.exec(body);
-            const value = key ? body.slice(key[0].length).trimStart() : '';
-            const speech = !!key && /^\p{Lu}\p{Ll}+:/u.test(body) && (/^["'“‘「『]/.test(value) || /[.!?。！？]\s*$/.test(value));
-            const mapping = key && !(current && speaker && speech);
-            const continuation = scalar >= 0 && spaces > scalar;
+            // Validate the whole candidate between rules. One colon cannot turn
+            // a scene into YAML. A scalar's indented text is opaque across gaps.
+            if (doc && !(doc.scalar >= 0 && spaces > doc.scalar)) {
+                const flow = /^[\[\]{}]/.test(body) && !body.startsWith('{{');
+                const structural = field || list || flow || block || /^\{\{(?:user|char)\}\}[ \t]*(?:#.*)?$/i.test(body);
+                if (!spaces && !structural && !body.startsWith('#'))
+                    doc = undefined;
+                else {
+                    doc.evidence ||= structural && !dialogue;
+                    doc.scalar = block ? spaces : -1;
+                }
+            }
+            const mapping = key && !dialogue;
             if (current && (continuation || mapping || (spaces > indent && list && (empty || lines.at(-1) === current)))) {
                 if (lines.at(-1) !== current)
                     lines.push(current);
@@ -549,9 +591,8 @@ var TATextSpans;
                 current = mapping ? { kind: 'yaml', start, end } : undefined;
                 indent = spaces;
             }
-            speaker = speech;
-            empty = !value || value.startsWith('#');
-            scalar = blockScalar.test(value) ? spaces : -1;
+            empty = line.empty;
+            scalar = block ? spaces : -1;
         }
         const regions = cover(ordered(ordered(lines, docs), ordered(init, fenced)));
         return regions.map(({ start, end }) => ({ kind: 'yaml', start, end }));
@@ -670,13 +711,14 @@ var TATextSpans;
                 node.bare = false;
                 continue;
             }
-            let before = node.start - 1, after = node.end;
+            // A macro opening a plain scalar is hazardous even with a text
+            // suffix. A word-internal hyphen is not a sequence indicator.
+            let before = node.start - 1;
             while (before >= region.start && /[ \t]/.test(text[before]))
                 before--;
-            while (after < region.end && /[ \t]/.test(text[after]))
-                after++;
-            node.bare = (before < region.start || /[:\r\n,[{-]/.test(text[before])) &&
-                (after >= region.end || /[,\r\n#:\]}]/.test(text[after]));
+            const list = text[before] === '-' && before + 1 < node.start &&
+                (before === region.start || /[ \t\r\n]/.test(text[before - 1]));
+            node.bare = before < region.start || /[:\r\n,[{]/.test(text[before]) || list;
             if (node.bare)
                 bareMacros.push(node);
         }
