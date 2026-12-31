@@ -7,7 +7,8 @@ namespace TAChatPresetAI {
   const {sameId,isId,valid,hasSensitiveData}=TAChatPresets;
   const {scopeOf,isMarker,isSeparator}=TAChatPresetStitch;
   const object=(v:unknown):v is Row=>!!v && typeof v==='object' && !Array.isArray(v);
-  const text=(v:unknown):v is string=>typeof v==='string' && !!v.trim() && !/[\ud800-\udfff]/u.test(v);
+  const wellFormed=(v:unknown):v is string=>typeof v==='string' && !/[\ud800-\udfff]/u.test(v);
+  const text=(v:unknown):v is string=>wellFormed(v) && !!v.trim();
   function check(condition:unknown,code='chatPreset.private'):asserts condition {
     if(!condition)throw Object.assign(Error(code),{code});
   }
@@ -68,7 +69,7 @@ namespace TAChatPresetAI {
     });
     // Common short words and isolated macros are not evidence of a paste.
     const distinctive=hidden.map(p=>p.content?.trim() ?? '').filter(s=>s.length>=8 && !/^\{\{[^{}]+\}\}$/.test(s));
-    function bind<T extends object>(task:string,input:T,writable:Id[],privateText=distinctive){
+    function bind<T extends object>(task:string,input:T,writable:Id[],privateText:string[]){
       check(!hasSensitiveData(input));
       projections.set(input,{task,mode:descriptor(task).mode,revision:revision(preset,scope.character_id),scopeId:scope.character_id,
         visibleIds:new Set(visible.keys()),writableIds:new Set(writable.map(String)),
@@ -117,6 +118,11 @@ namespace TAChatPresetAI {
     const {sanitized,scope,visible,order,distinctive,bind}=source(preset,options);
     const {trigger='normal',instruction='',focus=''}=options;
     check(text(trigger) && typeof instruction==='string' && typeof focus==='string');
+    // A private backup does not make the original private. Compare with
+    // complete public definitions before clipping or omitting their bodies.
+    const definitions=[...visible.values()];
+    const privateText=distinctive.filter(s=>!definitions.some(p=>p.content?.includes(s) || p.name?.includes(s)));
+    checkCopies({trigger,focus,instruction},privateText);
     // Resolve the optional assembly module only on this path. Library and
     // backup workers also load the preset decoder without the assembler.
     const scopeId=scope.character_id;
@@ -136,7 +142,6 @@ namespace TAChatPresetAI {
     }
     const prompts=effective.map(item=>{
       const body=visible.get(String(item.identifier))!.content ?? '';
-      if(body.length>excerptLimit)checkCopies(body,distinctive);
       const content=body.slice(0,excerptLimit).replace(/[\ud800-\udbff]$/,'');
       return {...metadata(item),content,...(content.length<body.length?{truncated:true}:{})};
     });
@@ -148,8 +153,7 @@ namespace TAChatPresetAI {
       return true;
     }).map(item=>metadata(item,true));
     const input={scopeId,order,prompts,catalog,trigger,focus,instruction,clicheSummary:statistics(options.clicheSummary)};
-    checkCopies(input,distinctive);
-    return bind('chat-preset:diagnose',input,[]);
+    return bind('chat-preset:diagnose',input,[],privateText);
   }
   type Projection=ReturnType<typeof projectLegacy>|ReturnType<typeof projectDiagnose>;
   export function checkInput<T extends object>(task:string,input:T){
@@ -175,7 +179,7 @@ namespace TAChatPresetAI {
       if(!object(row) || !Object.keys(row).every(key=>fields.has(key)) ||
         !text(row.severity) || !severities.has(row.severity) || !text(row.category) || !categories.has(row.category) ||
         !text(row.title) || !text(row.detail) || !text(row.suggestion) ||
-        ('evidence' in row && !text(row.evidence)) ||
+        (row.evidence!=null && !wellFormed(row.evidence)) ||
         ('evidenceStatus' in row && row.evidenceStatus!=='observed' && row.evidenceStatus!=='unverified') ||
         ('identifiers' in row && !Array.isArray(row.identifiers))){
         omitted.push({index,reason:'format'});continue;
@@ -186,10 +190,13 @@ namespace TAChatPresetAI {
       }
       // A cropped excerpt or a title in the catalog cannot substantiate a
       // claim about the full text. Only a verbatim quote can be observed.
-      const quote=row.evidence;
-      const observed=row.evidenceStatus==='observed' && text(quote) && ids.length>0 &&
+      const {evidence:quote,...finding}=row;
+      const quoted=text(quote);
+      const observed=row.evidenceStatus==='observed' && quoted && ids.length>0 &&
         ids.every(id=>bodies.has(String(id))) && ids.some(id=>bodies.get(String(id))!.includes(quote));
-      findings.push({...row,evidenceStatus:observed?'observed':'unverified'});
+      if(quoted)finding.evidence=quote;
+      finding.evidenceStatus=observed?'observed':'unverified';
+      findings.push(finding);
     }
     check(!raw.findings.length || findings.length,'chatPreset.response');
     return {summary:raw.summary,findings,...(omitted.length?{omitted}:{})};

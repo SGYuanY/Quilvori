@@ -60,9 +60,10 @@ app.whenReady().then(async()=>{
     const lib=TAStore.emptyLibrary(),doc=TAChatPresets.createDefaultChatPreset('Zero');
     doc.prompts=[{identifier:0,name:'Harbor',content:'Wait for high tide.',role:'user'},
       {identifier:'00',name:'Other',content:'DISABLED_BODY',enabled:false},
+      {identifier:'BACKUP_ID',name:'Private backup',content:'Wait for high tide.'},
       {identifier:'HIDDEN_ID',name:'Not shared',content:'PRIVATE_BODY'}];
     doc.prompt_order=[{character_id:0,order:doc.prompts.map(({identifier})=>({identifier}))}];
-    Object.assign(doc.meta,{activeScopeId:0,noSendIdentifiers:['HIDDEN_ID']});
+    Object.assign(doc.meta,{activeScopeId:0,noSendIdentifiers:['HIDDEN_ID','BACKUP_ID']});
     doc.rawParams.extensions={vendor:'NOT_FOR_WIRE'};
     lib.chatPresets.push(doc);
     await TAUI.commitLibrary(TAStore.verify(lib),[],true);
@@ -93,12 +94,15 @@ app.whenReady().then(async()=>{
     assert.equal(requests.length,index,'preflight must not dispatch');
     const findings=[{...finding,severity:'low',identifiers:['00']},finding];
     if(partial)findings.push({...finding,title:'BAD_ROW',identifiers:['HIDDEN_ID']});
+    findings.push({...finding,severity:'low',title:'No quote',evidence:[null,'','   '][index%3]});
     answers.push({summary:'Read-only <b>report</b>',findings});
     await act('request-diagnose');
     const report=await run(async()=>{
       await document.fonts.ready;
       const area=document.querySelector('[data-cp-diagnosis]');
+      const noQuote=area?.querySelector('[data-cp-severity=low] article:last-child');
       return {text:area?.textContent,notice:document.querySelector('.cp-message').textContent,
+        noQuote:noQuote?.textContent.includes('No quote') && noQuote.textContent.includes(TAUI.t('待核实')) && !noQuote.querySelector('pre'),
         summary:area?.querySelector('strong[data-no-translate]')?.textContent,
         levels:[...document.querySelectorAll('[data-cp-severity]')].map(node=>node.dataset.cpSeverity),
         omitted:area?.querySelector('[data-cp-omitted]')?.dataset.cpOmitted,
@@ -109,12 +113,15 @@ app.whenReady().then(async()=>{
     });
     assert.equal(report.summary,'Read-only <b>report</b>',report.notice);
     assert.deepEqual(report.levels,['high','low']);assert.ok(report.verified && report.unverified);
+    assert.ok(report.noQuote,lang+' keeps the unverified finding without an empty quotation');
     assert.equal(report.omitted,partial?'2':undefined);assert.equal(report.status,partial?'partial':'validated');
     assert.ok(report.fits,lang+' overflow');
     assert.doesNotMatch(JSON.stringify(report),/BAD_ROW|PRIVATE_BODY|HIDDEN_ID/);
     assert.equal(requests.length,index+1);
     assert.equal(requests[index].url,'/v1/chat/completions');
     assert.doesNotMatch(requests[index].body,/PRIVATE_BODY|HIDDEN_ID|NOT_FOR_WIRE|DISABLED_BODY/);
+    assert.doesNotMatch(requests[index].body,/BACKUP_ID|Private backup/);
+    assert.equal(requests[index].body.split('Wait for high tide.').length-1,1);
     assert.match(requests[index].body,/Wait for high tide/);
     await act('locate-finding');
     assert.equal(await run(()=>document.querySelector('[data-cp-block][aria-pressed=true]').dataset.cpBlock),'0');

@@ -298,6 +298,7 @@
       '检查冲突、重复、注入顺序、宏、冗长与套话。说明具体影响和检查建议，不改写、不执行。仅在有完整可见块的逐字证据时标 observed，其余标 unverified。',
       '【输出 JSON 契约】',
       'summary 非空。没有发现时 findings 为空数组。severity 取 high、medium、low、info 之一，category 取 conflict、redundancy、order、macro、token_bloat、cliche、other 之一。identifiers 原样引用可见块标识，不加前缀。',
+      '无逐字引文时可省略或留空 evidence，并将 evidenceStatus 设为 unverified。',
       '{"summary":"一处指令重复","findings":[{"severity":"low","category":"redundancy","title":"重复要求","detail":"同一句要求连续出现两次。","identifiers":["main"],"evidence":"使用第一人称。使用第一人称。","evidenceStatus":"observed","suggestion":"确认是否只保留一次。"}]}',
     ].join('\n');
     if(task==='first-card:brief')return [

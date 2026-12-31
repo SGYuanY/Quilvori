@@ -77,6 +77,9 @@
   // with a distinct key set per object (including objects inside arrays).
   // Leave the full grammar, escapes and single-root check to the JSON parser.
   function parseUniqueObject(raw:string) {
+    // Only a standalone fence may wrap the object. Literal fences inside
+    // a bare JSON string are authored text, not envelope delimiters.
+    if(/^\s*(?:\x60{3}|~{3})/.test(raw))raw=envelope(raw.trim(),true,false);
     if(!/^[ \r\n\t]*\{/.test(raw))return invalid();
     const stack:Set<string>[]=[];
     for(let i=0;i<raw.length;i++){

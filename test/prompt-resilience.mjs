@@ -141,6 +141,7 @@ test('Stage 0: all library prompts use structured 4-section fictional literary f
       assert.match(system,/逐字引用原文，保留 JSON 字段名/);
       if(task==='chat-preset:diagnose'){
         assert.match(text,/catalog.*truncated/);
+        assert.match(text,/无逐字引文时可省略或留空 evidence/);
         assert.equal(JSON.parse(text.split('\n').at(-1)).findings[0].evidenceStatus,'observed');
       }
     }

@@ -113,15 +113,61 @@ test('registry, absent prompts, scope/trigger order, catalog privacy and Unicode
   assert.throws(()=>ops.sanitizeForModel(doc,{mode:'slim'}),blocked);
 });
 
-test('paste checks ignore protocol keys but catch a full private copy before cropping',async t=>{
+test('paste checks ignore protocol keys and compare public bodies in full before cropping',async t=>{
   const {ai,doc,project}=await fixture(t);
   const privateBlock=doc.prompts.find(p=>p.identifier==='HIDDEN_ID');
   privateBlock.content='identifier';
   const input=project();
   assert.doesNotThrow(()=>ai.validateResponse(diagnose,{...ok,findings:[finding]},input));
   privateBlock.content=hidden.repeat(550);
+  assert.throws(()=>project({instruction:privateBlock.content}),blocked);
   doc.prompts[0].content='prefix '+privateBlock.content;
-  assert.throws(()=>project(),blocked);
+  const shared=project();
+  assert.equal(shared.prompts[0].truncated,true);
+  assert.doesNotThrow(()=>ai.validateResponse(diagnose,{...ok,summary:privateBlock.content},shared));
+  assert.doesNotMatch(JSON.stringify(shared),/HIDDEN_ID|Do not send/);
+});
+
+test('diagnosis accepts public rules and catalog headings shared with private backups, without sending the backups',async t=>{
+  const {doc,project,model,answers,calls,last,checkPrivacy}=await fixture(t);
+  const rule='Keep the narrative in the present tense.',heading='Shared heading',divider='=== Main Rules ===';
+  doc.prompts[0].content=rule;
+  doc.prompts[1].name=heading;
+  doc.prompts.find(p=>p.identifier==='sep').name=divider;
+  for(const [index,content] of [rule,heading,divider,'RULE_UNLISTED','continue'].entries()){
+    const identifier='HIDDEN_ID_'+index;
+    doc.prompts.push({identifier,content:'  '+content+'  ',name:'Do not send'});
+    doc.prompt_order[0].order.push({identifier});
+    doc.meta.noSendIdentifiers.push(identifier);
+  }
+  const input=project({focus:heading,instruction:rule});
+  answers.push(chat({summary:divider,findings:[{...finding,title:heading,detail:'RULE_UNLISTED',evidence:rule}]}));
+  const result=await model.runTask(diagnose,input);
+  assert.equal(last().status,'validated');assert.equal(result.findings[0].evidenceStatus,'observed');
+  assert.equal(calls.length,1);
+  const sent=JSON.parse(calls[0].body.messages.at(-1).content);
+  assert.deepEqual(sent.prompts.map(p=>[p.identifier,p.content]),[[0,rule]]);
+  assert.equal(sent.catalog.find(p=>p.identifier==='00').name,heading);
+  assert.equal(sent.catalog.find(p=>p.identifier==='sep').name,divider);
+  assert.doesNotMatch(JSON.stringify(sent),/Do not send|RULE_UNLISTED|extensions|rawParams|notes/);
+  checkPrivacy();
+});
+
+test('private-only text is rejected in dynamic inputs and raw replies before notes or findings are discarded',async t=>{
+  const {project,model,answers,calls,last,checkPrivacy}=await fixture(t);
+  for(const field of ['instruction','focus','trigger'])assert.throws(()=>project({[field]:'copy '+hidden}),blocked);
+  assert.equal(calls.length,0);
+  const input=project();
+  for(const value of [{result:ok,note:hidden},{...ok,summary:hidden},
+    {...ok,findings:[finding,{...finding,identifiers:['absent'],detail:hidden}]}]){
+    answers.push(chat(value));
+    await assert.rejects(model.runTask(diagnose,input),error=>{
+      assert.equal(error.code,blocked.code);clean(error.message);return true;
+    });
+    assert.equal(last().output,'');assert.equal(last().result,undefined);assert.equal(last().recovery,undefined);
+    checkPrivacy();
+  }
+  assert.equal(calls.length,3);
 });
 
 test('unknown tasks, modes, mutated projections, private pastes and task swaps fail before dispatch',async t=>{
@@ -184,6 +230,79 @@ test('unique JSON keys are checked before decoding, in every object including ar
     assert.equal(last().recovery,undefined);assert.equal(last().output,'');
   }
   checkPrivacy();
+});
+
+const fences=['```','~~~'];
+const fenced=(marker,body)=>' \r\n'+marker+'json\r\n'+body+'\r\n'+marker+'\n ';
+for(const protocol of ['chat','anthropic'])test(protocol+' accepts a single clean JSON fence on all preset tasks',async t=>{
+  const {doc,project,ops,model,answers,calls,last,checkPrivacy}=await fixture(t,{protocol});
+  for(const marker of fences)for(const [task,input,result] of [
+    [diagnose,project(),ok],
+    [explain,ops.sanitizeForModel(doc),{explanation:'Review'}],
+    [revise,ops.sanitizeForModel(doc,{selectedIdentifiers:[0]}),{changes:[{identifier:0,content:'Revised'}]}],
+  ]){
+    const text=fenced(marker,JSON.stringify(result));
+    answers.push(protocol==='chat'?chat(text):{stop_reason:'end_turn',content:[{type:'text',text}]});
+    assert.deepEqual(plain(await model.runTask(task,input)),result);
+    assert.equal(last().status,'validated');
+  }
+  assert.equal(calls.length,6);checkPrivacy();
+});
+
+test('bare JSON preserves literal fences in evidence and fenced JSON still requires one strict object with unique keys',async t=>{
+  const {app,doc,project,model,answers,last,checkPrivacy}=await fixture(t);
+  const evidence='Example '+fenced(fences[0],'{"x":1}')+'end';
+  doc.prompts[0].content=evidence;
+  const input=project(),report={...ok,findings:[{...finding,evidence}]};
+  answers.push(chat(report));
+  assert.deepEqual(plain(await model.runTask(diagnose,input)),report);
+  const body=JSON.stringify(ok);
+  for(const marker of fences){
+    const good=fenced(marker,body);
+    for(const raw of ['before '+good,good+' after',good+good,good.trimEnd().slice(0,-3),
+      ...[body+body,'[]','{"summary":"ok","findings":[],}',
+        '{"summary":"bad","summary":"ok","findings":[]}',
+        '{"summary":"ok","findings":[{"id":0,"\\u0069d":1}]}'].map(value=>fenced(marker,value))]){
+      assert.throws(()=>app.TAJsonRecovery.parseUniqueObject(raw));
+      answers.push(chat(raw));
+      await assert.rejects(model.runTask(diagnose,input),{code:'invalid-output'});
+      assert.equal(last().output,'');assert.equal(last().recovery,undefined);
+    }
+  }
+  checkPrivacy();
+});
+
+test('empty or missing evidence preserves a finding as unverified and emits no empty quote',async t=>{
+  const {project,model,answers,last}=await fixture(t);
+  const {evidence,...base}=finding,input=project();
+  const only={...base,identifiers:['00'],evidence:null,evidenceStatus:'unverified'};
+  answers.push(chat({...ok,findings:[only]}));
+  const report=await model.runTask(diagnose,input);
+  assert.deepEqual(plain(report.findings),[{...base,identifiers:['00'],evidenceStatus:'unverified'}]);
+  assert.equal(last().status,'validated');
+  for(const evidenceStatus of ['unverified','observed']){
+    const row={...base,evidenceStatus};
+    const findings=[row,{...row,evidence:null},{...row,evidence:''},{...row,evidence:' \t\n ',identifiers:['00']}];
+    answers.push(chat({...ok,findings}));
+    const result=await model.runTask(diagnose,input);
+    assert.equal(last().status,'validated');assert.equal(result.omitted,undefined);
+    assert.equal(result.findings.length,findings.length);
+    for(const item of result.findings){
+      assert.equal(Object.hasOwn(item,'evidence'),false);assert.equal(item.evidenceStatus,'unverified');
+    }
+  }
+});
+
+test('non-text or malformed evidence is isolated, and no invalid-only report can pass',async t=>{
+  const {project,model,answers,last,checkPrivacy}=await fixture(t);
+  const rows=[123,false,[],{},'\ud800','abc\udfff'].map(evidence=>({...finding,evidence,detail:bad}));
+  const valid={...finding,evidence:'🌊',evidenceStatus:'unverified'},input=project();
+  answers.push(chat({...ok,findings:[...rows,valid]}),chat({...ok,findings:rows}));
+  const result=await model.runTask(diagnose,input);
+  assert.equal(last().status,'partial');assert.deepEqual(plain(result.findings),[valid]);
+  assert.deepEqual(plain(result.omitted),rows.map((_,index)=>({index,reason:'format'})));
+  await assert.rejects(model.runTask(diagnose,input),invalid);
+  assert.equal(last().output,'');assert.equal(last().recovery,undefined);checkPrivacy();
 });
 
 test('normalize a single result, preserve ID spelling, verify evidence and isolate bad rows without raw snapshots',async t=>{
