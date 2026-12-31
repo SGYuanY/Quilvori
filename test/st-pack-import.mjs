@@ -290,6 +290,370 @@ test('only the active worker ticket and original private rows can authorize a na
     assert.equal(workers[1].terminated, 1);assert.equal(writes.length, 1);
 });
 
+// Model the separate 1.20.2 select, async change handler and live settings
+// mapper. Put the inactive target in slot 0, including the jQuery select shape.
+function nativeHost(t, value = 0) {
+    const fixture = workerHost(t);
+    const { ctx, registry, live, state, adapters, importer, open, events } = fixture;
+    const manager = ctx.getPresetManager('openai');
+    const original = { ...native(), api_key: 'LOCAL_ONLY', custom_url: 'LOCAL_ONLY_URL', custom_model: 'LOCAL_ONLY_MODEL',
+        custom_include_headers: 'LOCAL_ONLY_HEADER', additional_parameters: { custom: { x: 'LOCAL_ONLY_BODY' } },
+        custom_provider_state: { active: null, drafts: { test: 'LOCAL_ONLY_DRAFT' } } };
+    registry.preset_names = { Other: 0, Current: 1 };
+    registry.presets[0] = structuredClone(original);
+    state.native.set('Other', structuredClone(original));
+    Object.assign(live, { temp_openai: 0.27, bind_preset_to_connection: false, openai_token_limit_parameter: 'max_tokens',
+        chat_completion_source: 'openai', openai_model: 'current', custom_url: 'live-only',
+        additional_parameters: { openai: { body: 'live-only' } }, custom_provider_state: { active: null } });
+    const item = chatItem('Other');
+    Object.assign(item.data, { temperature: 0.75, custom_prompt_post_processing: 'merge' });
+    const options = [{ text: 'Other', value: '0' }, { text: 'Current', value: '1' }];
+    const selections = [];
+    Object.assign(manager, {
+        select: { 0: { options }, append: option => options.push(option) },
+        findPreset: name => name === 'Other' ? value : registry.preset_names[name],
+        updateList: () => assert.fail('save must not switch presets'),
+        async selectPreset(choice) {
+            selections.push(choice);
+            await Promise.resolve();
+            events.push('selected');
+        },
+    });
+    adapters.openai.getPresetApplicationPromise = async () => {
+        assert.equal(events.at(-1), 'selected');
+        await new Promise(resolve => setImmediate(resolve));
+        const data = structuredClone(registry.presets[Number(selections.at(-1))]);
+        state.current = live.preset_settings_openai = options.find(o => o.value === String(selections.at(-1))).text;
+        live.prompts = data.prompts;
+        live.prompt_order = data.prompt_order;
+        live.temp_openai = data.temperature;
+        live.extensions = data.extensions;
+        if (live.bind_preset_to_connection) {
+            for (const field of ['custom_model', 'custom_url', 'custom_include_headers', 'additional_parameters',
+                'custom_provider_state', 'custom_prompt_post_processing', 'openai_token_limit_parameter']) {
+                if (Object.hasOwn(data, field)) live[field] = data[field];
+            }
+        }
+        events.push('applied');
+        state.afterActivation?.();
+    };
+    const preview = async () => importer.preview(await open({ chatPresets: [item] }));
+    const save = async () => {
+        const plan = await preview(), { key } = plan.items[0];
+        importer.setChatPresetMode(plan, key, 'overwrite');
+        assert.deepEqual(await importer.apply(plan, [key]), { applied: 1, errors: [] });
+        return { plan, key, activate: () => importer.activatePreset(plan, key) };
+    };
+    return { ...fixture, manager, options, selections, item, original, preview, save };
+}
+
+test('only explicit consent on the current plan can replace a trusted preset with disk-only local fields', async t => {
+    const { importer, open, item, original, registry, live, state, selections, writes, events } = nativeHost(t);
+    const ticket = await open({ chatPresets: [item] }), stale = await importer.preview(ticket);
+    const plan = await importer.preview(ticket), row = plan.items[0], copy = row.name;
+    assert.equal(row.mode, 'copy');
+    assert.equal(row.canOverwrite, true);
+    for (const invalid of [stale, structuredClone(plan)])
+        assert.throws(() => importer.setChatPresetMode(invalid, row.key, 'overwrite'), { code: 'stale' });
+    assert.throws(() => importer.setChatPresetMode(plan, 'Other', 'overwrite'), { code: 'stale' });
+    assert.throws(() => importer.setChatPresetMode(plan, row.key, 'automatic'), { code: 'invalid-preset' });
+    importer.setChatPresetMode(plan, row.key, 'overwrite');
+    assert.deepEqual([row.name, row.mode, row.state], ['Other', 'overwrite', 'update']);
+    importer.setChatPresetMode(plan, row.key, 'copy');
+    assert.deepEqual([row.name, row.mode, row.state], [copy, 'copy', 'create']);
+    importer.setChatPresetMode(plan, row.key, 'overwrite');
+    const before = structuredClone(live);
+    const expected = { ...item.data };
+    for (const field of ['api_key', 'custom_url', 'custom_model', 'custom_include_headers', 'additional_parameters', 'custom_provider_state'])
+        expected[field] = original[field];
+    assert.deepEqual(row.sizes, workshop.presetSizes('Other', expected));
+    let rows;
+    const result = await importer.apply(plan, [row.key], undefined, values => { rows = values; });
+    assert.deepEqual(result, { applied: 1, errors: [] });
+    assert.deepEqual(writes, [{ url: '/api/presets/save', data: { name: 'Other', apiId: 'openai', preset: expected } }]);
+    assert.deepEqual(state.native.get('Other'), expected);
+    assert.deepEqual(registry.presets[0], expected);
+    assert.deepEqual(live, before);
+    assert.deepEqual([events, selections], [[], []]);
+    assert.equal(rows[0].outcome, 'packApplied');
+    assert.doesNotMatch(JSON.stringify([result, plan, ticket, rows]), /LOCAL_ONLY|live-only|ORIGINAL_BODY/);
+    assert.throws(() => importer.setChatPresetMode(plan, row.key, 'copy'), { code: 'stale' });
+});
+
+test('mutating the public overwrite choice does not authorize it even for a valid original', async t => {
+    const { preview, importer, original, state, manager, writes } = nativeHost(t);
+    delete manager.select;
+    const plan = await preview(), row = plan.items[0], name = row.name;
+    Object.assign(row, { mode: 'overwrite', name: 'Other', state: 'update', canOverwrite: true });
+    assert.deepEqual(await importer.apply(plan, all(plan)), { applied: 1, errors: [] });
+    assert.deepEqual(state.native.get('Other'), original);
+    assert.equal(writes[0].data.name, name);
+    assert.doesNotMatch(JSON.stringify(writes), /LOCAL_ONLY/);
+});
+
+for (const [cause, reason] of [['missing', 'packNoOriginal'], ['ambiguous', 'packUntrusted'], ['invalid', 'packUntrusted'],
+    ['malformed', 'packUntrusted'], ['vendor rows', 'unalignable-device-fields'], ['oversize', 'packOverwriteSize'],
+    ['shared registry slot', 'packUntrusted'], ['active edit', 'preset-dirty'], ['unverifiable active', 'preset-dirty'],
+    ['active extension missing', 'preset-dirty']]) {
+    test('native overwrite falls back to a clean copy for ' + cause, async t => {
+        const { preview, item, live, manager, importer, state, registry, writes } = nativeHost(t);
+        delete manager.select;
+        if (cause === 'missing') state.native.delete('Other');
+        if (cause === 'ambiguous') state.native.set('OTHER', native());
+        if (cause === 'shared registry slot') registry.preset_names.Other = registry.preset_names.Current;
+        if (cause === 'invalid') state.native.get('Other').prompts = [{ identifier: null }];
+        if (cause === 'malformed') state.native.set('Other', 'LOCAL_ONLY');
+        if (cause === 'vendor rows') state.native.get('Other').vendor = [{ headers: ['LOCAL_ONLY'] }];
+        if (cause === 'oversize') state.native.get('Other').api_key = '字'.repeat(Math.ceil(workshop.maxPresetBytes / 3));
+        if (cause.includes('active')) {
+            item.name = 'Current';
+            if (cause === 'active edit') live.temp_openai = 1.01;
+            else if (cause === 'active extension missing') state.native.get('Current').extensions = { local: 'LOCAL_ONLY' };
+            else delete live.prompts;
+        }
+        const plan = await preview(), row = plan.items[0];
+        assert.deepEqual([row.canOverwrite, row.overwriteReason, row.mode], [false, reason, 'copy']);
+        assert.doesNotMatch(JSON.stringify(plan), /LOCAL_ONLY|字/);
+        row.canOverwrite = true;
+        assert.throws(() => importer.setChatPresetMode(plan, row.key, 'overwrite'), { code: reason });
+        assert.deepEqual(await importer.apply(plan, all(plan)), { applied: 1, errors: [] });
+        assert.equal(writes.length, 1);
+        assert.notEqual(writes[0].data.name, item.name);
+        assert.deepEqual(writes[0].data.preset, item.data);
+    });
+}
+
+for (const change of ['disk edit', 'case collision', 'registry edit', 'dirty', 'switch', 'target became active']) {
+    test('overwrite stops before POST on concurrent ' + change, async t => {
+        const { preview, item, importer, live, state, registry, writes } = nativeHost(t);
+        if (['dirty', 'switch'].includes(change)) item.name = 'Current';
+        const plan = await preview();
+        importer.setChatPresetMode(plan, plan.items[0].key, 'overwrite');
+        if (change === 'disk edit') state.native.get('Other').api_key = 'changed';
+        if (change === 'case collision') state.native.set('OTHER', native());
+        if (change === 'registry edit') registry.presets[0].temperature++;
+        if (change === 'dirty') live.prompts[0].marker = false;
+        if (['target became active', 'switch'].includes(change)) live.preset_settings_openai = state.current = 'Other';
+        const result = await importer.apply(plan, all(plan));
+        assert.deepEqual(result.errors.map(error => error.code), ['stale']);
+        assert.deepEqual(writes, []);
+    });
+}
+
+for (const value of [0, '0']) {
+    test('activate a saved receipt with ' + typeof value + ' zero, waiting for ST and respecting binding', async t => {
+        const { save, importer, live, ctx, adapters, manager, state, writes, selections, events } = nativeHost(t, value);
+        const bind = live.bind_preset_to_connection = typeof value === 'string';
+        if (bind) {
+            manager.getPresetApplicationPromise = adapters.openai.getPresetApplicationPromise;
+            delete adapters.openai.getPresetApplicationPromise;
+        }
+        const before = structuredClone(live), regex = structuredClone(ctx.extensionSettings);
+        const { plan, key, activate } = await save();
+        assert.deepEqual(live, before);
+        await assert.rejects(importer.activatePreset(structuredClone(plan), key), { code: 'stale' });
+        await assert.rejects(importer.activatePreset(plan, 'Other'), { code: 'stale' });
+        plan.items[0].name = 'Current';
+        const pending = activate();
+        await assert.rejects(activate(), { code: 'busy' });
+        assert.equal(await pending, 'packActivated');
+        assert.deepEqual(events, ['selected', 'applied']);
+        await assert.rejects(activate(), { code: 'stale' });
+        assert.deepEqual(selections, [value]);
+        assert.equal(live.preset_settings_openai, 'Other');
+        const target = state.native.get('Other');
+        for (const field of ['prompts', 'prompt_order', 'extensions']) assert.deepEqual(live[field], target[field]);
+        for (const key of ['openai_token_limit_parameter', 'custom_model', 'custom_url', 'additional_parameters', 'custom_provider_state'])
+            assert.deepEqual(live[key], (bind ? target : before)[key]);
+        assert.equal(live.temp_openai, target.temperature);
+        assert.deepEqual(ctx.extensionSettings, regex);
+        assert.equal(writes.length, 1);
+    });
+}
+
+test('overwriting the active slot leaves live settings untouched and catches edits before explicit activation', async t => {
+    const { save, item, live, state, writes, selections, registry } = nativeHost(t);
+    item.name = 'Current';
+    const prior = structuredClone(live);
+    const { activate } = await save();
+    assert.deepEqual(live, prior);
+    assert.deepEqual(registry.presets[1], state.native.get('Current'));
+    assert.notDeepEqual(live.prompts, registry.presets[1].prompts);
+    live.prompt_order[0].order.reverse();
+    await assert.rejects(activate(), { code: 'preset-dirty' });
+    live.prompt_order[0].order.reverse();
+    assert.equal(await activate(), 'packActivated');
+    assert.deepEqual(selections, [1]);
+    assert.deepEqual(live.prompts, item.data.prompts);
+    assert.equal(writes.length, 1);
+});
+
+test('only a verified switch can advance the remaining receipts when one save replaced the active slot', async t => {
+    const { importer, open, item, live, writes, selections } = nativeHost(t);
+    const second = structuredClone(item);
+    second.name = 'Current';
+    second.data.temperature = 0.51;
+    const plan = await importer.preview(await open({ chatPresets: [item, second] }));
+    for (const row of plan.items) importer.setChatPresetMode(plan, row.key, 'overwrite');
+    assert.deepEqual(await importer.apply(plan, all(plan)), { applied: 2, errors: [] });
+    live.uiCallback = () => {}; // Not a serializable connection or preset parameter.
+    for (const row of plan.items) assert.equal(await importer.activatePreset(plan, row.key), 'packActivated');
+    assert.deepEqual(selections, [0, 1]);
+    assert.equal(live.temp_openai, 0.51);
+    assert.equal(writes.length, 2);
+});
+
+test('a manual switch after saving invalidates the activation target even when the new selection is clean', async t => {
+    const { save, registry, live, state, writes, selections } = nativeHost(t);
+    const { activate } = await save();
+    registry.preset_names.Manual = 2;
+    registry.presets.push(native());
+    state.current = live.preset_settings_openai = 'Manual';
+    await assert.rejects(activate(), { code: 'stale' });
+    assert.deepEqual(selections, []);
+    assert.equal(writes.length, 1);
+});
+
+test('activation checks sampling aliases missing from a partial host mapper', async t => {
+    const { save, item, live, registry, writes, selections } = nativeHost(t);
+    registry.presets[1].top_p = 0.7;
+    live.top_p_openai = 0.9;
+    item.data.top_p = 0.8;
+    const { activate } = await save();
+    await assert.rejects(activate(), { code: 'preset-dirty' });
+    live.top_p_openai = 0.7;
+    await assert.rejects(activate(), { code: 'activate-unverified' });
+    assert.deepEqual(selections, [0]);
+    assert.equal(writes.length, 1);
+});
+
+test('bound activation must not claim success after the active managed provider disappears', async t => {
+    const { save, state, live, item, writes, selections } = nativeHost(t);
+    const provider = { active: { provider: { id: 'managed' } } };
+    const disk = state.native.get('Other');
+    disk.custom_provider_state = structuredClone(provider);
+    delete disk.custom_model;
+    delete disk.custom_url;
+    delete disk.custom_include_headers;
+    Object.assign(live, { chat_completion_source: 'custom', bind_preset_to_connection: true,
+        custom_provider_state: provider, custom_prompt_post_processing: item.data.custom_prompt_post_processing });
+    const { activate } = await save();
+    state.afterActivation = () => { live.chat_completion_source = 'openai'; };
+    await assert.rejects(activate(), { code: 'activate-unverified' });
+    assert.deepEqual(selections, [0]);
+    assert.equal(writes.length, 1);
+});
+
+for (const [cause, code] of [
+    ['busy', 'busy'], ['adapter generating', 'busy'], ['generating', 'busy'], ['generating function', 'busy'], ['chat saving', 'busy'],
+    ['transition', 'connection-transition'], ['adapter transition', 'connection-transition'],
+    ['edited prompts', 'preset-dirty'], ['edited order', 'preset-dirty'], ['edited sampling', 'preset-dirty'],
+    ['edited extensions', 'preset-dirty'], ['changed disk', 'stale'], ['changed memory', 'stale'],
+    ['missing select', 'activate-unavailable'], ['missing find', 'activate-unavailable'], ['empty value', 'activate-unavailable'],
+    ['lookup error', 'activate-unavailable'],
+    ['duplicate option', 'activate-unavailable'], ['missing option', 'activate-unavailable'], ['wrong value', 'activate-unavailable'],
+    ['custom post processing', 'custom-provider-conflict'], ['custom URL', 'custom-provider-conflict'],
+    ['registered source', 'custom-provider-conflict'],
+]) {
+    test('explicit activation refuses ' + cause + ' without selecting or saving again', async t => {
+        const { save, item, setBusy, ctx, adapters, live, state, manager, options, registry, writes, selections } = nativeHost(t);
+        if (cause === 'custom post processing') {
+            // A clean copy has no URL/model overrides. This public field alone can evict a provider.
+            for (const key of ['custom_url', 'custom_model', 'custom_include_headers']) delete state.native.get(item.name)[key];
+        }
+        const { activate } = await save();
+        if (cause === 'busy') setBusy(true);
+        if (cause === 'adapter generating') state.group = true;
+        if (cause === 'generating') ctx.isGenerating = true;
+        if (cause === 'generating function') ctx.isGenerating = () => true;
+        if (cause === 'chat saving') ctx.isChatSaving = true;
+        if (cause === 'transition') adapters.openai.isCustomConnectionTransition = () => true;
+        if (cause === 'adapter transition') adapters.isCustomConnectionTransition = () => true;
+        if (cause === 'edited prompts') live.prompts[0].marker = false;
+        if (cause === 'edited order') live.prompt_order[0].order.reverse();
+        if (cause === 'edited sampling') live.temp_openai = 0.99;
+        if (cause === 'edited extensions') live.extensions = { vendor: { edited: 0 } };
+        if (cause === 'changed disk') state.native.get('Other').custom_url = 'changed';
+        if (cause === 'changed memory') registry.presets[0].extensions.regex_scripts = [];
+        if (cause === 'missing select') delete manager.selectPreset;
+        if (cause === 'missing find') delete manager.findPreset;
+        if (cause === 'empty value') manager.findPreset = () => '';
+        if (cause === 'lookup error') manager.findPreset = () => { throw Error('LOCAL_ONLY'); };
+        if (cause === 'duplicate option') options.push({ text: 'Other', value: '2' });
+        if (cause === 'missing option') options.shift();
+        if (cause === 'wrong value') options[0].value = '42';
+        if (code === 'custom-provider-conflict') {
+            live.bind_preset_to_connection = true;
+            live.chat_completion_source = 'custom';
+            if (cause === 'registered source') {
+                live.chat_completion_source = 'registered';
+                ctx.customProviders = { get: id => id === 'registered' && { id } };
+            } else if (cause === 'custom URL') {
+                adapters.openai.isCustomProviderActive = () => true;
+                live.custom_prompt_post_processing = item.data.custom_prompt_post_processing;
+            } else live.custom_provider_state.active = { provider: { id: 'managed' } };
+        }
+        await assert.rejects(activate(), { code });
+        assert.deepEqual(selections, []);
+        assert.equal(writes.length, 1);
+    });
+}
+
+for (const change of ['busy', 'edit', 'switch', 'memory', 'transition']) {
+    test('the final activation guard catches ' + change + ' during disk readback', async t => {
+        const { save, ctx, live, state, registry, adapters, writes, selections } = nativeHost(t);
+        const { activate } = await save(), send = globalThis.fetch;
+        t.mock.method(globalThis, 'fetch', async (url, options) => {
+            const response = await send(url, options);
+            if (change === 'busy') ctx.isGenerating = true;
+            if (change === 'edit') live.temp_openai++;
+            if (change === 'switch') live.preset_settings_openai = state.current = 'Other';
+            if (change === 'memory') registry.presets[0].temperature++;
+            if (change === 'transition') adapters.isCustomConnectionTransition = () => true;
+            return response;
+        });
+        const code = { busy: 'busy', edit: 'preset-dirty', switch: 'stale', memory: 'stale', transition: 'connection-transition' }[change];
+        await assert.rejects(activate(), { code });
+        assert.deepEqual(selections, []);
+        assert.equal(writes.length, 1);
+    });
+}
+
+for (const change of ['name', 'prompts', 'order', 'temperature', 'extensions', 'token limit', 'bound token limit',
+    'additional parameters', 'provider state', 'source', 'model', 'reverse proxy', 'host connection field',
+    'bound custom URL', 'transition', 'changed context', 'application error', 'selection error']) {
+    test('selection remains saved but unverified on unexpected ' + change, async t => {
+        const { save, live, state, writes, selections, ctx, manager, adapters } = nativeHost(t);
+        live.bind_preset_to_connection = change.startsWith('bound');
+        adapters.openai.settingsToUpdate = { new_provider_flag: ['#control', 'new_provider_flag', false, true] };
+        const { activate } = await save();
+        if (change === 'selection error') manager.selectPreset = value => { selections.push(value); throw Error('LOCAL_ONLY'); };
+        state.afterActivation = () => {
+            if (change === 'name') state.current = 'Current';
+            if (change === 'prompts') live.prompts[0].content = 'altered';
+            if (change === 'order') live.prompt_order = [];
+            if (change === 'temperature') live.temp_openai++;
+            if (change === 'extensions') live.extensions.regex_scripts = [];
+            if (change.endsWith('token limit')) live.openai_token_limit_parameter = 'unexpected';
+            if (change === 'additional parameters') live.additional_parameters.openai.body = 'changed';
+            if (change === 'provider state') live.custom_provider_state.active = { provider: null };
+            if (change === 'source') live.chat_completion_source = 'custom';
+            if (change === 'model') live.openai_model = 'changed';
+            if (change === 'reverse proxy') live.reverse_proxy = 'changed';
+            if (change === 'host connection field') live.new_provider_flag = true;
+            if (change === 'bound custom URL') live.custom_url = 'wrong';
+            if (change === 'transition') adapters.openai.isCustomConnectionTransition = () => true;
+            if (change === 'changed context') SillyTavern.getContext = () => ({ ...ctx, chatCompletionSettings: { ...live, prompts: [] } });
+            if (change === 'application error') throw Error('LOCAL_ONLY');
+        };
+        await assert.rejects(activate(), { code: 'activate-unverified', message: 'activate-unverified' });
+        await assert.rejects(activate(), { code: 'stale' });
+        assert.deepEqual(selections, [0]);
+        assert.equal(writes.length, 1);
+        assert.deepEqual(state.native.get('Other'), writes[0].data.preset);
+    });
+}
+
 for (const stop of ['abort', 'worker crash', 'crash during release', 'failed release send']) {
     test('native import preserves the first save and blocks the next write after ' + stop, async t => {
         const { importer, open, workers, ctx, registry, state, writes } = workerHost(t);
@@ -410,6 +774,7 @@ for (const outcome of ['saved', 'refresh-failed', 'request-timeout', 'save-uncon
         assert.equal(result.applied, ['saved', 'refresh-failed'].includes(outcome) ? 1 : 0);
         assert.deepEqual(result.errors.map(error => error.code), outcome === 'saved' ? [] : [expected]);
         assert.equal(rows[0].outcome, outcome === 'saved' ? 'packApplied' : expected);
+        if (outcome !== 'saved') await assert.rejects(importer.activatePreset(plan, rows[0].key), { code: 'stale' });
         assert.equal(workers[0].terminated, 1);
         assert.deepEqual(live, original);
     });

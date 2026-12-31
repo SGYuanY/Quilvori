@@ -1703,16 +1703,72 @@ var TAChatPresetAssets;
       if (n<supported[i]) break;
     }
   }
+  function checkNativeData(data) {
+    const {TAChatPresets:native}=commonJS?require('./chat-presets'):root;
+    if (native.hasSensitiveData(data)) fail('invalid-preset');
+    utf8(JSON.stringify(data),maxPresetBytes);
+    try { native.importNativePreset(data,{id:0}); }
+    catch { fail('invalid-preset'); }
+    return native;
+  }
+  // Only the server's original may contribute device data. Compare with the
+  // decoder's own public projection so new private fields follow the same rule.
+  function restorePresetDeviceFields(original,incoming) {
+    const native=checkNativeData(incoming);
+    let clean;
+    try {
+      const {sanitized,stripped}=native.stripSensitiveFields(original);
+      if (stripped.some(item=>item.reason==='unsafe_key')) fail('invalid-preset');
+      native.importNativePreset(sanitized,{id:0});
+      clean=sanitized;
+    } catch { fail('invalid-preset'); }
+    function restore(prior,visible,next,location) {
+      if (text(prior) && prior!==visible) return prior; // masked PEM
+      if (!prior || typeof prior!=='object') return next;
+      if (Array.isArray(prior)) {
+        const id=location==='prompt_order'?'character_id':
+          location==='prompts' || location==='order'?'identifier':null;
+        const index=id && Array.isArray(next)?new Map(next.map((row,i)=>[idKey(row[id]),i])):null;
+        if (!index || index.size!==next.length || new Set(prior.map(row=>idKey(row[id]))).size!==prior.length) {
+          // Positional matching is safe only for an unchanged public array.
+          if (sameValue(visible,next)) return structuredClone(prior);
+          if (!sameValue(prior,visible)) fail(id?'invalid-preset':'unalignable-device-fields');
+          return next;
+        }
+        for (const [i,row] of prior.entries()) {
+          const j=index.get(idKey(row[id]));
+          if (j===undefined || !sameId(row[id],next[j][id])) {
+            if (!sameValue(row,visible[i])) fail('invalid-preset');
+            continue;
+          }
+          restore(row,visible[i],next[j],location==='prompt_order'?'scope':'');
+        }
+        return next;
+      }
+      for (const [key,value] of Object.entries(prior)) {
+        const child=location==='root' && ['prompts','prompt_order'].includes(key) ||
+          location==='scope' && key==='order'?key:'';
+        const present=object(next) && Object.hasOwn(next,key);
+        const restored=Object.hasOwn(visible,key)
+          ?restore(value,visible[key],present?next[key]:undefined,child):structuredClone(value);
+        if (restored===undefined) continue;
+        if (next===undefined) next={};
+        if (!object(next)) fail('invalid-preset');
+        next[key]=restored;
+      }
+      return next;
+    }
+    const result=restore(original,clean,structuredClone(incoming),'root');
+    utf8(JSON.stringify(result),maxPresetBytes);
+    return result;
+  }
   function checkNative(item,globalBodies) {
     fields(item,['name','data','globalRegexRefs']);
     const {data,globalRegexRefs=[]}=item;
     if (!object(data) || !Array.isArray(globalRegexRefs) ||
         ['__proto__','constructor','prototype'].includes(item.name)) fail('invalid-preset');
-    const {TAChatPresets:native,TAChatPresetAssets:assets}=commonJS?require('./chat-presets'):root;
-    if (native.hasSensitiveData(data)) fail('invalid-preset');
-    utf8(JSON.stringify(data),maxPresetBytes);
-    try { native.importNativePreset(data,{id:0}); }
-    catch { fail('invalid-preset'); }
+    const {TAChatPresetAssets:assets}=commonJS?require('./chat-presets'):root;
+    checkNativeData(data);
     const seen=new Set();
     for (const ref of globalRegexRefs) {
       const match=text(ref) && /^(extensions\.)?regex_scripts:(0|[1-9]\d*)$/.exec(ref);
@@ -1919,7 +1975,7 @@ var TAChatPresetAssets;
     await bundle.checkImage(filename,data,true);
   }
   const api = {format,nativeFormat,companionVersion,maxBytes,maxFiles,maxPresetBytes,jsonBytes,presetSizes,
-    bytes,parse,cardData,verifyImage,sameValue,...merge};
+    bytes,parse,cardData,verifyImage,sameValue,restorePresetDeviceFields,...merge};
   function base64(data) {
     if (data.toBase64) return data.toBase64();
     const parts = [];

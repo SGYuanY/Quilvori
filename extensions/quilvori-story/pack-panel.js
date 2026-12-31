@@ -42,7 +42,10 @@ function describe(item) {
         detail.append(label(item.name === 'true' ? 'packOn' : 'packOff'));
     } else detail.append(authored(item.name));
     if (item.type === 'chatPreset' && item.sizes) {
-        detail.append(node('div', label('packCopyOnly'), 'qs-pack-note'));
+        if (!item.outcome) {
+            const hint = item.mode === 'overwrite' ? 'packOverwriteHint' : 'packCopyOnly';
+            detail.append(node('div', label(hint), 'qs-pack-note'));
+        }
         const { compact, request, formatted } = item.sizes;
         detail.append(node('div', label('packSizes') + ' · ' + [compact, request, formatted].join(' / '), 'qs-pack-note'));
         if (item.globalRegexRefs.length) {
@@ -50,6 +53,7 @@ function describe(item) {
             for (const key of item.globalRegexRefs) refs.append(' · ', authored(key));
             detail.append(refs);
         }
+        if (item.hasScripts || item.globalRegexRefs.length) detail.append(node('div', label('packHooks'), 'qs-pack-note'));
     }
     return detail;
 }
@@ -180,9 +184,36 @@ async function showPack(file, importer, isBusy) {
         apply.disabled = !selected.size || conflicts.length > 0;
     }
 
+    function presetControls(item, check) {
+        const detail = node('div'), description = node('label'), choice = node('select');
+        check.id = 'quilvori-pack-' + item.key;
+        description.htmlFor = check.id;
+        description.append(describe(item));
+        const field = node('label', label('packMode') + ' · ');
+        choice.append(new Option(label('packCopy'), 'copy'), new Option(label('packOverwrite'), 'overwrite'));
+        choice.disabled = choice.options[1].disabled = !item.canOverwrite;
+        choice.value = item.mode;
+        field.append(authored(item.originalName), choice);
+        detail.append(description, field);
+        if (item.overwriteReason) detail.append(node('div', label(item.overwriteReason), 'qs-pack-note'));
+        choice.onchange = () => {
+            try {
+                const updated = importer.setChatPresetMode(plan, item.key, choice.value);
+                description.replaceChildren(describe(updated));
+                states.get(item.key).action = updated.state;
+                count();
+            } catch (error) {
+                choice.value = item.mode;
+                status.replaceChildren(issue(error));
+            }
+        };
+        return detail;
+    }
+
     async function preview() {
         apply.hidden = true;
         controls.disabled = true;
+        mode.disabled = target.disabled = false;
         wanted.clear();
         selected.clear();
         states.clear();
@@ -197,7 +228,8 @@ async function showPack(file, importer, isBusy) {
             plan = await importer.preview(ticket, { mode: mode.value || 'standalone', target: target.value });
             if (!dialog.open) return;
             for (const item of plan.items) {
-                const row = node('label', undefined, 'qs-pack-row');
+                const native = item.type === 'chatPreset' && !item.error;
+                const row = node(native ? 'div' : 'label', undefined, 'qs-pack-row');
                 row.dataset.kind = item.type;
                 const check = node('input');
                 check.type = 'checkbox';
@@ -210,7 +242,7 @@ async function showPack(file, importer, isBusy) {
                     else { skipped.add(item.key); wanted.delete(item.key); }
                     count();
                 };
-                const detail = describe(item);
+                const detail = native ? presetControls(item, check) : describe(item);
                 row.append(check, detail);
                 if (item.warning) detail.append(issue({ code: warning(item) }));
                 if (item.error) detail.append(issue({ code: item.error, message: item.message }));
@@ -234,9 +266,36 @@ async function showPack(file, importer, isBusy) {
         }
     }
 
+    function activationButton(savedPlan, key, state, detail) {
+        const feedback = node('div');
+        feedback.setAttribute('aria-live', 'polite');
+        const activate = button('packActivate', async () => {
+            if (activate.disabled || controls.disabled || plan !== savedPlan) return;
+            const retry = status.querySelector('button');
+            if (retry) retry.disabled = true;
+            controls.disabled = close.disabled = activate.disabled = true;
+            feedback.textContent = label('packActivating');
+            try {
+                await importer.activatePreset(savedPlan, key);
+                state.dataset.state = 'packActivated';
+                state.textContent = label('packActivated');
+                feedback.textContent = '';
+            } catch (error) {
+                feedback.replaceChildren(issue({ code: error.code }));
+                activate.disabled = ['stale', 'activate-unverified'].includes(error.code);
+            } finally {
+                controls.disabled = close.disabled = false;
+                if (retry) retry.disabled = false;
+            }
+        });
+        detail.append(activate, feedback);
+    }
+
     function showResults(results) {
         const saved = new Map(results.map(item => [item.key, item]));
-        for (const [key, { state, action, detail }] of states) {
+        mode.disabled = target.disabled = true;
+        for (const [key, { state, action, detail, check }] of states) {
+            check.disabled = true;
             const item = saved.get(key);
             const outcome = item?.outcome || (action === 'unchanged' ? action : 'packSkipped');
             // A retry for a different item must not preselect another native
@@ -244,10 +303,16 @@ async function showPack(file, importer, isBusy) {
             if (['packApplied', 'refresh-failed', 'save-unconfirmed', 'payload-too-large', 'saved-as', 'preset-changed'].includes(outcome)) {
                 skipped.add(key);
             }
-            if (item) detail.replaceWith(describe(item));
+            if (item) {
+                const result = describe(item);
+                if (item.type === 'chatPreset' && outcome === 'packApplied') activationButton(plan, key, state, result);
+                detail.replaceWith(result);
+            }
             state.dataset.state = outcome;
             state.textContent = outcome === 'packApplied' ? label('packRefreshed') : label(outcome);
         }
+        // The review inputs stay locked. Only the new receipt buttons are live.
+        controls.disabled = false;
     }
 
     async function applySelected() {

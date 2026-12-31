@@ -102,8 +102,7 @@ async function diskPresets(ctx, signal) {
     return { names, presets };
 }
 
-async function diskPreset(ctx, name, signal) {
-    const { names, presets } = await diskPresets(ctx, signal);
+function storedPreset({ names, presets }, name) {
     if (!exists(names, name)) return null;
     const value = presets[names.indexOf(name)];
     let data;
@@ -111,6 +110,10 @@ async function diskPreset(ctx, name, signal) {
     catch { fail('unavailable'); }
     if (!data || !Array.isArray(data.prompts)) fail('unavailable');
     return data;
+}
+
+async function diskPreset(ctx, name, signal) {
+    return storedPreset(await diskPresets(ctx, signal), name);
 }
 
 async function savePreset(ctx, adapters, name, preset, previous) {
@@ -287,6 +290,154 @@ function presetRegistry(ctx) {
     const names = Object.keys(indices ?? {});
     if (current && !names.includes(current)) names.push(current);
     return { current, names, indices, presets, live, manager };
+}
+
+function registered({ indices, presets }, name) {
+    return indices && Object.hasOwn(indices, name) ? presets?.[indices[name]] : undefined;
+}
+
+// ST 1.20.2 publishes the binding flag as the fourth settingsToUpdate
+// column. Some hosts expose only the preset mapper. Private provider state
+// and request overrides are outside that mapper, but still need protection.
+const customFields = ['custom_url', 'custom_model', 'custom_include_headers', 'custom_include_body',
+    'custom_exclude_body', 'custom_prompt_post_processing'];
+const connectionKeys = new Set([...customFields, 'chat_completion_source', 'openai_token_limit_parameter',
+    'additional_parameters', 'custom_provider_state', 'custom_provider_id', 'reverse_proxy', 'proxy_password',
+    'group_models', 'sort_models', 'show_external_models', 'bypass_status_check', 'openrouter_use_fallback',
+    'openrouter_providers', 'openrouter_quantizations', 'openrouter_allow_fallbacks', 'openrouter_middleout',
+    'nanogpt_provider', 'nanogpt_payg_override', 'vertexai_auth_mode', 'vertexai_region', 'vertexai_express_project_id',
+    'azure_base_url', 'azure_deployment_name', 'azure_api_version', 'workers_ai_account_id']);
+const connectionKey = (key, openai) => openai?.settingsToUpdate?.[key]?.[3] === true ||
+    connectionKeys.has(key) || /_(model|endpoint)$/.test(key);
+const bound = (ctx, live, openai) => (live?.bind_preset_to_connection ?? ctx.bind_preset_to_connection ??
+    openai?.oai_settings?.bind_preset_to_connection ?? openai?.bind_preset_to_connection) === true;
+
+function connectionSnapshot(live, openai) {
+    const entries = Object.entries(live).filter(([key]) => connectionKey(key, openai));
+    return structuredClone(Object.fromEntries(entries));
+}
+
+function customProvider(ctx, live, openai) {
+    const source = live?.chat_completion_source ?? ctx.chat_completion_source ?? openai?.oai_settings?.chat_completion_source;
+    const state = live?.custom_provider_state ?? ctx.custom_provider_state ?? openai?.oai_settings?.custom_provider_state;
+    const id = openai?.getActiveCustomProviderId?.() ?? ctx.customProviders?.active?.() ??
+        state?.active?.provider?.id ?? live?.custom_provider_id ?? ctx.custom_provider_id;
+    if (id != null && id !== '') return id;
+    if (openai?.isCustomProviderActive?.() || ctx.isCustomProviderActive?.()) return source || true;
+    if (source === 'custom') {
+        // In 1.20.2 manual Custom also has a state object, with a null provider.
+        return state && (!Object.hasOwn(state, 'active') || (state.active && state.active.provider !== null)) ? source : null;
+    }
+    return source && ctx.customProviders?.get?.(source) ? source : null;
+}
+
+function transitioning(adapters) {
+    return adapters.openai?.isCustomConnectionTransition?.() === true || adapters.isCustomConnectionTransition?.() === true;
+}
+
+const samplingAliases = {
+    temperature: 'temp_openai', frequency_penalty: 'freq_pen_openai', presence_penalty: 'pres_pen_openai',
+    top_p: 'top_p_openai', top_k: 'top_k_openai', top_a: 'top_a_openai', min_p: 'min_p_openai',
+    repetition_penalty: 'repetition_penalty_openai', openai_max_tokens: 'openai_max_tokens',
+    openai_max_context: 'openai_max_context', seed: 'seed', n: 'n',
+};
+
+// Only compare preset fields that ST applies. In particular, vendor-only
+// metadata need not appear in oai_settings, and unbound models can differ.
+function matchesPreset(live, expected, openai, includeConnection, requireExtensions) {
+    if (!expected || !Array.isArray(live?.prompts) || !pack.sameValue(live.prompts, expected.prompts)) return false;
+    if (Object.hasOwn(expected, 'prompt_order') && !pack.sameValue(live.prompt_order, expected.prompt_order)) return false;
+    const mapped = openai?.getChatCompletionPreset?.(live) ?? {};
+    for (const [key, value] of Object.entries(expected)) {
+        const mapping = Object.hasOwn(openai?.settingsToUpdate ?? {}, key) && openai.settingsToUpdate[key];
+        if (connectionKey(key, openai)) {
+            if (includeConnection && !pack.sameValue(live[key], value)) return false;
+        } else if (key === 'extensions') {
+            // Older managers only expose extensions on the registry entry.
+            if (requireExtensions || mapping || Object.hasOwn(live, key) || Object.hasOwn(mapped, key)) {
+                if (!pack.sameValue(Object.hasOwn(live, key) ? live[key] : mapped[key], value)) return false;
+            }
+        } else if (Object.hasOwn(mapped, key)) {
+            if (!pack.sameValue(mapped[key], value)) return false;
+        } else if (mapping || Object.hasOwn(samplingAliases, key) || Object.hasOwn(live, key)) {
+            const field = mapping?.[1] ?? samplingAliases[key];
+            if (!pack.sameValue(live[field && Object.hasOwn(live, field) ? field : key], value)) return false;
+        }
+    }
+    return true;
+}
+
+function cleanPreset(ctx, registry, expected, openai) {
+    const { current, live } = registry;
+    if (!current || !expected || (live?.preset_settings_openai && live.preset_settings_openai !== current)) return false;
+    try {
+        if (!Object.hasOwn(expected, 'extensions') && Object.keys(live?.extensions ?? {}).length) return false;
+        if (!Object.hasOwn(expected, 'prompt_order') && live?.prompt_order?.length) return false;
+        return matchesPreset(live, expected, openai, bound(ctx, live, openai), Object.keys(expected.extensions ?? {}).length > 0);
+    } catch { return false; }
+}
+
+function overwriteSlot(registry, name) {
+    const { names, indices, current, live } = registry;
+    if (live?.preset_settings_openai === name && current !== name) fail('stale');
+    if (!exists(names, name)) return undefined;
+    const index = indices?.[name];
+    if (!Object.hasOwn(indices, name) || !registered(registry, name) ||
+        Object.values(indices).filter(value => String(value) === String(index)).length !== 1) fail('stale');
+    return registered(registry, name);
+}
+
+function reviewOverwrite(ctx, adapters, disk, name, incoming) {
+    try {
+        const original = storedPreset(disk, name);
+        if (!original) return { reason: 'packNoOriginal' };
+        const registry = presetRegistry(ctx);
+        const active = registry.current === name;
+        const saved = overwriteSlot(registry, name);
+        if (active && transitioning(adapters)) return { reason: 'connection-transition' };
+        if (active && (!saved || !cleanPreset(ctx, registry, original, adapters.openai))) {
+            return { reason: 'preset-dirty' };
+        }
+        const restored = pack.restorePresetDeviceFields(original, incoming);
+        return { original, active, saved: structuredClone(saved), sizes: pack.presetSizes(name, restored) };
+    } catch (error) {
+        const reason = error.code === 'size' ? 'packOverwriteSize' :
+            error.code === 'unalignable-device-fields' ? error.code : 'packUntrusted';
+        return { reason };
+    }
+}
+
+function checkOverwrite(ctx, adapters, name, review) {
+    const registry = presetRegistry(ctx);
+    if (review.active !== (registry.current === name) || !pack.sameValue(overwriteSlot(registry, name), review.saved) ||
+        (review.active && (transitioning(adapters) || !cleanPreset(ctx, registry, review.original, adapters.openai)))) fail('stale');
+}
+
+function activationChoice(manager, name) {
+    if (typeof manager?.findPreset !== 'function' || typeof manager.selectPreset !== 'function') fail('activate-unavailable');
+    let value;
+    try { value = manager.findPreset(name); }
+    catch { fail('activate-unavailable'); }
+    if (value === undefined || value === null || value === '') fail('activate-unavailable');
+    if (manager.select) {
+        const select = manager.select;
+        const options = Array.from(select.options ?? select[0]?.options ?? select.querySelectorAll?.('option') ?? []);
+        const matches = options.filter(option => (option.textContent ?? option.text) === name);
+        if (matches.length !== 1 || matches[0].disabled || String(matches[0].value) !== String(value) ||
+            options.filter(option => String(option.value) === String(value)).length !== 1) fail('activate-unavailable');
+    }
+    return value;
+}
+
+function verifiedActivation(ctx, adapters, receipt, before) {
+    const { openai } = adapters, { name, data } = receipt;
+    const registry = presetRegistry(ctx), { live, current } = registry;
+    if (current !== name || (live?.preset_settings_openai && live.preset_settings_openai !== name) ||
+        transitioning(adapters) || !pack.sameValue(registered(registry, name), data) ||
+        bound(ctx, live, openai) !== before.bound || !matchesPreset(live, data, openai, before.bound, before.hadExtensions)) return false;
+    if (before.provider != null && (customProvider(ctx, live, openai) !== before.provider ||
+        before.connection.chat_completion_source !== live.chat_completion_source)) return false;
+    return before.bound || pack.sameValue(before.connection, connectionSnapshot(live, openai));
 }
 
 function readPreset(ctx, openai, name) {
@@ -1008,6 +1159,7 @@ function packSession(worker, signal, invalidate) {
 export function createImporter(getContext, isBusy, adapters = {}) {
     const pending = new WeakMap();
     const sessions = new WeakMap();
+    const savedPresets = new WeakMap();
     async function open(file, signal) {
         if (file.size > pack.maxBytes) fail('size');
         if (signal?.aborted) fail('stale');
@@ -1332,25 +1484,45 @@ export function createImporter(getContext, isBusy, adapters = {}) {
                 },
             });
         }
-        // Share only a set of names for the preview. Never keep the server's
-        // entire settings response, or use that cached set to authorize a write.
-        let occupiedNames;
+        // Keep only the originals needed for an explicitly requested overwrite.
+        // The preview read never authorizes a write without a fresh server read.
+        let disk;
+        const receipts = new Map();
+        resources.presetModes = new Map();
         for (const entry of source.chatPresets ?? []) {
-            const name = copyName(entry.name);
-            await add('chatPreset', [name], {
+            const copy = copyName(entry.name);
+            let overwrite, copySizes;
+            const row = await add('chatPreset', [copy], {
                 read: () => null,
                 async diff() {
-                    occupiedNames ??= timed(adapters.readbackTimeout ?? 10000, signal => diskPresets(ctx, signal))
-                        .then(({ names }) => new Set(names.map(fold)));
-                    if ((await occupiedNames).has(fold(name)) || readPreset(ctx, adapters.openai, name)) fail('stale');
+                    disk ??= timed(adapters.readbackTimeout ?? 10000, signal => diskPresets(ctx, signal));
+                    const stored = await disk;
+                    if (exists(stored.names, copy) || readPreset(ctx, adapters.openai, copy)) fail('stale');
                     const { data, globalRegexRefs = [] } = await item(entry);
-                    return [{ state: 'create', globalRegexRefs, sizes: pack.presetSizes(name, data) }];
+                    copySizes = pack.presetSizes(copy, data);
+                    overwrite = reviewOverwrite(ready(), adapters, stored, entry.name, data);
+                    const hasScripts = [data, data.extensions].some(source => Object.keys(source ?? {}).some(key =>
+                        /^(?:regex_scripts|tavern_?helper(?:_scripts|_console)?|transam_console|scripts)$/i.test(key)));
+                    return [{ state: 'create', mode: 'copy', originalName: entry.name, sizes: copySizes,
+                        globalRegexRefs, hasScripts, canOverwrite: !overwrite.reason, overwriteReason: overwrite.reason }];
                 },
                 async write(host) {
-                    const { data } = await item(entry);
-                    const prior = await timed(adapters.readbackTimeout ?? 10000, signal => diskPreset(host, name, signal));
-                    if (prior || readPreset(ready(), adapters.openai, name)) fail('stale');
-                    const verified = await savePreset(ready(), adapters, name, data, null);
+                    const { name, key, mode } = row;
+                    const replacing = mode === 'overwrite';
+                    const { data: incoming } = await item(entry);
+                    const data = replacing ? pack.restorePresetDeviceFields(overwrite.original, incoming) : incoming;
+                    let prior;
+                    try {
+                        prior = await timed(adapters.readbackTimeout ?? 10000, signal => diskPreset(host, name, signal));
+                        if (replacing) {
+                            if (!pack.sameValue(prior, overwrite.original)) fail('stale');
+                            checkOverwrite(ready(), adapters, name, overwrite);
+                        } else if (prior || readPreset(ready(), adapters.openai, name)) fail('stale');
+                    } catch (error) {
+                        if (error.code === 'busy') throw error;
+                        fail('stale');
+                    }
+                    const verified = await savePreset(ready(), adapters, name, data, prior);
                     if (!verified) {
                         let stored;
                         try { stored = await timed(adapters.readbackTimeout ?? 10000, signal => diskPreset(host, name, signal)); }
@@ -1358,13 +1530,29 @@ export function createImporter(getContext, isBusy, adapters = {}) {
                         if (!pack.sameValue(stored, data)) fail('save-unconfirmed');
                     }
                     return async () => {
-                        if (readPreset(getContext(), adapters.openai, name)) fail('refresh-failed');
-                        await registerPreset(getContext, adapters.openai, name, data, null);
+                        try {
+                            if (replacing) checkOverwrite(getContext(), adapters, name, overwrite);
+                            else if (readPreset(getContext(), adapters.openai, name)) fail('refresh-failed');
+                            // Passing no active merge target deliberately leaves live settings alone.
+                            await registerPreset(getContext, adapters.openai, name, data, null);
+                        } catch { fail('refresh-failed'); }
+                        const { current } = presetRegistry(getContext());
+                        receipts.set(key, { name, data, current, previous: replacing && overwrite.active ? prior : null });
                     };
                 },
                 release: () => session.release(entry),
             });
+            if (!row.error) resources.presetModes.set(row.key, choice => {
+                if (choice === 'overwrite') {
+                    if (overwrite.reason) fail(overwrite.reason);
+                    Object.assign(row, { mode: choice, state: 'update', name: entry.name, sizes: overwrite.sizes });
+                } else if (choice === 'copy') {
+                    Object.assign(row, { mode: choice, state: 'create', name: copy, sizes: copySizes });
+                } else fail('invalid-preset');
+                return structuredClone(row);
+            });
         }
+        disk = null;
         // Keep the v1.10 preview order. Save settings only after every
         // selected asset, including cyclic Quick Reply links, has settled.
         if (settings) jobs.push(settings);
@@ -1381,6 +1569,7 @@ export function createImporter(getContext, isBusy, adapters = {}) {
         ready();
         const plan = { items: structuredClone(items) };
         pending.set(plan, { jobs, resources, session });
+        if (resources.presetModes.size) savedPresets.set(plan, receipts);
         const selected = items.map(row => row.key);
         for (const issue of conflicts(plan, selected)) {
             for (const row of plan.items) {
@@ -1419,6 +1608,64 @@ export function createImporter(getContext, isBusy, adapters = {}) {
         const target = reviewed(plan).resources;
         if (!target?.character?.replaceCard) fail('stale');
         target.confirmed = confirmed === true;
+    }
+
+    function setChatPresetMode(plan, key, mode) {
+        const setMode = reviewed(plan).resources.presetModes.get(key);
+        if (!setMode) fail('stale');
+        const row = setMode(mode);
+        const item = plan.items.find(item => item.key === key);
+        if (item) Object.assign(item, row);
+        return row;
+    }
+
+    function activationTarget(receipt, receipts) {
+        const { name, data } = receipt, { openai } = adapters;
+        const ctx = activeContext();
+        if (transitioning(adapters)) fail('connection-transition');
+        const registry = presetRegistry(ctx), { manager, current, live } = registry;
+        if (!manager) fail('activate-unavailable');
+        if (current !== receipt.current || (live?.preset_settings_openai && live.preset_settings_openai !== current)) fail('stale');
+        if (!pack.sameValue(registered(registry, name), data)) fail('stale');
+        const provider = customProvider(ctx, live, openai);
+        const bind = bound(ctx, live, openai);
+        if (bind && provider != null && [...customFields, 'chat_completion_source'].some(key =>
+            Object.hasOwn(data, key) && !pack.sameValue(data[key], live?.[key]))) fail('custom-provider-conflict');
+        // Saving over the selected preset changes its registry entry, never
+        // its live values. Until activation those still belong to the old file.
+        const replaced = [...receipts.values()].find(item => item.name === current && item.previous);
+        if (replaced && !pack.sameValue(registered(registry, current), replaced.data)) fail('stale');
+        const baseline = replaced?.previous ?? registered(registry, current);
+        if (!cleanPreset(ctx, registry, baseline, openai)) fail('preset-dirty');
+        return { live, provider, bound: bind, manager, value: activationChoice(manager, name) };
+    }
+
+    async function activatePreset(plan, key) {
+        const receipts = savedPresets.get(plan), receipt = receipts?.get(key);
+        if (!receipt) fail('stale');
+        if (applying) fail('busy');
+        applying = true;
+        try {
+            activationTarget(receipt, receipts);
+            let stored;
+            try {
+                stored = await timed(adapters.readbackTimeout ?? 10000, signal => diskPreset(getContext(), receipt.name, signal));
+            } catch { fail('stale'); }
+            if (!pack.sameValue(stored, receipt.data)) fail('stale');
+            // Disk reads yield to user edits and to other extensions.
+            const { manager, value, provider, bound, live } = activationTarget(receipt, receipts);
+            const before = { connection: connectionSnapshot(live, adapters.openai), provider, bound,
+                hadExtensions: Object.hasOwn(live, 'extensions') };
+            receipts.delete(key);
+            try {
+                await manager.selectPreset(value);
+                if (adapters.openai?.getPresetApplicationPromise) await adapters.openai.getPresetApplicationPromise();
+                else await manager.getPresetApplicationPromise?.();
+                if (!verifiedActivation(getContext(), adapters, receipt, before)) fail('activate-unverified');
+            } catch { fail('activate-unverified'); }
+            for (const other of receipts.values()) other.current = receipt.name;
+            return 'packActivated';
+        } finally { applying = false; }
     }
 
     function blockedItems(plan, selected) {
@@ -1546,5 +1793,5 @@ export function createImporter(getContext, isBusy, adapters = {}) {
         } finally { applying = false; }
         return result;
     }
-    return { open, dispose, targets, preview, conflicts, confirmReplacement, blockedItems, apply };
+    return { open, dispose, targets, preview, conflicts, confirmReplacement, setChatPresetMode, blockedItems, apply, activatePreset };
 }

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import {supportsTavern} from '../scripts/smoke-first-card-tavern.mjs';
 import workshop from '../js/st-pack.js';
 import bundle from '../js/st-bundle.js';
 import merge from '../js/st-sync-merge.js';
@@ -72,6 +73,71 @@ const nativeItem=()=>({name:'Harbor',data:{prompts:[{identifier:0,content:'Wind'
   regex_scripts:[{id:'00',scriptName:'Wind',findRegex:'/wind/'}]},
   globalRegexRefs:['extensions.regex_scripts:0','regex_scripts:0']});
 const readers=[workshop,companion];
+test('first card smoke accepts valid SillyTavern versions from 1.20.2 onward',()=>{
+  for(const version of ['1.20.2','1.20.3','1.20.10','1.21.0','2.0.0','1.20.2+local.3','1.20.3-rc.0'])
+    assert.equal(supportsTavern(version),true,version);
+  for(const version of ['1.20.1','1.20.2-rc.1','1.19.99','0.21.3','1.20','01.20.3','1.20.03','1.21.0-01','1.21.0+','1.21.0.2','v1.20.3',null,2])
+    assert.equal(supportsTavern(version),false,String(version));
+});
+
+for(const [index,reader] of readers.entries()){
+  const side=index?'companion':'workshop';
+  const pem='-----BEGIN PRIVATE KEY-----fixture';
+  test(side+' restores only local device fields, including masked PEM, by native row identity',()=>{
+    const local={api_key:'local',proxy_password:'local',reverse_proxy:'proxy',custom_include_headers:'header',
+      chat_completion_source:'custom',custom_model:'model',custom_include_body:'body',custom_exclude_body:'exclude',
+      vertexai_region:'region',vertexai_express_project_id:0,azure_deployment_name:'deployment',workers_ai_account_id:'account',
+      additional_parameters:{custom:{headers:['private']}},custom_provider_state:{active:{provider:{id:'private'}}}};
+    const original={...local,openai_token_limit_parameter:'auto',
+      prompts:[{identifier:0,token:'a',content:'old'},{identifier:'00',content:pem}],
+      prompt_order:[{character_id:'0',order:[{identifier:'0',password:'b'},{identifier:'00',secret:'c'}]},
+        {character_id:'00',order:[],headers:{local:true}}],
+      extensions:{vendor:{rows:[[pem],{key:'keep',model:'old'}]},oldOnly:true}};
+    const incoming={openai_token_limit_parameter:'max_completion_tokens',
+      prompts:[{identifier:'00',content:''},{identifier:'0',content:'new'}],
+      prompt_order:[{character_id:'00',order:[]},{character_id:0,order:[{identifier:'00'},{identifier:0}]}],
+      extensions:{vendor:{rows:[[''],{key:'keep'}]},newOnly:0}};
+    const before=structuredClone([original,incoming]);
+    const result=reader.restorePresetDeviceFields(original,incoming);
+    assert.deepEqual(result,{...local,...incoming,
+      prompts:[{identifier:'00',content:pem},{identifier:'0',content:'new',token:'a'}],
+      prompt_order:[{character_id:'00',order:[],headers:{local:true}},
+        {character_id:0,order:[{identifier:'00',secret:'c'},{identifier:0,password:'b'}]}],
+      extensions:{vendor:original.extensions.vendor,newOnly:0}});
+    result.custom_provider_state.active.provider.id='changed';
+    assert.deepEqual([original,incoming],before);
+  });
+  test(side+' refuses uncertain device matches, removed rows, untrusted originals and injected credentials',()=>{
+    const restore=reader.restorePresetDeviceFields;
+    const original=nativeItem().data;
+    original.prompt_order[0].order[0].api_key='local';
+    const duplicate=structuredClone(original);
+    duplicate.prompt_order[0].order.push({identifier:0});
+    const unchanged=nativeItem().data;
+    unchanged.prompt_order[0].order.push({identifier:0});
+    assert.deepEqual(restore(duplicate,unchanged),duplicate);
+    unchanged.prompt_order[0].order.reverse();
+    const vendor={prompts:[],extensions:{rows:[{nested:[pem]}]}};
+    for(const edit of [{prompts:[]},{prompts:[],extensions:{rows:[{nested:['changed']}]}}])
+      assert.throws(()=>restore(vendor,edit),{code:'unalignable-device-fields'});
+    const removed=nativeItem().data;
+    removed.prompt_order[0].order.shift();
+    for(const [prior,next] of [[original,removed],[original,{prompts:[]}],[duplicate,unchanged],
+      [{prompts:[{identifier:0,password:'x'}]},{prompts:[{identifier:'00'}]}],
+      [{prompts:[{}]},removed],[original,{...removed,api_key:'incoming'}],
+      [{prompts:[]},{prompts:[],extensions:{custom_provider_state:{}}}],
+      [{prompts:[]},{prompts:[{identifier:0,content:pem}]}]])
+      assert.throws(()=>restore(prior,next),{code:'invalid-preset'});
+  });
+  test(side+' counts restored UTF-8 device fields against the inclusive 16 MiB native limit',()=>{
+    const local={prompts:[],api_key:'界'},incoming={prompts:[],extra:'text'};
+    local.api_key+='x'.repeat(reader.maxPresetBytes-Buffer.byteLength(JSON.stringify({...local,...incoming})));
+    assert.equal(reader.jsonBytes(reader.restorePresetDeviceFields(local,incoming)),reader.maxPresetBytes);
+    incoming.extra+='x';
+    assert.throws(()=>reader.restorePresetDeviceFields(local,incoming),{code:'size'});
+  });
+}
+
 test('only native presets require a v2 companion and references never duplicate regex bodies',()=>{
   assert.deepEqual(workshop.create({...assets,chatPresets:[]}),sample);
   assert.equal(Object.hasOwn(sample,'minCompanionVersion'),false);

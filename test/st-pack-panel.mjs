@@ -24,6 +24,9 @@ test('all six companion locales cover pack review, conflicts and partial imports
     'save-failed','busy-skipped','saved-as','sprite-skipped','invalid-image','sprite-restored','sprite-changed',
     'restore-failed','preset-changed','packPending','packRetry','packDownload','conflict',
     'chatPreset','packCopyOnly','packSizes','packReferences','packRefreshed','upgrade-required',
+    'packCopy','packOverwrite','packOverwriteHint','packNoOriginal','packUntrusted','packOverwriteSize',
+    'unalignable-device-fields','packActivate','packActivating','packActivated','packHooks','connection-transition',
+    'preset-dirty','custom-provider-conflict','activate-unavailable','activate-unverified',
     'payload-too-large','request-timeout','save-unconfirmed',
     'packReplace','packExisting','packIncoming','packScoped','packManual','packMigrate','packConflict',
     'invalid-card','replacement-required','folder-skipped','fallback-skipped','scope-skipped'];
@@ -376,6 +379,7 @@ async function exercisePanel(content, fixtures, native) {
   const outcomes=rows().map(r=>r.querySelector('[data-state]')?.dataset.state);
   check(outcomes.join(',')==='packApplied,payload-too-large,request-timeout,save-unconfirmed,refresh-failed,packSkipped,packSkipped',
     'wrong per-item outcomes '+outcomes+' '+status());
+  check(rows().every((r,i)=>!!r.querySelector('button')===(i===0)),'activation offered without a verified save');
   check(attempts.join(',')==='Copy,Limit,Timeout,Unknown,Refresh','duplicate or redirected save');
   check(status().includes('.quilvori-st.json') && status().includes(label('request-timeout')) &&
     status().includes(label('save-unconfirmed')) && status().includes(label('refresh-failed')),'missing recovery guidance');
@@ -411,6 +415,7 @@ async function exercisePanel(content, fixtures, native) {
     check(attempts.length===count+1 && attempts.at(-1)===name,'single preset write count');
     check(row('chatPreset').querySelector('[data-state]').dataset.state===outcome &&
       status().includes(label(outcome)) && !status().includes(label('busy-skipped')),'unexpected single outcome '+status());
+    check(!row('chatPreset').querySelector('button'),'failed save offered activation');
     check(started===terminated,'single import retained worker');
   };
   await single('Timeout','request-timeout');
@@ -433,6 +438,110 @@ async function exercisePanel(content, fixtures, native) {
     check(!retryButton(),'unsafe retry offered for '+outcome);
     close();
   }
+
+  ctx.isGenerating = false;
+  const live = ctx.chatCompletionSettings;
+  const originalPreset = {prompts:[],prompt_order:[],api_key:'LOCAL_SECRET',additional_parameters:{body:'LOCAL_SECRET'}};
+  const nativeItem = structuredClone(v2.chatPresets[1]);
+  nativeItem.name = 'Native';
+  nativeItem.data.prompts[0].content = 'PRIVATE_BODY_Native';
+  nativeItem.data.custom_prompt_post_processing = 'merge';
+  nativeItem.data.extensions = {vendor:{mode:'test'}};
+  const file = JSON.stringify({...v2,chatPresets:[nativeItem]});
+  const nativeRow = () => row('chatPreset');
+  const choice = () => nativeRow().querySelector('select');
+  const activate = () => nativeRow().querySelector('button');
+  const select = document.createElement('select');
+  select.append(new Option('Native','0'),new Option('Live','1',true,true));
+  manager.select = select;
+  manager.getSelectedPresetName = () => select.selectedOptions[0].text;
+  manager.findPreset = name => registry.preset_names[name];
+  registry.preset_names = {Native:0,Live:1};
+  registry.presets = [structuredClone(originalPreset),{prompts:[],prompt_order:[]}];
+  saved.set('Native', {...originalPreset, vendor:[{headers:['LOCAL_SECRET']}]});
+  importer.preview = async (...args) => lastPlan = await originalPreview(...args);
+  const privateState = () => check(!/LOCAL_SECRET|PRIVATE_BODY/.test(JSON.stringify(lastPlan)+document.body.innerHTML),
+    'disk or incoming content leaked');
+  const writeCount = attempts.length;
+  await review(file);
+  check(choice().value==='copy' && choice().disabled && choice().options[1].disabled &&
+    nativeRow().textContent.includes(label('unalignable-device-fields')), 'untrusted overwrite offered');
+  privateState();
+  close();
+  saved.set('Native',originalPreset);
+  await review(file);
+  check(choice().value==='copy' && !choice().disabled && lastPlan.items[0].mode==='copy' &&
+    names('chatPreset')[0].startsWith('Native (') && nativeRow().textContent.includes(label('packCopyOnly')), 'unsafe default');
+  privateState();
+  for(const mode of ['overwrite','copy','overwrite']){
+    choice().value=mode;
+    choice().dispatchEvent(new Event('change',{bubbles:true}));
+    check(lastPlan.items[0].mode===mode && nativeRow().querySelector(mode==='copy'?'[data-state=create]':'[data-state=update]'),
+      'mode did not follow explicit choice');
+  }
+  check(names('chatPreset')[0]==='Native' && input('chatPreset').checked &&
+    nativeRow().textContent.includes(label('packOverwriteHint')) && !activate(), 'premature activation');
+  privateState();
+  const selected = [];
+  let finishActivation;
+  manager.selectPreset = async value => {
+    selected.push(value);
+    select.value=String(value);
+  };
+  adapters.openai = {getPresetApplicationPromise:()=>new Promise(resolve=>{
+    finishActivation = () => {
+      const {prompts,prompt_order,extensions}=structuredClone(registry.presets[0]);
+      Object.assign(live,{preset_settings_openai:'Native',prompts,prompt_order,extensions});
+      resolve();
+    };
+  })};
+  submit().click();
+  await wait(()=>submit().hidden);
+  check(activate()?.textContent===label('packActivate') && !activate().matches(':disabled') &&
+    nativeRow().textContent.includes(label('packHooks')) && live.preset_settings_openai==='Live' && select.value==='1' &&
+    !selected.length && attempts.length===writeCount+1 && saved.get('Native').api_key==='LOCAL_SECRET','save did not stay separate');
+  privateState();
+  live.prompts.push({identifier:0});
+  activate().click();
+  await wait(()=>nativeRow().textContent.includes(label('preset-dirty')));
+  live.prompts=[];
+  Object.assign(live,{bind_preset_to_connection:true,chat_completion_source:'custom',
+    custom_provider_state:{active:{provider:{id:'local'}}},custom_prompt_post_processing:'strict'});
+  activate().click();
+  await wait(()=>nativeRow().textContent.includes(label('custom-provider-conflict')));
+  check(!selected.length && attempts.length===writeCount+1 && nativeRow().querySelector('[data-state=packApplied]'),
+    'guard lost the saved result or changed presets');
+  live.bind_preset_to_connection=false;
+  activate().click();
+  await wait(()=>finishActivation);
+  activate().click();
+  check(selected.length===1 && selected[0]===0 && activate().matches(':disabled') &&
+    nativeRow().querySelector('[data-state=packApplied]'), 'did not wait for the application promise');
+  finishActivation();
+  await wait(()=>nativeRow().querySelector('[data-state=packActivated]'));
+  activate().click();
+  check(activate().disabled && selected.length===1 && attempts.length===writeCount+1 &&
+    nativeRow().textContent.includes(label('packActivated')) && nativeRow().textContent.includes(label('packHooks')) &&
+    live.prompts[0].content==='PRIVATE_BODY_Native' && started===terminated,'activation missing or repeated');
+  privateState();
+  close();
+  // The default copy must add one real option without selecting it. It has
+  // its own receipt and must not inherit the overwritten file's credentials.
+  await review(file);
+  const copyName = lastPlan.items[0].name;
+  check(choice().value==='copy' && copyName!=='Native','overwrite consent carried into a new preview');
+  submit().click();
+  await wait(()=>submit().hidden);
+  check(select.options.length===3 && select.options[2].text===copyName && select.value==='0' &&
+    live.preset_settings_openai==='Native' && !saved.get(copyName).api_key &&
+    !saved.get(copyName).additional_parameters && selected.length===1,'default copy changed the selection or copied local fields');
+  adapters.openai.getPresetApplicationPromise = async () => { live.preset_settings_openai=select.selectedOptions[0].text; };
+  activate().click();
+  await wait(()=>nativeRow().querySelector('[data-state=packActivated]'));
+  check(selected.join(',')==='0,2' && live.preset_settings_openai===copyName && attempts.length===writeCount+2,
+    'copy activation used the wrong receipt or repeated the POST');
+  privateState();
+  close();
   window.fetch = original;
   return true;
 }

@@ -8,18 +8,25 @@ import {createServer} from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
+import {pathToFileURL} from 'node:url';
 import {browserDownloads} from './smoke-browser-downloads.mjs';
 import {client,debugPort,until} from './smoke-chromium.mjs';
 import {startTestTavern} from './smoke-test-tavern.mjs';
 import '../js/png.js';
 
+export function supportsTavern(version){
+  const match=typeof version==='string' &&
+    /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*))?(?:\+[\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*)?$/.exec(version);
+  if(!match || match[4]?.split('.').some(part=>/^0\d+$/.test(part)))return false;
+  const [,major,minor,patch]=match.map(Number);
+  return major>1 || (major===1 && (minor>20 || (minor===20 && (patch>2 || (patch===2 && !match[4])))));
+}
+
 const source=(process.argv[2]==='--st-source'?process.argv[3]:process.argv[2]) || process.env.QUILVORI_ST_TEST_CHECKOUT;
-if(!source)throw Error('Pass --st-source <SillyTavern 1.20.1 checkout with installed dependencies>.');
 const chrome=process.env.CHROME_BIN || (process.platform==='win32'
   ? path.join(process.env.ProgramFiles,'Google','Chrome','Application','chrome.exe')
   : process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'google-chrome');
-const parent=await realpath(os.tmpdir()),prefix='quilvori-first-card-';
-const scratch=await mkdtemp(path.join(parent,prefix));
+let scratch;
 
 async function withBrowser(url,profile,exercise){
   const port=await debugPort(),dir=path.join(scratch,profile);
@@ -146,7 +153,9 @@ async function withTavern(reuse,exercise){
   const server=await startTestTavern(source,scratch,{reuse});
   try{
     const app=path.join(scratch,'test-tavern'),user=path.dirname(server.worlds);
-    assert.equal(JSON.parse(await readFile(path.join(app,'package.json'),'utf8')).version,'1.20.1');
+    const {version}=JSON.parse(await readFile(path.join(app,'package.json'),'utf8'));
+    assert.ok(supportsTavern(version),'Expected SillyTavern >= 1.20.2, found '+version);
+    server.version=version;
     for(const folder of [path.join(app,'public','scripts','extensions','third-party'),path.join(user,'extensions')]){
       const names=await readdir(folder).catch(error=>{if(error.code!=='ENOENT')throw error;return [];});
       assert.deepEqual(names.filter(name=>!name.startsWith('.')),[],'No third-party extensions');
@@ -160,7 +169,7 @@ async function withTavern(reuse,exercise){
         const ctx=window.SillyTavern?.getContext?.();
         return ctx?.eventSource?.autoFireLastArgs?.has(ctx.eventTypes.APP_READY) &&
           window.jQuery?._data(document.querySelector('#world_editor_select'),'events')?.change?.length;
-      }),'SillyTavern 1.20.1 ready',75000);
+      }),'SillyTavern '+version+' ready',75000);
       return exercise(server,tab);
     });
   }finally{await server.close();}
@@ -199,7 +208,7 @@ async function importPng(server,tab,card){
   await until(async()=> (await server.readCard(avatar)).data?.extensions?.world===card.world &&
     Object.keys((await server.read(card.world)).entries).length===2,'persisted embedded book');
   await verifyNative(server,card,avatar);
-  console.log('SillyTavern 1.20.1 linked',avatar,'to',card.world,'after native confirmation.');
+  console.log('SillyTavern',server.version,'linked',avatar,'to',card.world,'after native confirmation.');
   return avatar;
 }
 
@@ -290,12 +299,17 @@ async function run(){
   }
 }
 
-try{
-  await run();
-}finally{
-  const target=await realpath(scratch);
-  assert.equal(target,scratch);
-  assert.equal(path.dirname(target),parent);
-  assert.ok(path.basename(target).startsWith(prefix) && path.basename(target).length===prefix.length+6);
-  await rm(target,{recursive:true,force:true,maxRetries:8,retryDelay:250});
+if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href){
+  if(!source)throw Error('Pass --st-source <SillyTavern 1.20.2+ checkout with installed dependencies>.');
+  const parent=await realpath(os.tmpdir()),prefix='quilvori-first-card-';
+  scratch=await mkdtemp(path.join(parent,prefix));
+  try{
+    await run();
+  }finally{
+    const target=await realpath(scratch);
+    assert.equal(target,scratch);
+    assert.equal(path.dirname(target),parent);
+    assert.ok(path.basename(target).startsWith(prefix) && path.basename(target).length===prefix.length+6);
+    await rm(target,{recursive:true,force:true,maxRetries:8,retryDelay:250});
+  }
 }
