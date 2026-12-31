@@ -1417,6 +1417,8 @@ var TAChatPresetAI;
         return doc;
     }
     TAChatPresetAI.buildArchitectPreset = buildArchitectPreset;
+    // Imported ST blocks can spell the default role as either absent or empty.
+    TAChatPresetAI.canSplitRole = (role) => ['system', 'user', 'assistant'].includes(role || 'system');
     const validReference = (value) => isId(value) && (typeof value !== 'string' || wellFormed(value));
     function otherScopes(doc, scopeId, id) {
         return TAChatPresetStitch.referencingScopes(id, doc).filter(other => !sameId(other, scopeId));
@@ -1445,8 +1447,8 @@ var TAChatPresetAI;
             if (!listed.has(String(row.identifier)))
                 listed.set(String(row.identifier), row);
         function metadata(p) {
-            const { identifier, name = '', role = 'system' } = p;
-            return { identifier, name, role, enabled: listed.get(String(identifier))?.enabled ?? p.enabled ?? true,
+            const { identifier, name = '' } = p;
+            return { identifier, name, role: p.role || 'system', enabled: listed.get(String(identifier))?.enabled ?? p.enabled ?? true,
                 position: p.injection_position ?? 0, depth: p.injection_depth ?? 4, order: p.injection_order ?? 100,
                 triggers: [...p.injection_trigger ?? []] };
         }
@@ -1461,7 +1463,8 @@ var TAChatPresetAI;
             check(p && !locks.has(key) && !isMarker(p) && !isSeparator(p) && wellFormed(p.content ?? ''));
             if (mode === 'split') {
                 check(listed.has(key), 'chatPreset.anchor');
-                check(text(p.content) && ['system', 'user', 'assistant'].includes(p.role ?? 'system'));
+                check(TAChatPresetAI.canSplitRole(p.role), 'chatPreset.splitRole');
+                check(text(p.content));
             }
             return { ...metadata(p), content: p.content ?? '', sharedScopeCount: otherScopes(sanitized, scopeId, id).length };
         });
@@ -1469,9 +1472,91 @@ var TAChatPresetAI;
         return bind(revise, input, ids, privateText);
     }
     TAChatPresetAI.projectRevise = projectRevise;
+    // EJS compiles each message separately. Delimiters may span scriptlets
+    // within a message, but never use a later message to close a control block.
+    function checkEjsDelimiters(code, fault) {
+        const stack = [], closers = { '(': ')', '[': ']', '{': '}' };
+        // Recognize regex literals only where an operand can start. Escapes
+        // and character classes can contain slashes as well as delimiters.
+        const pattern = /\/(?:\\.|\[(?:\\.|[^\]\\\r\n\u2028\u2029])*\]|[^/\\[\r\n\u2028\u2029])+\/[a-z]*/y;
+        const word = /[\w$]+/y;
+        let quote = '', operand = true;
+        for (let i = 0; i < code.length; i++) {
+            const c = code[i], next = code[i + 1];
+            if (quote) {
+                if (c === '\\')
+                    i++;
+                else if (c === quote) {
+                    quote = '';
+                    operand = false;
+                }
+                else if (quote === '\x60' && c === '$' && next === '{') {
+                    // Resume the surrounding template after the interpolation, even
+                    // when its expression contains nested strings or templates.
+                    stack.push('interpolation');
+                    quote = '';
+                    operand = true;
+                    i++;
+                }
+                continue;
+            }
+            if (c === '"' || c === "'" || c === '\x60') {
+                quote = c;
+                continue;
+            }
+            if (c === '/' && next === '/') {
+                while (i < code.length && !/[\r\n\u2028\u2029]/.test(code[i]))
+                    i++;
+                continue;
+            }
+            if (c === '/' && next === '*') {
+                const end = code.indexOf('*/', i + 2);
+                if (end < 0) {
+                    fault('ejs:comment');
+                    break;
+                }
+                i = end + 1;
+                continue;
+            }
+            if (/\s/.test(c))
+                continue;
+            if (c === '/' && operand) {
+                pattern.lastIndex = i;
+                if (pattern.test(code)) {
+                    i = pattern.lastIndex - 1;
+                    operand = false;
+                    continue;
+                }
+            }
+            word.lastIndex = i;
+            const token = word.exec(code);
+            if (token) {
+                operand = /^(?:return|throw|case|typeof|void|delete|yield|await|in|of|instanceof)$/.test(token[0]);
+                i = word.lastIndex - 1;
+                continue;
+            }
+            operand = '([{=,:;!?&|%^~*<>+-/'.includes(c);
+            if (closers[c])
+                stack.push(closers[c]);
+            else if (c === '}' && stack.at(-1) === 'interpolation') {
+                stack.pop();
+                quote = '\x60';
+            }
+            else if (c === ')' || c === ']' || c === '}') {
+                if (stack.at(-1) === c)
+                    stack.pop();
+                else
+                    fault('ejs:extra:' + c);
+            }
+        }
+        if (quote)
+            fault('ejs:quote:' + quote);
+        for (const expected of stack)
+            fault('ejs:missing:' + expected);
+    }
     // Parse each part independently: concatenation could silently repair a
     // macro, code fence or protocol tag torn at a new message boundary.
-    function splitStructure(bodies) {
+    function splitStructure(bodies, originalPairs) {
         const faults = new Map(), pairs = new Map();
         const state = new Map(), dynamic = new Set();
         const count = (map, key) => map.set(key, (map.get(key) ?? 0) + 1);
@@ -1505,9 +1590,16 @@ var TAChatPresetAI;
                 else
                     dynamic.add(raw);
             }
+            const scriptlets = [];
             for (const item of tree.templates)
-                if (!item.incomplete)
-                    remember('ejs', body.slice(item.start, item.end));
+                if (!item.incomplete) {
+                    const raw = body.slice(item.start, item.end);
+                    remember('ejs', raw);
+                    if (!raw.startsWith('<%#') && !raw.startsWith('<%%'))
+                        scriptlets.push(raw.slice(2, -2));
+                }
+            if (scriptlets.length)
+                checkEjsDelimiters(scriptlets.join('\n'), key => count(faults, key));
             const code = TATextSpans.markdown(body);
             for (const span of code)
                 if (span.incomplete)
@@ -1521,9 +1613,11 @@ var TAChatPresetAI;
             const closing = new Set(Array.from(prose.matchAll(/<\/([\p{L}_:][\p{L}\p{N}_.:-]*)\s*>/gu), m => m[1]));
             const pending = new Map(), stack = [];
             for (const hit of prose.matchAll(tags)) {
-                if (/\/>$/.test(hit[0]) || !closing.has(hit[2]) && /^(?:br|hr|img|input|meta|link|wbr)$/i.test(hit[2] ?? ''))
-                    continue;
                 const key = hit[2] ? 'xml:' + hit[2] : 'section:' + hit[4].toLowerCase();
+                if (/\/>$/.test(hit[0]))
+                    continue;
+                if (!originalPairs?.has(key) && !closing.has(hit[2]) && /^(?:br|hr|img|input|meta|link|wbr)$/i.test(hit[2] ?? ''))
+                    continue;
                 const open = pending.get(key) ?? 0;
                 if (!hit[1] && !hit[3]) {
                     stack.push(key);
@@ -1549,7 +1643,7 @@ var TAChatPresetAI;
         return { faults, pairs, state, dynamic };
     }
     function verifySplit(original, parts) {
-        const before = splitStructure([original]), after = splitStructure(parts);
+        const before = splitStructure([original]), after = splitStructure(parts, before.pairs);
         for (const [key, n] of after.faults)
             check(n <= (before.faults.get(key) ?? 0), responseError);
         for (const [key, n] of before.pairs)
@@ -2467,25 +2561,30 @@ var TAChatPresetSync;
     TAChatPresetSync.plan = plan;
     // A valid ST file can still contain references to deleted or retyped
     // definitions. Only prune known v1 fields, and only on explicit request.
-    function references(doc, clean) {
+    function references(doc, clean, shortcutScope) {
         check(valid(doc));
         const issues = [], result = clean ? structuredClone(doc) : doc;
         const byId = new Map(result.prompts.map(p => [String(p.identifier), p]));
         const scopes = new Map(result.prompt_order.map(s => [String(s.character_id), s]));
-        for (const row of result.prompt_order) {
-            const order = row.order.filter(({ identifier }) => {
-                if (byId.has(String(identifier)))
-                    return true;
-                issues.push({ scopeId: row.character_id, identifier, field: 'order', reason: 'missing' });
-                return false;
-            });
-            if (clean)
-                row.order = order;
-        }
+        // A split reviews only existing shortcuts in one scope. Keep all order
+        // rows and unrelated scopes, even if they already have broken references.
+        if (shortcutScope === undefined)
+            for (const row of result.prompt_order) {
+                const order = row.order.filter(({ identifier }) => {
+                    if (byId.has(String(identifier)))
+                        return true;
+                    issues.push({ scopeId: row.character_id, identifier, field: 'order', reason: 'missing' });
+                    return false;
+                });
+                if (clean)
+                    row.order = order;
+            }
         const { config } = TAChatPresetUIMeta.read(result);
         if (config) {
             const retained = config.scopes.filter(settings => {
                 const { scopeId } = settings, scope = scopes.get(String(scopeId));
+                if (shortcutScope !== undefined && (!scope || !sameId(scopeId, shortcutScope)))
+                    return true;
                 if (!scope) {
                     issues.push({ scopeId, field: 'scope', reason: 'scope' });
                     return false;
@@ -2525,10 +2624,12 @@ var TAChatPresetSync;
             if (clean)
                 config.scopes = retained;
         }
+        if (clean && shortcutScope !== undefined)
+            check(valid(result));
         return { result, issues };
     }
-    TAChatPresetSync.auditReferences = (doc) => references(doc, false).issues;
-    TAChatPresetSync.cleanReferences = (doc) => references(doc, true).result;
+    TAChatPresetSync.auditReferences = (doc, shortcutScope) => references(doc, false, shortcutScope).issues;
+    TAChatPresetSync.cleanReferences = (doc, shortcutScope) => references(doc, true, shortcutScope).result;
     function merge(preview, choices = {}) {
         const { local, disk, policy, changes } = compare(preview.local, preview.disk, preview.base, preview.policy);
         const result = structuredClone(local), refs = anchors(local);

@@ -272,7 +272,7 @@
     for(const {identifier} of context.targets ?? [])ids.add(String(identifier));
     function visibleId(id){
       if(typeof id!=='string' || !id.startsWith('#') || ids.has(id))return id;
-      if(context.targets && ai.hasLiteralId(context,id))return id;
+      if(ai.hasLiteralId(context,id))return id;
       const bare=id.slice(1);
       return ids.has(bare) && !ambiguous.has(bare)?bare:id;
     }

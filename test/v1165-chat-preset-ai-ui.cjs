@@ -434,6 +434,57 @@ app.whenReady().then(async()=>{
   }
   assert.equal(modeLabels.size,6);assert.equal(requests.length,54);assert.deepEqual(answers,[]);
   assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
+  const roleHints=new Set();
+  for(const [index,lang] of locales.entries()){
+    const conflict=index%2?'exclusiveConflict':'notAllowed',resolution=index<2?'keep':'clean';
+    await run(async(id,lang,conflict)=>{
+      TAI18n.save({lang});TAI18n.apply();
+      const lib=structuredClone(TAUI.state.lib),doc=lib.chatPresets.find(p=>p.id===id);
+      doc.prompts[0].role='';doc.prompts[1].role='developer';
+      const config=doc.rawParams.extensions.quilvori_preset_ui;
+      config.vendor={untouched:true};
+      config.scopes[0]={scopeId:'0',extra:1,toggleableIdentifiers:[0,'00',...(conflict==='notAllowed'?[]:['empty'])],
+        groups:[{id:0,name:'Remove',members:[0]},{id:'00',name:'Kept',members:['00','empty'],exclusive:true,custom:1}],
+        presets:[{id:0,name:'Remove',enable:[0],disable:[]},
+          {id:'00',name:'Old',enable:conflict==='notAllowed'?['empty']:['00','empty'],disable:[],custom:2}]};
+      await TAUI.commitLibrary(lib);TAUI.renderStage();
+    },original.id,lang,conflict);
+    const before=await state(),start=requests.length,source=active(before);
+    await act('revise');await toggle('revise-id',1);await choose('split');
+    const status=await run(()=>{
+      const field=document.querySelector('[data-cp-field=revise-id][value="00"]');
+      const hint=field.closest('label').querySelector('.cp-badge');
+      return {disabled:field.disabled,checked:field.checked,reason:hint?.getClientRects().length && hint.textContent,
+        expected:TAUI.t('chatPreset.splitRole')};
+    });
+    assert.ok(status.disabled && !status.checked,lang+' custom role cannot split');
+    assert.equal(status.reason,status.expected);roleHints.add(status.reason);
+    await act('inspect-revise');assert.ok(await noSend());
+    await choose('slim');await toggle('revise-id',1);
+    await choose('split');await toggle('revise-id',0);await act('inspect-revise');
+    assert.ok(!await noSend(),await message());assert.equal(requests.length,start);
+    await layout(lang+' split roles');
+    answers.push({target:'0',parts:[{name:'First',role:'system',content:'Look.'},{name:'Second',role:'system',content:'Wait.'}]});
+    await act('request-revise');
+    assert.equal(requests.length,start+1);assert.equal(revisionWire().targets[0].role,'system');
+    await field('references',resolution);await act('apply-revise');
+    const saved=await state(),next=active(saved);
+    assert.equal(saved.revision,before.revision+1,lang+' '+conflict+' '+resolution+' '+await message());
+    assert.equal(JSON.stringify(next.prompt_order[1]),JSON.stringify(source.prompt_order[1]));
+    assert.deepEqual(next.prompts.find(p=>p.identifier===0),source.prompts[0]);
+    for(const {identifier} of next.prompt_order[0].order.slice(0,2))
+      assert.equal(next.prompts.find(p=>p.identifier===identifier).role,'system');
+    const expected=structuredClone(source.rawParams);
+    if(resolution==='clean'){
+      const local=expected.extensions.quilvori_preset_ui.scopes[0];
+      local.groups.shift();local.presets.shift();local.toggleableIdentifiers.shift();
+    }
+    assert.equal(JSON.stringify(next.rawParams),JSON.stringify(expected));
+    await undo(before);
+  }
+  assert.equal(roleHints.size,6);assert.equal(requests.length,60);assert.deepEqual(answers,[]);
+  assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
+  console.log('Six localized role hints, empty-role splits and both cleanup choices with unrelated legacy mode conflicts passed, including exact undo. 6 loopback requests.');
   console.log('Revisions: six modes in six locales at 390/1440, 24 loopback requests, local sizes, selective edits, shared split, both reference choices and exact undo.');
   console.log('Architect and organizer: six locales at 390/1440, 24 loopback requests, private slot off/on, selective adoption, exact undo, invalid shortcuts blocked before sending, no external requests or console/CSP errors.');
 }).then(()=>{server.close();app.exit(0);},error=>{console.error(error.stack || error);server.close();app.exit(1);});

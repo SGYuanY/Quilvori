@@ -434,6 +434,7 @@
     '目标文风或题材':["目标文风或题材","Target style or genre","目標の文体やジャンル","Желаемый стиль или жанр","원하는 문체나 장르","สำนวนหรือแนวเรื่องที่ต้องการ"],
     '修改要求（必填）':["修改要求（必填）","Instructions (required)","修正の指示（必須）","Указания (обязательно)","수정 요청(필수)","คำสั่งแก้ไข (จำเป็น)"],
     '补充说明（可选）':["补充说明（可选）","Additional guidance (optional)","補足（任意）","Дополнения (необязательно)","추가 설명(선택)","คำแนะนำเพิ่มเติม (ไม่บังคับ)"],
+    'chatPreset.splitRole':["仅支持拆分系统、用户和助手消息。","Only system, user and assistant messages can be split.","分割できるのはシステム、ユーザー、アシスタントのメッセージのみです。","Можно разделить только сообщения системы, пользователя и ассистента.","시스템, 사용자, 어시스턴트 메시지만 나눌 수 있습니다.","แบ่งได้เฉพาะข้อความของระบบ ผู้ใช้ และผู้ช่วยเท่านั้น"],
     '空白规则不可拆分':["空白规则不可拆分","Empty rules cannot be split","空のルールは分割できません","Пустое правило нельзя разбить","빈 규칙은 나눌 수 없음","แบ่งกฎว่างไม่ได้"],
     '只发送勾选块的全文、公开目录的短摘录和当前顺序。':["只发送勾选块的全文、公开目录的短摘录和当前顺序。","Only selected blocks are sent in full. The model also receives short public excerpts and the current order.","選択したブロックの全文と公開一覧の短い抜粋、現在の順序のみを送信します。","Целиком отправляются только выбранные блоки. Модель также получит краткие выдержки из открытых правил и текущий порядок.","선택한 블록의 전체 내용과 공개 목록의 짧은 발췌문, 현재 순서만 전송합니다.","ส่งเนื้อหาเต็มเฉพาะบล็อกที่เลือก พร้อมข้อความสั้นจากรายการสาธารณะและลำดับปัจจุบัน"],
     '请先勾选要改的规则。':["请先勾选要改的规则。","Select at least one rule to revise.","修正するルールを選んでください。","Выберите правила для правки.","수정할 규칙을 먼저 선택하세요.","โปรดเลือกกฎที่ต้องการแก้ไขก่อน"],
@@ -1655,8 +1656,7 @@
     line.dataset.cpImpact=String(id);return line;
   }
   function reviewReferences(doc,host,shortcutScope){
-    const issues=compare.auditReferences(doc).filter(issue=>shortcutScope===undefined ||
-      issue.field!=='order' && core.sameId(issue.scopeId,shortcutScope));
+    const issues=compare.auditReferences(doc,shortcutScope);
     if(!issues.length)return next=>next;
     const reasons={missing:'提示块已删除',unlisted:'未编入此作用域',fixed:'标记或分隔条不可切换',scope:'作用域已删除'};
     const panel=el('section','cp-source stack',badge(t('chatPreset.referenceCount',{count:issues.length}),'warn'));
@@ -1669,13 +1669,7 @@
     host.append(panel);
     return next=>{
       if(!resolution.value)throw Error('请先确认如何处理失效引用。');
-      if(resolution.value!=='clean')return next;
-      const cleaned=compare.cleanReferences(next);
-      if(shortcutScope===undefined)return cleaned;
-      // Splitting a block can only invalidate shortcuts in its own scope.
-      // Do not commit unrelated order repairs or settings from other scopes.
-      const meta=root.TAChatPresetUIMeta;
-      return meta.configure(next,shortcutScope,meta.read(cleaned,shortcutScope).scope);
+      return resolution.value==='clean'?compare.cleanReferences(next,shortcutScope):next;
     };
   }
 
@@ -2884,7 +2878,8 @@
       const title=(ops.isMarker(p)?markerName(p):p.name || String(id))+' · '+id;
       const reasons=[ops.isMarker(p) && '系统占位块',ops.isSeparator(p) && '分隔条',
         has(doc.meta.lockedIdentifiers,id) && '已锁定',has(doc.meta.noSendIdentifiers,id) && '不送模'].filter(Boolean);
-      const splitReason=!bound.resolve(id)?'未编入此作用域':!p.content?.trim()?'空白规则不可拆分':'';
+      const splitReason=!bound.resolve(id)?'未编入此作用域':!ai.canSplitRole(p.role)?'chatPreset.splitRole':
+        !p.content?.trim()?'空白规则不可拆分':'';
       const note=splitReason && !reasons.length?badge(t(splitReason),'soft'):null;
       const item=el('label','check',field,raw('span',title),note,
         ...reasons.map(key=>badge(t(key),key==='不送模'?'danger':key==='已锁定'?'warn':'soft')));

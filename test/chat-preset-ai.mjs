@@ -96,6 +96,7 @@ test('the AI panel and feature catalog resolve every phrase and placeholder in s
   }
   const file='src/authoring/chat-preset-ai-panel.js';
   visit(ts.createSourceFile(file,read(file),ts.ScriptTarget.Latest));
+  assert.ok(keys.has('chatPreset.splitRole'));
   assert.ok(keys.has('AI 搭骨架') && keys.has('AI 整理分组与档位') && keys.has('chatPreset.omittedShortcut'));
   const catalog='src/authoring/chat-preset-phrases.js';
   function inspect(node){
@@ -646,6 +647,146 @@ test('hash correction respects literal and private IDs and never collapses 00 in
   const hidden=await model.runTask(revise,ai.projectRevise(doc,revision('custom',[0,'00'])));
   assert.deepEqual(plain(hidden.changes.map(c=>c.identifier)),['00']);
   assert.deepEqual(plain(hidden.omitted),[{index:0,reason:'scope'}]);
+});
+
+for(const task of [diagnose,reconcile])test(task+' never maps a private literal #0 to the public block 0',async t=>{
+  const {ai,doc,model,answers,last,calls,checkPrivacy}=await fixture(t);
+  doc.prompts.push({identifier:'#0',content:hidden});
+  doc.meta.noSendIdentifiers.push('#0');
+  doc.prompt_order[0].order.push({identifier:'#0'});
+  const input=task===diagnose?ai.projectDiagnose(doc):ai.projectOrganizeUI(doc);
+  const payload=task===diagnose?{summary:'Review',findings:[{...finding,identifiers:['#0'],title:bad},finding]}:
+    {mode,groups:[{name:bad,members:['#0']},{name:'Keep',members:['conditional']}],
+      presets:[{name:bad,enable:['#0'],disable:[]}],toggleableIdentifiers:['#0']};
+  answers.push(chat({result:payload}));
+  const proposal=await model.runTask(task,input);
+  assert.equal(last().status,'partial');assert.equal(calls.length,1);
+  assert.doesNotMatch(JSON.stringify([input,calls,proposal,last()]),/#0/);
+  if(task===diagnose){
+    assert.deepEqual(plain(proposal.findings),[finding]);
+    assert.deepEqual(plain(proposal.omitted),[{index:0,reason:'scope'}]);
+  }else{
+    assert.deepEqual(plain(proposal.groups),[{name:'Keep',members:['conditional'],exclusive:false}]);
+    assert.deepEqual(plain(proposal.presets),[]);assert.deepEqual(plain(proposal.toggleableIdentifiers),[]);
+    assert.deepEqual(plain(proposal.omitted),['groups','presets','toggleableIdentifiers'].map(section=>({section,index:0,reason:'scope'})));
+  }
+  checkPrivacy();
+});
+
+test('imported empty roles split as system, custom roles remain editable only as text',async t=>{
+  const {app,ai,calls,checkPrivacy}=await fixture(t);
+  const prompts=[{identifier:0,role:'',content:'First.'},{identifier:'00',content:'Other.'},
+    {identifier:'custom',role:'developer',content:'Write.'},{identifier:'extra',role:'tool',content:'Read.'}];
+  const {preset}=app.TAChatPresets.importNativePreset({prompts,
+    prompt_order:[{character_id:0,order:prompts.map(({identifier})=>({identifier}))}]});
+  assert.ok(app.TAChatPresets.valid(preset));
+  for(const target of [0,'00']){
+    const input=ai.projectRevise(preset,revision('split',[target]));
+    assert.equal(input.catalog.find(p=>p.identifier===target).role,'system');
+    assert.equal(input.targets[0].role,'system');
+    const proposal=ai.validateResponse(revise,{target,parts:[part('One','system'),part('Two','system')]},input);
+    const {next}=ai.applyReviseSplit(preset,0,{proposal});
+    assert.deepEqual(plain(next.prompts.filter(p=>String(p.identifier).startsWith('prompt_')).map(p=>p.role)),['system','system']);
+  }
+  for(const id of ['custom','extra']){
+    assert.throws(()=>ai.projectRevise(preset,revision('split',[id])),{code:'chatPreset.splitRole'});
+    for(const mode of rewriteModes){
+      const input=ai.projectRevise(preset,revision(mode,[id]));
+      const proposal=ai.validateResponse(revise,{changes:[{identifier:id,content:'Edited.'}]},input);
+      const {next}=ai.applyRevise(preset,0,{proposal});
+      assert.deepEqual(plain(next.prompts.find(p=>p.identifier===id)),{...prompts.find(p=>p.identifier===id),content:'Edited.'});
+    }
+  }
+  assert.equal(calls.length,0);assert.deepEqual(plain(preset.prompts),prompts);checkPrivacy();
+});
+
+for(const conflict of ['notAllowed','exclusiveConflict'])test('split can clean only the reviewed scope despite '+conflict,async t=>{
+  const {app,ai,doc}=await fixture(t);
+  delete doc.rawParams.api_key;
+  const sync=app.TAChatPresetSync,meta=app.TAChatPresetUIMeta;
+  doc.prompt_order[0].order.push({identifier:'lost'});
+  doc.prompt_order[1].order.push({identifier:0},{identifier:'other-missing'});
+  const group={id:0,name:'Old',members:['00','conditional'],exclusive:true,unknown:'keep'};
+  const preset={id:'old',name:'Both',enable:conflict==='notAllowed'?['conditional']:['00','conditional'],disable:[],extra:1};
+  const allowed=conflict==='notAllowed'?['00']:['00','conditional'];
+  const current={scopeId:'0',extra:'here',toggleableIdentifiers:[0,'lost','sep',...allowed],
+    groups:[{id:'split',name:'Target',members:['0','unlisted','chatHistory']},group],
+    presets:[{id:0,name:'Remove',enable:['0'],disable:['lost']},preset]};
+  const other={scopeId:'00',toggleableIdentifiers:['other-missing'],groups:[],presets:[],unknown:{n:3}};
+  doc.rawParams.extensions.quilvori_preset_ui={version:1,scopes:[other,current],vendor:true};
+  assert.equal(meta.read(doc).status,'valid');assert.ok(app.TAChatPresets.valid(doc));
+  const proposal=ai.validateResponse(revise,splitPlan,ai.projectRevise(doc,revision('split')));
+  const {next}=ai.applyReviseSplit(doc,0,{proposal}),before=JSON.stringify(next);
+  const issues=sync.auditReferences(next,0);
+  assert.ok(issues.every(i=>i.scopeId==='0' && i.field!=='order'));
+  assert.deepEqual([...new Set(issues.map(i=>i.reason))].sort(),['fixed','missing','unlisted']);
+  const cleaned=sync.cleanReferences(next,'0');
+  assert.equal(JSON.stringify(next),before);
+  assert.equal(JSON.stringify(cleaned.prompt_order),JSON.stringify(next.prompt_order));
+  const expected={...current,groups:[group],presets:[preset],toggleableIdentifiers:allowed};
+  assert.equal(JSON.stringify(cleaned.rawParams),JSON.stringify({...next.rawParams,extensions:{...next.rawParams.extensions,
+    quilvori_preset_ui:{version:1,scopes:[other,expected],vendor:true}}}));
+  assert.ok(app.TAChatPresets.valid(cleaned));assert.equal(sync.auditReferences(cleaned,0).length,0);
+  assert.throws(()=>meta.configure(cleaned,0,expected),{code:'chatPreset.'+conflict});
+  assert.ok(sync.auditReferences(cleaned).some(i=>i.scopeId==='00'));
+});
+
+test('EJS blocks and expressions must balance within each split message, outside comments and literals',async t=>{
+  const {doc,ai}=await fixture(t);
+  function split(original,...parts){
+    doc.prompts[0].content=original;
+    return ai.validateResponse(revise,{target:0,parts:parts.map(p=>part(p))},ai.projectRevise(doc,revision('split')));
+  }
+  for(const [left,right] of [
+    ['<% if (getvar("mode") === "combat") { %>\nHit hard.','<% } %>\nTalk soft.'],
+    ['<% if (a) { %>x<% } else { %>y','<% } %>'],
+    ['<% if (a) { %>x','<% } else { %>y<% } %>'],
+    ['<% rows.forEach(row => { %>text','<% }); %>'],
+    ['<% const items = [ %>','<% ]; %>'],['<% call( %>','<% ); %>'],
+    ['<% if (x) { /* } */ %>a','<% // {\n} %>b'],
+    ['<% if (x) { %><%= `outer } ${`inner ${x}`}` %>','<% } %>'],
+  ]){
+    const source=left+right;
+    assert.throws(()=>split(source,left,right),invalid,source);
+    assert.equal(split(source,source,'Next.').parts.length,2);
+  }
+  for(const literal of ['<%= getvar("a{b") %>',"<% const q = 'a]b'; %>",'<% // {\nconst a = 1; %>',
+    '<% /* [({ */ const text = `value } ${JSON.stringify({a: "}"})}`; %>',
+    '<%# {([ %>','<%% if (a) { %>','<% const q = "quoted \\"}"; %>']){
+    // Characters in a literal must not cancel an unrelated real delimiter.
+    const end='<% } %>';
+    assert.equal(split(literal+end,literal,end).parts.length,2,literal);
+    assert.equal(split(literal,literal,'Next').parts.length,2,literal);
+  }
+});
+
+test('EJS regex literals can match delimiters independently without hiding real control blocks or division',async t=>{
+  const {doc,ai}=await fixture(t);
+  function split(left,right){
+    doc.prompts[0].content=left+right;
+    return ai.validateResponse(revise,{target:'0',parts:[part(left),part(right)]},ai.projectRevise(doc,revision('split')));
+  }
+  for(const [open,close] of [['\\{','\\}'],['\\(','\\)'],['[\\[/]','[\\]/]']]){
+    assert.equal(split('<% const left=/'+open+'/; %>','<% const right=/'+close+'/; %>').parts.length,2);
+  }
+  assert.throws(()=>split('<% if (/["}]/.test(value)) { %>yes','<% } %>'),invalid);
+  assert.throws(()=>split('<% if (a / b / c >= 2) { %>yes','<% } %>'),invalid);
+  assert.equal(split('<% const x = a / (b + c); %>','<% const y = 2 / 3; %>').parts.length,2);
+});
+
+test('paired XML void names cannot be reopened in a later part to hide a torn tag',async t=>{
+  const {doc,ai}=await fixture(t);
+  for(const name of ['input','meta']){
+    const original='<'+name+'>one</'+name+'>';
+    doc.prompts[0].content=original;
+    const input=ai.projectRevise(doc,revision('split'));
+    const validate=(a,b)=>ai.validateResponse(revise,{target:0,parts:[part(a),part(b)]},input);
+    assert.throws(()=>validate('<'+name+'>one','<'+name+'>two</'+name+'>'),invalid);
+    assert.equal(validate(original,'More').parts.length,2);
+  }
+  doc.prompts[0].content='<input disabled><br>Text';
+  const input=ai.projectRevise(doc,revision('split'));
+  assert.equal(ai.validateResponse(revise,{target:0,parts:[part('<input disabled><br>'),part('Text')]},input).parts.length,2);
 });
 
 test('split rejects role drift, invalid shape, authority changes and private echoes before publication',async t=>{

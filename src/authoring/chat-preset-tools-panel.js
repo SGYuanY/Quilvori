@@ -13,8 +13,7 @@
     line.dataset.cpImpact=String(id);return line;
   }
   function reviewReferences(doc,host,shortcutScope){
-    const issues=compare.auditReferences(doc).filter(issue=>shortcutScope===undefined ||
-      issue.field!=='order' && core.sameId(issue.scopeId,shortcutScope));
+    const issues=compare.auditReferences(doc,shortcutScope);
     if(!issues.length)return next=>next;
     const reasons={missing:'提示块已删除',unlisted:'未编入此作用域',fixed:'标记或分隔条不可切换',scope:'作用域已删除'};
     const panel=el('section','cp-source stack',badge(t('chatPreset.referenceCount',{count:issues.length}),'warn'));
@@ -27,13 +26,7 @@
     host.append(panel);
     return next=>{
       if(!resolution.value)throw Error('请先确认如何处理失效引用。');
-      if(resolution.value!=='clean')return next;
-      const cleaned=compare.cleanReferences(next);
-      if(shortcutScope===undefined)return cleaned;
-      // Splitting a block can only invalidate shortcuts in its own scope.
-      // Do not commit unrelated order repairs or settings from other scopes.
-      const meta=root.TAChatPresetUIMeta;
-      return meta.configure(next,shortcutScope,meta.read(cleaned,shortcutScope).scope);
+      return resolution.value==='clean'?compare.cleanReferences(next,shortcutScope):next;
     };
   }
 

@@ -265,12 +265,14 @@ namespace TAChatPresetSync {
     ownerId?:Id;reason:'missing'|'unlisted'|'fixed'|'scope'};
   // A valid ST file can still contain references to deleted or retyped
   // definitions. Only prune known v1 fields, and only on explicit request.
-  function references(doc:Document,clean:boolean){
+  function references(doc:Document,clean:boolean,shortcutScope?:Id){
     check(valid(doc));
     const issues:Reference[]=[],result=clean?structuredClone(doc):doc;
     const byId=new Map(result.prompts.map(p=>[String(p.identifier),p]));
     const scopes=new Map(result.prompt_order.map(s=>[String(s.character_id),s]));
-    for(const row of result.prompt_order){
+    // A split reviews only existing shortcuts in one scope. Keep all order
+    // rows and unrelated scopes, even if they already have broken references.
+    if(shortcutScope===undefined)for(const row of result.prompt_order){
       const order=row.order.filter(({identifier})=>{
         if(byId.has(String(identifier)))return true;
         issues.push({scopeId:row.character_id,identifier,field:'order',reason:'missing'});
@@ -282,6 +284,7 @@ namespace TAChatPresetSync {
     if(config){
       const retained=config.scopes.filter(settings=>{
         const {scopeId}=settings,scope=scopes.get(String(scopeId));
+        if(shortcutScope!==undefined && (!scope || !sameId(scopeId,shortcutScope)))return true;
         if(!scope){
           issues.push({scopeId,field:'scope',reason:'scope'});
           return false;
@@ -314,10 +317,11 @@ namespace TAChatPresetSync {
       });
       if(clean)config.scopes=retained;
     }
+    if(clean && shortcutScope!==undefined)check(valid(result));
     return {result,issues};
   }
-  export const auditReferences=(doc:Document)=>references(doc,false).issues;
-  export const cleanReferences=(doc:Document)=>references(doc,true).result;
+  export const auditReferences=(doc:Document,shortcutScope?:Id)=>references(doc,false,shortcutScope).issues;
+  export const cleanReferences=(doc:Document,shortcutScope?:Id)=>references(doc,true,shortcutScope).result;
   export function merge(preview:ReturnType<typeof plan>,choices:Record<string,Side>={}){
     const {local,disk,policy,changes}=compare(preview.local,preview.disk,preview.base,preview.policy);
     const result=structuredClone(local),refs=anchors(local);

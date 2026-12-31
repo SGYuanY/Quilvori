@@ -203,7 +203,8 @@
       const title=(ops.isMarker(p)?markerName(p):p.name || String(id))+' · '+id;
       const reasons=[ops.isMarker(p) && '系统占位块',ops.isSeparator(p) && '分隔条',
         has(doc.meta.lockedIdentifiers,id) && '已锁定',has(doc.meta.noSendIdentifiers,id) && '不送模'].filter(Boolean);
-      const splitReason=!bound.resolve(id)?'未编入此作用域':!p.content?.trim()?'空白规则不可拆分':'';
+      const splitReason=!bound.resolve(id)?'未编入此作用域':!ai.canSplitRole(p.role)?'chatPreset.splitRole':
+        !p.content?.trim()?'空白规则不可拆分':'';
       const note=splitReason && !reasons.length?badge(t(splitReason),'soft'):null;
       const item=el('label','check',field,raw('span',title),note,
         ...reasons.map(key=>badge(t(key),key==='不送模'?'danger':key==='已锁定'?'warn':'soft')));
