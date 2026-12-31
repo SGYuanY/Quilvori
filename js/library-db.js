@@ -521,34 +521,139 @@
     if(key===undefined)throw conflict();
     return [prefix,key];
   };
-  const snapshotKey=row=>[...presetKey(presetVersions,row.presetId),row.id];
+  const presetMeta='chatPresetHistoryMeta',presetIds='chatPresetHistoryId',presetLatest='chatPresetHistoryLatest';
+  const ownerRange=(prefix,id,before)=>{
+    const start=presetKey(prefix,id);
+    return IDBKeyRange.bound(start,before ?? [...start,[]],false,!!before);
+  };
+  const sameKey=(a,b)=>Array.isArray(a) && Array.isArray(b) && a.length===b.length && a.every((v,i)=>v===b[i]);
   function clearPresetHistory(control){
-    control.delete(syncRange(presetVersions));
-    control.delete(syncRange(presetLimits));
+    for(const name of [presetVersions,presetLimits,presetMeta,presetIds,presetLatest])control.delete(syncRange(name));
   }
-  function restorePresetHistory(control,state){
+  function insertPresetSnapshot(control,row){
+    const history=root.TAChatPresetHistory,info=history.summary(row),key=history.metaKey(info);
+    control.add(row,info.bodyKey);
+    control.add(info,key);
+    control.add(info.bodyKey,presetKey(presetIds,row.id));
+    return key;
+  }
+  function restorePresetHistory(control,state,merge=false){
+    // A merge can retain the local undo target even when it imports a future timestamp.
+    const previous=merge?control.getAll(syncRange(presetLatest)):null;
     clearPresetHistory(control);
     if(!state)return;
     const {snapshots,limits}=root.TAChatPresetHistory.normalize(state);
-    for(const row of snapshots)control.add(row,snapshotKey(row));
+    const keys=new Map();
+    for(const row of snapshots){
+      const key=insertPresetSnapshot(control,row);
+      keys.set(key[3],key);
+      control.put(key,presetKey(presetLatest,row.presetId));
+    }
+    if(previous)previous.onsuccess=()=>{
+      for(const key of previous.result)if(sameKey(key,keys.get(key?.[3])))control.put(key,[presetLatest,key[1]]);
+    };
     for(const row of limits)control.add(row,presetKey(presetLimits,row.presetId));
   }
-  function editPresetHistory(control,change,done,abort){
-    // Read limits and rows under the same writer lock as the document change.
-    const versions=control.getAll(syncRange(presetVersions)),limits=control.getAll(syncRange(presetLimits));
-    limits.onsuccess=()=>{
-      try{
-        const before={version:1,snapshots:versions.result.map(row=>({...row,
-          value:root.TAChatPresets.stripLegacyCloudFields(row.value)})),limits:limits.result};
-        const next=root.TAChatPresetHistory.apply(before,change);
-        const kept=new Set(next.snapshots.map(row=>String(row.id)));
-        for(const row of before.snapshots)if(!kept.has(String(row.id)))control.delete(snapshotKey(row));
-        for(const row of change.snapshots)if(kept.has(String(row.id)))control.add(row,snapshotKey(row));
-        if(change.clear!==undefined)control.delete(presetKey(presetLimits,change.clear));
-        if(change.limit)control.put(change.limit,presetKey(presetLimits,change.limit.presetId));
-        done(next);
-      }catch(error){abort(error);}
+  async function reconcilePresetHistory(control){
+    // A works-only replacement keeps the separate history. Reconcile all
+    // previous owners, including those with orphaned summaries or pointers.
+    await ensurePresetIds(control);
+    const keys=await Promise.all([presetVersions,presetMeta,presetLatest].map(name=>request(control.getAllKeys(syncRange(name)))));
+    for(const id of new Set(keys.flat().map(key=>key[1])))await presetIndex(control,id);
+  }
+  // Older v7 clients only wrote bodies. Establish global uniqueness from keys
+  // alone, including owners whose history has never been opened on this client.
+  async function ensurePresetIds(control,audit=false){
+    if(!audit){
+      const [bodies,ids]=await Promise.all([presetVersions,presetIds].map(name=>request(control.count(syncRange(name)))));
+      if(bodies===ids)return;
+    }
+    // A legacy append with retention can replace a key without changing
+    // the count. Before allocating IDs audit the key sets, never the values.
+    const [keys,registered]=await Promise.all([presetVersions,presetIds].map(name=>request(control.getAllKeys(syncRange(name)))));
+    const stale=new Set(registered.map(key=>key[1])),seen=new Set();
+    for(const key of keys){
+      if(key.length!==3 || typeof key[1]!=='string' || !root.TAChatPresets.isId(key[2]) || seen.has(String(key[2])))throw conflict();
+      seen.add(String(key[2]));
+      if(!stale.delete(String(key[2])))control.add(key,presetKey(presetIds,key[2]));
+    }
+    for(const id of stale)control.delete([presetIds,id]);
+  }
+  function storedSnapshot(value,key){
+    const row=root.TAChatPresetHistory.validateSnapshot(value,true);
+    if(!sameKey(key,[...presetKey(presetVersions,row.presetId),row.id]))throw conflict();
+    return row;
+  }
+  // Inspect only the two key ranges for this owner. Never materialize an
+  // indexed body while opening a list, changing retention or appending a row.
+  async function presetIndex(control,id){
+    const [bodies,keys,latest,limit]=await Promise.all([
+      request(control.getAllKeys(ownerRange(presetVersions,id))),request(control.getAllKeys(ownerRange(presetMeta,id))),
+      request(control.get(presetKey(presetLatest,id))),request(control.get(presetKey(presetLimits,id)))]);
+    const history=root.TAChatPresetHistory,missing=new Map(),index=new Map();
+    if(limit!==undefined && !root.TAStore.sameId(history.validateLimit(limit).presetId,id))throw conflict();
+    for(const key of bodies){
+      if(key.length!==3 || !root.TAChatPresets.isId(key[2]) || missing.has(String(key[2])))throw conflict();
+      missing.set(String(key[2]),key);
+    }
+    for(const key of keys){
+      const bodyKey=missing.get(key[3]);
+      if(!bodyKey || key.length!==4){control.delete(key);continue;}
+      missing.delete(key[3]);
+      index.set(key[3],{key,bodyKey,time:key[2],id:bodyKey[2]});
+    }
+    for(const [name,bodyKey] of missing){
+      const row=storedSnapshot(await request(control.get(bodyKey)),bodyKey);
+      const info=history.summary(row),key=history.metaKey(info);
+      control.put(info,key);
+      index.set(name,{key,bodyKey,time:row.time,id:row.id});
+    }
+    const pointer=latest && sameKey(latest,index.get(latest[3])?.key)?latest:null;
+    if(latest!==undefined && !pointer)control.delete(presetKey(presetLatest,id));
+    return {index,pointer,keep:limit?.keep};
+  }
+  async function editPresetHistory(control,change){
+    const history=root.TAChatPresetHistory;
+    if(!Array.isArray(change.snapshots))throw conflict();
+    const owners=new Map(),fresh=new Set();
+    const include=id=>{
+      const key=presetKey(presetMeta,id)[1];
+      if(!owners.has(key))owners.set(key,[]);
+      return owners.get(key);
     };
+    if(change.clear!==undefined)include(change.clear);
+    if(change.limit)include(history.validateLimit(change.limit).presetId);
+    for(const row of change.snapshots){
+      include(history.validateSnapshot(row).presetId).push(row);
+      if(fresh.has(String(row.id)))throw conflict();
+      fresh.add(String(row.id));
+    }
+    await ensurePresetIds(control,fresh.size>0);
+    for(const [id,rows] of owners){
+      const lastKey=presetKey(presetLatest,id),limitKey=presetKey(presetLimits,id);
+      if(root.TAStore.sameId(id,change.clear)){
+        const keys=await request(control.getAllKeys(ownerRange(presetVersions,id)));
+        for(const key of keys)control.delete(presetKey(presetIds,key[2]));
+        for(const name of [presetVersions,presetMeta])control.delete(ownerRange(name,id));
+        control.delete(lastKey);control.delete(limitKey);
+      }
+      const {index,pointer,keep}=await presetIndex(control,id);
+      const limit=root.TAStore.sameId(id,change.limit?.presetId)?change.limit:null;
+      if(limit)control.put(limit,limitKey);
+      const priority=[];
+      for(const row of rows){
+        if((await request(control.getKey(presetKey(presetIds,row.id))))!==undefined)throw conflict();
+        const key=insertPresetSnapshot(control,row);
+        index.set(key[3],{key,bodyKey:[presetVersions,id,row.id],time:row.time,id:row.id});
+        priority.push(row.id);
+      }
+      if(rows.length)control.put(index.get(String(rows.at(-1).id)).key,lastKey);
+      else if(pointer)priority.push(pointer[3]);
+      const max=limit?.keep ?? keep;
+      if(max)for(const item of history.excess([...index.values()],max,priority)){
+        control.delete(item.key);control.delete(item.bodyKey);control.delete(presetKey(presetIds,item.id));
+      }
+    }
   }
   async function readPresetData(read){
     if(!activeDatabase)throw unavailable();
@@ -557,10 +662,19 @@
     if(headIdentity(head)!==owner || owner!==libraryIdentity || head?.seq!==currentRevision)throw staleRevision();
     return result;
   }
+  // Explicit full reads are for portable backup / validation. Never copy any
+  // derived indexes, local undo pointers or device bindings into the state.
+  async function presetBodies(control){
+    const rows=[];
+    await eachRecord(control,syncRange(presetVersions),(key,row)=>{
+      if(!sameKey(key,[...presetKey(presetVersions,row.presetId),row.id]))throw conflict();
+      rows.push(row);
+    });
+    return rows;
+  }
   function readChatPresetHistory(){
     return readPresetData(async control=>{
-      const [snapshots,limits]=await Promise.all([request(control.getAll(syncRange(presetVersions))),
-        request(control.getAll(syncRange(presetLimits)))]);
+      const [snapshots,limits]=await Promise.all([presetBodies(control),request(control.getAll(syncRange(presetLimits)))]);
       return root.TAChatPresetHistory.normalize({version:1,snapshots,limits},{stored:true});
     });
   }
@@ -580,9 +694,105 @@
       };
     }));
   }
-  async function updateChatPresetHistory(change){
+  // Page cursors and detail reads belong to one committed manuscript and
+  // work revision. Index-only repairs leave that logical revision unchanged.
+  function historyTransaction(mode,expected,operation){
+    const identity=libraryIdentity,seq=currentRevision,db=activeDatabase;
+    return enqueue(()=>new Promise((resolve,reject)=>{
+      const tx=db.transaction('library',mode),control=tx.objectStore('library');
+      let failure,result;
+      tx.onabort=()=>reject(storageError(failure || tx.error));
+      tx.oncomplete=()=>{
+        if(db!==activeDatabase || identity!==libraryIdentity || seq!==currentRevision)reject(staleRevision());
+        else resolve(result);
+      };
+      Promise.all([request(control.get(headKey)),request(control.get('workRevision'))]).then(async([head,token])=>{
+        const revision={identity,seq,workRevision:token ?? null};
+        if(db!==activeDatabase || identity!==libraryIdentity || currentRevision!==seq || head?.seq!==seq ||
+           headIdentity(head)!==identity || expected && (expected.identity!==identity || expected.seq!==seq ||
+             expected.workRevision!==revision.workRevision))throw staleRevision();
+        result=await operation(control,revision,tx);
+      }).catch(error=>{failure=error;try{tx.abort();}catch{/* Already aborted by IndexedDB. */}});
+    }));
+  }
+  function checkChatPresetRevision(revision){
+    return historyTransaction('readonly',revision,()=>{});
+  }
+  function summaryPage(control,id,before,size){
+    const history=root.TAChatPresetHistory,rows=[];
+    return new Promise((resolve,reject)=>{
+      const scan=control.openCursor(ownerRange(presetMeta,id,before),'prev');
+      scan.onerror=()=>reject(scan.error);
+      scan.onsuccess=()=>{
+        try{
+          const cursor=scan.result;
+          if(!cursor)return resolve({rows,next:null});
+          if(rows.length===size)return resolve({rows,next:history.metaKey(rows.at(-1))});
+          const item=history.validateSummary(cursor.value);
+          if(!sameKey(cursor.key,history.metaKey(item)))throw conflict();
+          rows.push(item);cursor.continue();
+        }catch(error){reject(error);}
+      };
+    });
+  }
+  async function presetReadback(control){
+    const ids=[],pointers=[],summaries=[];
+    const [keys]=await Promise.all([
+      request(control.getAllKeys(syncRange(presetMeta))),
+      eachRecord(control,syncRange(presetIds),(key,value)=>ids.push([key,value])),
+      eachRecord(control,syncRange(presetLatest),(key,value)=>pointers.push([key,value]))]);
+    for(const owner of new Set(keys.map(key=>key[1]))){
+      let before=null;
+      do{
+        const page=await summaryPage(control,owner,before,5);
+        summaries.push(...page.rows);before=page.next;
+      }while(before);
+    }
+    return {ids,pointers,summaries};
+  }
+  function readChatPresetPage(id,query){
+    const {before,size,revision}=root.TAChatPresetHistory.validateQuery(id,query);
+    return historyTransaction(before?'readonly':'readwrite',revision,async(control,current)=>{
+      let keep;
+      if(!before){
+        await ensurePresetIds(control);
+        ({keep}=await presetIndex(control,id));
+      }else keep=(await request(control.get(presetKey(presetLimits,id))))?.keep;
+      return {...await summaryPage(control,id,before,size),keep,revision:current};
+    });
+  }
+  async function loadPresetSnapshot(control,item){
+    const row=storedSnapshot(await request(control.get(item.bodyKey)),item.bodyKey);
+    if(row.time!==item.time || row.label!==item.label || row.reason!==item.reason)throw staleRevision();
+    return row;
+  }
+  function readChatPresetSnapshot(item,revision){
+    if(!revision)throw staleRevision();
+    const info=root.TAChatPresetHistory.validateSummary(structuredClone(item));
+    return historyTransaction('readonly',revision,control=>loadPresetSnapshot(control,info));
+  }
+  function latestChatPresetSnapshot(id){
+    return historyTransaction('readwrite',null,async control=>{
+      const latest=await request(control.get(presetKey(presetLatest,id)));
+      if(Array.isArray(latest) && latest.length===4 && latest[0]===presetMeta && latest[1]===root.TAStore.idKey(id)){
+        const item=await request(control.get(latest));
+        if(item && sameKey(latest,root.TAChatPresetHistory.metaKey(root.TAChatPresetHistory.validateSummary(item))) &&
+            await request(control.getKey(item.bodyKey)))return loadPresetSnapshot(control,item);
+      }
+      await ensurePresetIds(control);
+      const {pointer}=await presetIndex(control,id);
+      const item=pointer?root.TAChatPresetHistory.validateSummary(await request(control.get(pointer))):
+        (await summaryPage(control,id,null,1)).rows[0];
+      if(pointer && !sameKey(root.TAChatPresetHistory.metaKey(item),pointer))throw conflict();
+      return item?loadPresetSnapshot(control,item):null;
+    });
+  }
+  async function updateChatPresetHistory(change,revision){
     const patch=structuredClone(change);
-    return writePresetData((control,done,abort)=>editPresetHistory(control,patch,done,abort));
+    return historyTransaction('readwrite',revision,async(control,current,tx)=>{
+      await editPresetHistory(control,patch);
+      touchWork(tx);
+    });
   }
   async function readChatPresetSync(id){
     const key=presetKey(presetSync,id);
@@ -749,13 +959,15 @@
     if(withLibrary)names.push(records);
     if(includeSessions)names.push(sessions);
     const tx=db.transaction(names),ctrl=tx.objectStore('library'),policies=tx.objectStore('versionLimits');
-    const [head,token,drafts,versions,model,keys,limits,parts,files,history,presetRows,retention]=await Promise.all([
+    const verify=withLibrary && includeFiles && root.TAChatPresetHistory && root.TARecoveryVerification?.trackPresetIndex;
+    const [head,token,drafts,versions,model,keys,limits,parts,files,history,presetRows,retention,index]=await Promise.all([
       request(ctrl.get(headKey)),request(ctrl.get('workRevision')),request(tx.objectStore('drafts').getAll()),
       request(tx.objectStore('versions').getAll()),request(tx.objectStore('creationRecords').getAll()),
       request(policies.getAllKeys()),request(policies.getAll()),withLibrary?request(tx.objectStore(records).getAll()):null,
       includeFiles?syncData(ctrl,false):null,
       includeSessions?request(tx.objectStore(sessions).getAll()):null,
-      request(ctrl.getAll(syncRange(presetVersions))),request(ctrl.getAll(syncRange(presetLimits))),
+      presetBodies(ctrl),request(ctrl.getAll(syncRange(presetLimits))),
+      verify?presetReadback(ctrl).catch(()=>null):null,
     ]);
     if(!allowDetached && (head?.seq??0)!==expected)throw conflict();
     const work=root.TAWorkBackup.normalize({drafts,versions,records:model.filter(row=>!row.localRecovery),
@@ -763,6 +975,7 @@
       ...(history?{creationSessions:history.map(row=>sessionRow(row,headIdentity(head)))}:{}),limits:keys.map((key,i)=>{
       const [kind,id]=JSON.parse(key);return {kind,id,keep:limits[i]};
     })},{stored:true});
+    if(verify)verify(work,index);
     return {token:token??null,revision:head?.seq??0,state:work,library:withLibrary?unpack(parts):null,
       ...(files?{syncHints:(head?.seq??0)===expected?files.hints:[],boundWorks:files.boundWorks}:{})};
   }
@@ -791,7 +1004,7 @@
   }
   function restoreWork(tx,transfer,owner) {
     const history=root.TAHistory, state=transfer.data;
-    restorePresetHistory(tx.objectStore('library'),state.chatPresetHistory);
+    restorePresetHistory(tx.objectStore('library'),state.chatPresetHistory,transfer.mode==='merge');
     for(const name of ['drafts','creationRecords',...history.tables])tx.objectStore(name).clear();
     for(const row of state.drafts)tx.objectStore('drafts').add(row);
     for(const row of state.records)tx.objectStore('creationRecords').add(row);
@@ -918,6 +1131,7 @@
             if (draft) root.TAStudioDrafts.writeTo(tx.objectStore('drafts'),draft,abort);
             if (session) commitSession(tx,headIdentity(old),session,guard,abort);
             if (transfer) restoreWork(tx,transfer,identity);
+            else if(old && options.identity && !clear && root.TAChatPresetHistory)reconcilePresetHistory(control).catch(abort);
             if (detach) detachLocalSessions(tx,identity,!transfer,abort);
             if (clear) {
               clearPresetHistory(control);
@@ -928,7 +1142,7 @@
             else if (snapshots.length) history.append(tx,snapshots);
             if(chatPresetSnapshots.length){
               if(transfer || clear)throw conflict();
-              editPresetHistory(control,{snapshots:chatPresetSnapshots},()=>{},abort);
+              editPresetHistory(control,{snapshots:chatPresetSnapshots}).catch(abort);
             }
             if (clear || transfer || draft || session || snapshots.length || importSnapshots.length || chatPresetSnapshots.length)
               touchWork(tx,transfer?.epoch);
@@ -1212,6 +1426,7 @@
   root.TALibraryDB={start,workingState,readCommittedLibrary,previewBaseline,rehearse,rehearsalName,syncInventory,fileOwners,assertFileOwner,syncHints:async()=>(await syncInventory()).hints,
     listCreationSessions,getCreationSession,saveCreationSession,deleteCreationSession,clearArchivedCreationSessions,
     readChatPresetHistory,updateChatPresetHistory,readChatPresetSync,saveChatPresetSync,clearChatPresetSync:id=>saveChatPresetSync(id,null),
+    readChatPresetPage,readChatPresetSnapshot,latestChatPresetSnapshot,checkChatPresetRevision,
     reviewEdits,replacementGuard,assertCurrent,touchWork,enqueueDraftWrite,workBinding,worldBinding:id=>workBinding('worldBooks',id),database:()=>activeDatabase,revision:()=>currentRevision,clearEpoch:()=>clearEpoch,
     identity:()=>activeDatabase?libraryIdentity:root.TAStore.legacyIdentity()};
 })(globalThis);

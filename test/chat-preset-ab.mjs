@@ -217,6 +217,38 @@ test('independent immutable A/B snapshots compare two presets, two scopes, legac
   assert.match(JSON.stringify(ab.compareSides(a,other({presetId:0}),msg).b.modelMessages),/Changed/);
 });
 
+test('native sampling only probes its own allowed scalars and keeps frozen A/B inputs small',()=>{
+  const doc=preset([prompt(0,'Before'),marker('chatHistory')]);
+  const huge='z'.repeat(3*1024**2);
+  const params={temperature:1.5,top_p:0.5,top_a:0,min_p:0.2,repetition_penalty:1.1,seed:0,top_k:10,
+    openai_max_context:8096,openai_max_tokens:800,stream_openai:true,frequency_penalty:0,presence_penalty:0};
+  const raw={...params,extensions:{script:huge},new_chat_prompt:huge,api_key:'sensitive'};
+  doc.rawParams=new Proxy(raw,{
+    ownKeys(){throw Error('enumerated rawParams');},
+    get(o,k){assert.ok(Object.hasOwn(params,k),'unexpected read '+String(k));return o[k];},
+  });
+  const rows=support(doc,'chat','deepseek').rows;
+  assert.deepEqual(plain(rows.map(r=>r.key)).sort(),Object.keys(params).sort());
+  for(const key of ['top_a','min_p','repetition_penalty','seed','stream_openai'])
+    assert.equal(rows.find(r=>r.key===key).status,'saved-inactive');
+  const lib={characters:[actor(note('Note'))],worldBooks:[],chatPresets:[doc]};
+  const selection={cardId:'0',presetKind:'native',presetId:0,scopeId:'0',protocol:'chat'};
+  const a=ab.captureSideSnapshot(lib,selection);
+  assert.deepEqual(plain(a.chatPreset.rawParams),params);
+  assert.ok(core.valid(a.chatPreset) && Object.isFrozen(a.chatPreset.rawParams) && Object.isFrozen(a.chatPreset.prompt_order[0].order));
+  assert.equal(support(a.chatPreset,'anthropic').wireSampling.temperature,1);
+  assert.equal(support(a.chatPreset,'gemini').wireSampling.topK,10);
+  raw.top_p=0.9;doc.prompts[0].content='After';
+  const b=ab.captureSideSnapshot(lib,selection);
+  const compared=ab.compareSides(a,b,'Hello');
+  assert.equal(compared.a.sampling.top_p,0.5);assert.equal(compared.b.sampling.top_p,0.9);
+  assert.match(JSON.stringify(compared.a.modelMessages),/Before/);assert.match(JSON.stringify(compared.b.modelMessages),/After/);
+  assert.ok(JSON.stringify([a,b,compared.samplingDiff]).length<50000);
+  const invalid=Object.assign(Object.create({seed:42}),{top_p:[],top_k:{},temperature:NaN,
+    presence_penalty:Infinity,min_p:'-----BEGIN PRIVATE KEY-----',openai_max_tokens:huge});
+  assert.deepEqual(plain(support({rawParams:invalid},'chat').rows),[]);
+});
+
 const messages=[{role:'user',content:'Hello'}],provider=app.TAModelProviders;
 const params={rawParams:{temperature:1.5,top_p:0.8,top_k:43,seed:0,presence_penalty:0.5,frequency_penalty:-1,
   min_p:0.2,openai_max_tokens:9999,api_key:'sensitive',headers:{token:'sensitive'}}};

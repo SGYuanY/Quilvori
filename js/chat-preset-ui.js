@@ -3,6 +3,16 @@
   if(!root.TAI18n)return;
   const languages=['zh','en','ja','ru','ko','th'];
   const phrases={
+    '加载更多':['加载更多','Load more','さらに読み込む','Загрузить ещё','더 불러오기','โหลดเพิ่ม'],
+    '正在读取快照…':['正在读取快照…','Loading snapshot…','スナップショットを読み込んでいます…','Загрузка снимка…','스냅샷 불러오는 중…','กำลังโหลดสแนปช็อต…'],
+    '扩展字段':['扩展字段','Extension fields','拡張フィールド','Поля расширений','확장 필드','ช่องส่วนขยาย'],
+    '已新增':['已新增','Added','追加','Добавлено','추가됨','เพิ่มแล้ว'],
+    '已移除':['已移除','Removed','削除','Удалено','삭제됨','นำออกแล้ว'],
+    '已修改':['已修改','Changed','変更','Изменено','변경됨','แก้ไขแล้ว'],
+    '未变化':['未变化','Unchanged','変更なし','Без изменений','변경 없음','ไม่เปลี่ยนแปลง'],
+    '导出此版本的预设':['导出此版本的预设','Export this preset version','この版のプリセットを書き出す','Экспортировать эту версию пресета','이 버전의 프리셋 내보내기','ส่งออกพรีเซ็ตเวอร์ชันนี้'],
+    '预览已截短。导出不受预览长度限制。':['预览已截短。导出不受预览长度限制。','Preview shortened. This length limit only applies to the preview.','プレビューは一部のみです。書き出しにはこの文字数制限は適用されません。','Предпросмотр сокращён. Это ограничение длины не действует при экспорте.','미리보기가 잘렸습니다. 내보낼 때는 이 길이 제한이 적용되지 않습니다.','แสดงตัวอย่างเพียงบางส่วน การส่งออกไม่จำกัดความยาวตามตัวอย่าง'],
+    'chatPreset.structureSize':['{blocks} 个提示块 · {scopes} 个作用域','Prompts · {blocks} / Scopes · {scopes}','プロンプト {blocks} 件 · 適用範囲 {scopes} 件','Блоки · {blocks} / Области · {scopes}','프롬프트 {blocks}개 · 범위 {scopes}개','บล็อกพรอมต์ {blocks} รายการ · ขอบเขต {scopes} รายการ'],
     '私密块已重新定位。请核对新位置和磁盘变更，再选择保留哪个版本。':["私密块已重新定位。请核对新位置和磁盘变更，再选择保留哪个版本。","The private block has moved. Check its new position and the changes on disk, then choose which version to keep.","非公開ブロックの位置が変わりました。新しい位置とディスク上の変更を確認し、保持する版を選んでください。","Приватный блок перемещён. Проверьте его новое положение и изменения на диске, затем выберите версию для сохранения.","비공개 블록의 위치가 바뀌었습니다. 새 위치와 디스크의 변경 사항을 확인한 뒤 유지할 버전을 선택하세요.","ย้ายบล็อกส่วนตัวแล้ว ตรวจสอบตำแหน่งใหม่และการเปลี่ยนแปลงบนดิสก์ แล้วเลือกฉบับที่จะเก็บ"],
     '采用磁盘可能丢失本地导出时排除的字段，请确认保留哪个版本。':['采用磁盘可能丢失本地导出时排除的字段，请确认保留哪个版本。','Using the disk copy may discard fields omitted from export. Choose which version to keep.','ディスク版を使うと、出力時に除外した項目が失われる可能性があります。保持する版を選んでください。','При выборе версии с диска могут потеряться поля, исключённые при экспорте. Выберите версию для сохранения.','디스크 버전을 사용하면 내보낼 때 제외한 필드가 사라질 수 있습니다. 유지할 버전을 선택하세요.','หากใช้ฉบับบนดิสก์ ช่องที่ตัดออกตอนส่งออกอาจหายไป โปรดเลือกฉบับที่จะเก็บ'],
     '酒馆助手脚本':["酒馆助手脚本","Tavern Helper script","Tavern Helper スクリプト","Скрипт Tavern Helper","Tavern Helper 스크립트","สคริปต์ Tavern Helper"],
@@ -414,10 +424,94 @@
     if(warnings.length)block.append(info('请核对以下未匹配或保留字段'),raw('pre',warnings.join('\n')));
     return block;
   }
-  function diff(before,after){
-    const text=v=>v===undefined?'—':typeof v==='string'?v:JSON.stringify(v,null,2);
-    return group(el('div','cp-diff',info('修改前'),raw('pre',text(before))),
-      el('div','cp-diff',info('修改后'),raw('pre',text(after))));
+  const previewLimit=16384;
+  // Stop at the display budget, even for a single multi-megabyte string.
+  // This is a text preview only. Downloads always use the original document.
+  function rawPreview(value){
+    const view=el('details','cp-raw-json',el('summary',null,t('查看原始 JSON 数据')));
+    view.ontoggle=()=>{
+      if(!view.open || view.children.length>1)return;
+      let out='';
+      const quote=s=>JSON.stringify(s.slice(0,previewLimit+1));
+      function write(item,indent){
+        if(out.length>previewLimit)return;
+        if(item===null || typeof item!=='object'){
+          out+=typeof item==='string'?quote(item):String(item);return;
+        }
+        const array=Array.isArray(item),pad=indent+'  ';
+        out+=array?'[':'{';
+        let first=true;
+        for(const key in item){
+          if(!Object.hasOwn(item,key))continue;
+          out+=(first?'':',')+'\n'+pad;
+          if(!array)out+=quote(key)+': ';
+          write(item[key],pad);first=false;
+          if(out.length>previewLimit)return;
+        }
+        if(!first)out+='\n'+indent;
+        out+=array?']':'}';
+      }
+      write(value,'');
+      const clipped=out.length>previewLimit;
+      view.append(raw('pre',clipped?out.slice(0,previewLimit).replace(/[\uD800-\uDBFF]$/,'')+'…':out));
+      if(clipped)view.append(info('预览已截短。导出不受预览长度限制。'));
+    };
+    return view;
+  }
+  function structureSummary(value){
+    return info('chatPreset.structureSize',{blocks:value.prompts.length,scopes:value.prompt_order?.length ?? 0});
+  }
+  function extensionSummary(before,after,compare=true){
+    const fields=value=>value && typeof value==='object' && !Array.isArray(value)?value:{};
+    const left=fields(before),right=fields(after);
+    const entries=[...new Set([...Object.keys(left),...Object.keys(right)])].map(key=>{
+      const a=Object.hasOwn(left,key),b=Object.hasOwn(right,key);
+      const status=!compare?'':!a?'added':!b?'removed':sameValue(left[key],right[key])?'same':'changed';
+      const bytes=a?history.jsonBytes(left[key]):null,next=status==='same'?bytes:b?history.jsonBytes(right[key]):null;
+      return {key,status,bytes,next};
+    });
+    if(!entries.length)return null;
+    entries.sort((a,b)=>Number(a.status==='same')-Number(b.status==='same') ||
+      Math.max(b.bytes,b.next)-Math.max(a.bytes,a.next));
+    const list=el('section','cp-extension-summary',el('strong',null,t('扩展字段')));
+    const kinds={added:'已新增',removed:'已移除',changed:'已修改',same:'未变化'};
+    const size=bytes=>bytes===null?'—':t('chatPreset.bytes',{bytes});
+    let start=0;
+    const more=action('more-fields','加载更多',draw);
+    function draw(){
+      more.remove();
+      for(const {key,status,bytes,next} of entries.slice(start,start+20)){
+        const line=el('div','cp-extension-field',raw('code',key),
+          status?badge(t(kinds[status]),status==='same'?'soft':'warn'):null,
+          el('span',null,compare?size(bytes)+' → '+size(next):size(next)));
+        line.dataset.cpExtension=key;line.dataset.change=status;list.append(line);
+      }
+      start+=20;
+      if(start<entries.length)list.append(more);
+    }
+    draw();return list;
+  }
+  function diff(before,after,{extensions=false,native=false,base,downloads=[]}={}){
+    const versions=[['修改前',before],['修改后',after]];
+    if(base!==undefined)versions.push(['共同基线',base]);
+    const sizes=versions.map(([,v])=>v===undefined || extensions?0:history.jsonBytes(v));
+    const large=extensions || sizes.some(bytes=>bytes>previewLimit);
+    if(!large){
+      const text=v=>v===undefined?'—':typeof v==='string'?v:JSON.stringify(v,null,2);
+      return group(...versions.map(([title,v])=>el('div','cp-diff',info(title),raw('pre',text(v)))));
+    }
+    const summary=extensions?extensionSummary(before,after):native?extensionSummary(before?.extensions,after?.extensions):null;
+    return el('div','stack',summary,group(...versions.map(([title,v],i)=>{
+      const side=el('div','cp-diff',info(title));
+      if(v===undefined)side.append('—');
+      else{
+        if(native)side.append(structureSummary(v));
+        if(!extensions || i===2)side.append(info('chatPreset.bytes',{bytes:extensions?history.jsonBytes(v):sizes[i]}));
+        side.append(rawPreview(v));
+        if(downloads[i])side.append(action('download-version','导出此版本的预设',downloads[i]));
+      }
+      return side;
+    })));
   }
   const drafts=new Map();
   let library,selected,feedback,queued,view='shelf',mode='easy',shelfQuery='';
@@ -526,46 +620,86 @@
   }
   function download(doc,verify=()=>{}){
     const identity=owner(),controls=exportControls(doc);
-    const send=()=>{
+    const send=async()=>{
+      await verify();
       if(identity!==owner())throw Error('chatPreset.stale');
-      verify();
       const data=core.exportNativePreset(doc,controls.options());
       ui().downloadJson(ui().safeName(doc.name)+'.json',data);
     };
     if(controls.panel.hidden)return send();
     const box=modal('导出 ST JSON','export',doc.name);
-    box.body.append(controls.panel,el('div','cp-dialog-foot',box.button('export-confirm','确认导出',()=>{
-      send();box.close();
+    box.body.append(controls.panel,el('div','cp-dialog-foot',box.button('export-confirm','确认导出',async()=>{
+      await send();box.close();
     },true)));
   }
+  function protectedCopy(value,current){
+    // Current privacy flags cover older snapshots and disk versions too.
+    const ids=value.meta.noSendIdentifiers.slice();
+    for(const id of current.meta.noSendIdentifiers)if(prompt(value,id) && !has(ids,id))ids.push(id);
+    return {...value,meta:{...value.meta,noSendIdentifiers:ids}};
+  }
+  function versionItem(item,revision,ctx,box){
+    const summary=el('summary',null,raw('span',new Date(item.time).toLocaleString()+' · '+item.reason+' · '+item.label),
+      badge(t('chatPreset.bytes',{bytes:item.bytes}),'soft'));
+    const content=el('div','stack'),details=el('details','cp-version',summary,content);
+    details.dataset.cpSnapshot=String(item.id);
+    let generation=0;
+    details.ontoggle=async()=>{
+      const ticket=++generation;
+      if(!details.open){content.replaceChildren();return;}
+      content.replaceChildren(info('正在读取快照…'));
+      try{
+        const {value}=await history.load(item,revision);
+        if(box.signal.aborted || ticket!==generation || !details.open)return;
+        ctx.guard();
+        const data={...value.rawParams,prompts:value.prompts,prompt_order:value.prompt_order};
+        const verify=async()=>{await history.checkRevision(revision);ctx.guard();};
+        content.replaceChildren(structureSummary(value));
+        const extensions=extensionSummary(null,data.extensions,false);
+        if(extensions)content.append(extensions);
+        content.append(rawPreview(data),el('div','cp-dialog-foot',
+          box.button('snapshot-export','导出 ST JSON',()=>download(protectedCopy(value,ctx.doc),verify)),
+          box.button('restore','恢复预设快照',async()=>{
+            await verify();box.signal.throwIfAborted();
+            await ctx.commit(value,'恢复预设快照');box.close();
+          })));
+      }catch(error){
+        if(!box.signal.aborted && ticket===generation)content.replaceChildren(el('p','help',textError(error)));
+      }
+    };
+    return details;
+  }
   async function versions(ctx,undo=false){
-    const {doc,identity,commit}=ctx;
-    const state=await history.read();guard(doc,identity);
-    const rows=state.snapshots.filter(r=>same(r.presetId,doc.id)).reverse();
+    const {doc}=ctx;
     if(undo){
-      if(!rows.length)throw Error('暂无预设快照');
-      return commit(rows[0].value,'恢复预设快照');
+      const recent=await history.latest(doc.id);
+      ctx.guard();
+      if(!recent)throw Error('暂无预设快照');
+      return ctx.commit(recent.value,'恢复预设快照');
     }
-    const box=modal('快照历史','history',doc.name),limit=input('limit',state.limits.find(r=>same(r.presetId,doc.id))?.keep ?? '','number');
+    const first=await history.page(doc.id);ctx.guard();
+    const {revision}=first,box=modal('快照历史','history',doc.name),limit=input('limit',first.keep ?? '','number');
     limit.min=1;limit.step=1;
     box.body.append(row(label('保留快照数',limit),box.button('limit','保存上限',async()=>{
-      guard(doc,identity);
+      ctx.guard();
       if(!Number.isSafeInteger(limit.valueAsNumber) || limit.valueAsNumber<1)throw Error('chatPreset.invalid');
-      await history.setLimit(doc.id,limit.valueAsNumber);box.close();await versions(ctx);
+      await history.setLimit(doc.id,limit.valueAsNumber,revision);
+      if(!box.signal.aborted){box.close();await versions(ctx);}
     })),info('降低上限会移除较早的快照。'));
-    if(!rows.length)box.body.append(info('暂无预设快照'));
-    for(const item of rows){
-      const details=el('details','cp-version',raw('summary',new Date(item.time).toLocaleString()+' · '+item.reason+' · '+item.label));
-      details.append(raw('pre',JSON.stringify(core.exportNativePreset(item.value,{includePrivate:true}),null,2)),
-        box.button('snapshot-export','导出 ST JSON',()=>{
-          // The current privacy flag must also protect older, unmarked snapshots.
-          const copy=structuredClone(item.value),ids=copy.meta.noSendIdentifiers;
-          for(const id of doc.meta.noSendIdentifiers)if(prompt(copy,id) && !has(ids,id))ids.push(id);
-          download(copy,ctx.guard);
-        }),
-        el('div','cp-dialog-foot',box.button('restore','恢复预设快照',async()=>{await commit(item.value,'恢复预设快照');box.close();})));
-      box.body.append(details);
+    let before;
+    const more=box.button('more-history','加载更多',async()=>{
+      const page=await history.page(doc.id,{before,revision});
+      if(box.signal.aborted)return;
+      ctx.guard();append(page);
+    });
+    function append(page){
+      more.remove();
+      for(const item of page.rows)box.body.append(versionItem(item,revision,ctx,box));
+      before=page.next;
+      if(before)box.body.append(more);
     }
+    if(!first.rows.length)box.body.append(info('暂无预设快照'));
+    append(first);
   }
   const coreParams=[
     ['temperature','温度','越高文笔越放飞，越低越稳重'],
@@ -1079,12 +1213,12 @@
     }else if(queued)pane.append(info('请先保存或放弃编辑。'));
   }
   root.TAChatPresetPanel={render,fromFragment,helpers:{el,raw,row,group,label,input,menu,check,info,badge,action,modal,pick,report,diff,
-    t,ui,lib,owner,has,toggle,prompt,scope,find,download,exportControls,sameValue,roleText,scopeLabel,markerName}};
+    t,ui,lib,owner,has,toggle,prompt,scope,find,download,protectedCopy,exportControls,sameValue,roleText,scopeLabel,markerName}};
 })(globalThis);
 (function(root){
   'use strict';
   const core=root.TAChatPresets,ops=root.TAChatPresetStitch,compare=root.TAChatPresetSync;
-  const {el,raw,row,group,label,input,menu,info,badge,modal,pick,report,diff,t,ui,lib,has,toggle,prompt,scope,download,exportControls,sameValue,roleText,scopeLabel,markerName}=
+  const {el,raw,row,group,label,input,menu,info,badge,modal,pick,report,diff,t,ui,lib,has,toggle,prompt,scope,download,protectedCopy,exportControls,sameValue,roleText,scopeLabel,markerName}=
     root.TAChatPresetPanel.helpers;
   const titleOf=p=>ops.isMarker(p)?markerName(p):(p.name || String(p.identifier));
   const titleId=p=>titleOf(p)+' · '+p.identifier;
@@ -1372,6 +1506,28 @@
     if(!result?.ok)throw Error(errors[result?.code] || 'chatPreset.invalid');
     return result;
   }
+  function comparison(local,disk,base,policy){
+    // For already validated, unfiltered documents, extensions is one atomic
+    // field. Preserve exact three-way equality without serializing its payload
+    // into the preview. Any privacy projection needs the original text.
+    const sources=[local,disk,base];
+    if(policy?.stripScripts || sources.some(doc=>doc?.meta.noSendIdentifiers.length) ||
+        !sources.some(doc=>doc && Object.hasOwn(doc.rawParams,'extensions')))
+      return compare.plan(local,disk,base,policy);
+    const values=[];
+    const compact=sources.map(doc=>{
+      if(!doc || !Object.hasOwn(doc.rawParams,'extensions'))return doc;
+      const value=doc.rawParams.extensions;
+      let index=values.findIndex(item=>sameValue(item,value));
+      if(index<0)index=values.push(value)-1;
+      return {...doc,rawParams:{...doc.rawParams,extensions:index}};
+    });
+    const preview=compare.plan(...compact,policy);
+    const change=preview.changes.find(c=>c.key==='rawParams/extensions');
+    if(change)Object.assign(change,{local:local.rawParams.extensions,disk:disk.rawParams.extensions,base:base?.rawParams.extensions});
+    // The core re-plans against full documents before applying any selection.
+    return {...preview,local,disk,base};
+  }
   async function sync(ctx){
     const {doc,identity}=ctx,db=root.TALibraryDB,bridge=root.nijanDesktop;
     let binding=db.database()?await db.readChatPresetSync(doc.id):null;
@@ -1387,11 +1543,12 @@
     }
     function differences(disk,base,stripped,verify,prior){
       ctx.guard();
-      const preview=compare.plan(doc,disk,base,prior ?? undefined),choices=Object.create(null);
+      const preview=comparison(doc,disk,base,prior ?? undefined),choices=Object.create(null);
       const changes=el('div','stack'),summary=info('chatPreset.changes',{count:preview.changes.length});
       work.replaceChildren(report(stripped),summary,changes);
       const labels={rawParams:'采样与上下文',prompts:'提示块',prompt_order:'作用域顺序'};
       const sides={local:'本地变更',disk:'磁盘变更',conflict:'两侧冲突'};
+      const downloads=[doc,disk,base].map(source=>source && (()=>download(protectedCopy(source,doc),ctx.guard)));
       for(const [section,title] of Object.entries(labels)){
         const rows=preview.changes.filter(c=>c.section===section);
         if(!rows.length)continue;
@@ -1407,8 +1564,7 @@
           choice.onchange=()=>{choices[key]=choice.value;};
           const detail=el('details','cp-version',el('summary',null,
             badge(t(sides[kind]),kind==='conflict'?'danger':kind==='disk'?'warn':'ok'),' ',raw('strong',id)),
-            diff(change.local,change.disk));
-          if(change.base!==undefined)detail.append(info('共同基线'),raw('pre',JSON.stringify(change.base,null,2)));
+            diff(change.local,change.disk,{extensions:key==='rawParams/extensions',base:change.base,downloads}));
           if(protection)changes.append(info(protection==='anchor'?'私密块原位置已失效，请保留本地或重新定位后比对。':
             protection==='relocated'?'私密块已重新定位。请核对新位置和磁盘变更，再选择保留哪个版本。':
             protection==='omitted'?'采用磁盘可能丢失本地导出时排除的字段，请确认保留哪个版本。':
@@ -1500,7 +1656,10 @@
         const plan=checked(await bridge.stSyncPlanNativePreset(location,payload));
         box.signal.throwIfAborted();
         preview.replaceChildren(info('仅写入此预设，覆盖时保留酒馆本机连接设置。'),report(read?.stripped || []),
-          diff(read?.preset,preset),el('div','cp-dialog-foot',box.button('write','确认写入酒馆',async()=>{
+          diff(read?.preset,preset,{native:true,downloads:[
+            ()=>download(protectedCopy(core.importNativePreset(read.preset).preset,doc),ctx.guard),
+            ()=>{ctx.guard();ui().downloadJson(file,preset);},
+          ]}),el('div','cp-dialog-foot',box.button('write','确认写入酒馆',async()=>{
             ctx.guard();
             if(!preview.isConnected || target!==location || !sameValue(controls.options(),options))throw Error('chatPreset.stale');
             const result=checked(await bridge.stSyncApplyNativePreset(location,payload,{revision:plan.revision}));

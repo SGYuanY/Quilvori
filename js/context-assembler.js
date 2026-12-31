@@ -93,15 +93,30 @@ var TAChatPresetAssembly;
             return !model.maxOutputTokens || model.maxOutputTokens > 1024;
         return ['chat', 'responses'].includes(protocol) && ['openai', 'azure', 'deepseek'].includes(provider);
     }
+    // Never enumerate a native preset's raw settings. Unknown keys may hold
+    // multi-megabyte scripts or device configuration.
+    const samplingKeys = ['temperature', 'top_p', 'top_k', 'top_a', 'min_p', 'presence_penalty', 'frequency_penalty',
+        'repetition_penalty', 'openai_max_context', 'openai_max_tokens', 'seed', 'stream_openai'];
+    function samplingParams(raw) {
+        const params = {};
+        for (const key of samplingKeys) {
+            if (!Object.hasOwn(raw, key))
+                continue;
+            const value = raw[key];
+            if (value === null || typeof value === 'boolean' || typeof value === 'number' && Number.isFinite(value) ||
+                typeof value === 'string' && value.length <= 128 && !TAChatPresets.hasSensitiveData(value))
+                params[key] = value;
+        }
+        return params;
+    }
+    TAChatPresetAssembly.samplingParams = samplingParams;
     function resolveSamplingSupport(preset, protocol, providerId, modelConfig = {}) {
         const requested = protocol ?? modelConfig.protocol ?? 'chat';
         const wire = requested === 'auto' ? 'responses' : requested;
         const provider = providerId ?? modelConfig.providerId ?? '';
         const rules = Object.hasOwn(matrix, wire) ? matrix[wire] : {};
-        const raw = preset?.rawParams ?? {};
-        const sanitized = preset ? TAChatPresets.stripSensitiveFields(raw).sanitized : {};
         const rows = [], wireSampling = {};
-        for (const [key, savedValue] of Object.entries(sanitized)) {
+        for (const [key, savedValue] of Object.entries(samplingParams(preset?.rawParams ?? {}))) {
             const rule = Object.hasOwn(rules, key) ? rules[key] : undefined;
             const row = { key, savedValue, wireField: rule?.[0] ?? null, wireValue: null,
                 status: 'saved-inactive', reasonKey: 'sampling.unsupported' };

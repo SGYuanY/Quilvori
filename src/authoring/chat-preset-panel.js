@@ -134,10 +134,94 @@
     if(warnings.length)block.append(info('请核对以下未匹配或保留字段'),raw('pre',warnings.join('\n')));
     return block;
   }
-  function diff(before,after){
-    const text=v=>v===undefined?'—':typeof v==='string'?v:JSON.stringify(v,null,2);
-    return group(el('div','cp-diff',info('修改前'),raw('pre',text(before))),
-      el('div','cp-diff',info('修改后'),raw('pre',text(after))));
+  const previewLimit=16384;
+  // Stop at the display budget, even for a single multi-megabyte string.
+  // This is a text preview only. Downloads always use the original document.
+  function rawPreview(value){
+    const view=el('details','cp-raw-json',el('summary',null,t('查看原始 JSON 数据')));
+    view.ontoggle=()=>{
+      if(!view.open || view.children.length>1)return;
+      let out='';
+      const quote=s=>JSON.stringify(s.slice(0,previewLimit+1));
+      function write(item,indent){
+        if(out.length>previewLimit)return;
+        if(item===null || typeof item!=='object'){
+          out+=typeof item==='string'?quote(item):String(item);return;
+        }
+        const array=Array.isArray(item),pad=indent+'  ';
+        out+=array?'[':'{';
+        let first=true;
+        for(const key in item){
+          if(!Object.hasOwn(item,key))continue;
+          out+=(first?'':',')+'\n'+pad;
+          if(!array)out+=quote(key)+': ';
+          write(item[key],pad);first=false;
+          if(out.length>previewLimit)return;
+        }
+        if(!first)out+='\n'+indent;
+        out+=array?']':'}';
+      }
+      write(value,'');
+      const clipped=out.length>previewLimit;
+      view.append(raw('pre',clipped?out.slice(0,previewLimit).replace(/[\uD800-\uDBFF]$/,'')+'…':out));
+      if(clipped)view.append(info('预览已截短。导出不受预览长度限制。'));
+    };
+    return view;
+  }
+  function structureSummary(value){
+    return info('chatPreset.structureSize',{blocks:value.prompts.length,scopes:value.prompt_order?.length ?? 0});
+  }
+  function extensionSummary(before,after,compare=true){
+    const fields=value=>value && typeof value==='object' && !Array.isArray(value)?value:{};
+    const left=fields(before),right=fields(after);
+    const entries=[...new Set([...Object.keys(left),...Object.keys(right)])].map(key=>{
+      const a=Object.hasOwn(left,key),b=Object.hasOwn(right,key);
+      const status=!compare?'':!a?'added':!b?'removed':sameValue(left[key],right[key])?'same':'changed';
+      const bytes=a?history.jsonBytes(left[key]):null,next=status==='same'?bytes:b?history.jsonBytes(right[key]):null;
+      return {key,status,bytes,next};
+    });
+    if(!entries.length)return null;
+    entries.sort((a,b)=>Number(a.status==='same')-Number(b.status==='same') ||
+      Math.max(b.bytes,b.next)-Math.max(a.bytes,a.next));
+    const list=el('section','cp-extension-summary',el('strong',null,t('扩展字段')));
+    const kinds={added:'已新增',removed:'已移除',changed:'已修改',same:'未变化'};
+    const size=bytes=>bytes===null?'—':t('chatPreset.bytes',{bytes});
+    let start=0;
+    const more=action('more-fields','加载更多',draw);
+    function draw(){
+      more.remove();
+      for(const {key,status,bytes,next} of entries.slice(start,start+20)){
+        const line=el('div','cp-extension-field',raw('code',key),
+          status?badge(t(kinds[status]),status==='same'?'soft':'warn'):null,
+          el('span',null,compare?size(bytes)+' → '+size(next):size(next)));
+        line.dataset.cpExtension=key;line.dataset.change=status;list.append(line);
+      }
+      start+=20;
+      if(start<entries.length)list.append(more);
+    }
+    draw();return list;
+  }
+  function diff(before,after,{extensions=false,native=false,base,downloads=[]}={}){
+    const versions=[['修改前',before],['修改后',after]];
+    if(base!==undefined)versions.push(['共同基线',base]);
+    const sizes=versions.map(([,v])=>v===undefined || extensions?0:history.jsonBytes(v));
+    const large=extensions || sizes.some(bytes=>bytes>previewLimit);
+    if(!large){
+      const text=v=>v===undefined?'—':typeof v==='string'?v:JSON.stringify(v,null,2);
+      return group(...versions.map(([title,v])=>el('div','cp-diff',info(title),raw('pre',text(v)))));
+    }
+    const summary=extensions?extensionSummary(before,after):native?extensionSummary(before?.extensions,after?.extensions):null;
+    return el('div','stack',summary,group(...versions.map(([title,v],i)=>{
+      const side=el('div','cp-diff',info(title));
+      if(v===undefined)side.append('—');
+      else{
+        if(native)side.append(structureSummary(v));
+        if(!extensions || i===2)side.append(info('chatPreset.bytes',{bytes:extensions?history.jsonBytes(v):sizes[i]}));
+        side.append(rawPreview(v));
+        if(downloads[i])side.append(action('download-version','导出此版本的预设',downloads[i]));
+      }
+      return side;
+    })));
   }
   const drafts=new Map();
   let library,selected,feedback,queued,view='shelf',mode='easy',shelfQuery='';
@@ -246,46 +330,86 @@
   }
   function download(doc,verify=()=>{}){
     const identity=owner(),controls=exportControls(doc);
-    const send=()=>{
+    const send=async()=>{
+      await verify();
       if(identity!==owner())throw Error('chatPreset.stale');
-      verify();
       const data=core.exportNativePreset(doc,controls.options());
       ui().downloadJson(ui().safeName(doc.name)+'.json',data);
     };
     if(controls.panel.hidden)return send();
     const box=modal('导出 ST JSON','export',doc.name);
-    box.body.append(controls.panel,el('div','cp-dialog-foot',box.button('export-confirm','确认导出',()=>{
-      send();box.close();
+    box.body.append(controls.panel,el('div','cp-dialog-foot',box.button('export-confirm','确认导出',async()=>{
+      await send();box.close();
     },true)));
   }
+  function protectedCopy(value,current){
+    // Current privacy flags cover older snapshots and disk versions too.
+    const ids=value.meta.noSendIdentifiers.slice();
+    for(const id of current.meta.noSendIdentifiers)if(prompt(value,id) && !has(ids,id))ids.push(id);
+    return {...value,meta:{...value.meta,noSendIdentifiers:ids}};
+  }
+  function versionItem(item,revision,ctx,box){
+    const summary=el('summary',null,raw('span',new Date(item.time).toLocaleString()+' · '+item.reason+' · '+item.label),
+      badge(t('chatPreset.bytes',{bytes:item.bytes}),'soft'));
+    const content=el('div','stack'),details=el('details','cp-version',summary,content);
+    details.dataset.cpSnapshot=String(item.id);
+    let generation=0;
+    details.ontoggle=async()=>{
+      const ticket=++generation;
+      if(!details.open){content.replaceChildren();return;}
+      content.replaceChildren(info('正在读取快照…'));
+      try{
+        const {value}=await history.load(item,revision);
+        if(box.signal.aborted || ticket!==generation || !details.open)return;
+        ctx.guard();
+        const data={...value.rawParams,prompts:value.prompts,prompt_order:value.prompt_order};
+        const verify=async()=>{await history.checkRevision(revision);ctx.guard();};
+        content.replaceChildren(structureSummary(value));
+        const extensions=extensionSummary(null,data.extensions,false);
+        if(extensions)content.append(extensions);
+        content.append(rawPreview(data),el('div','cp-dialog-foot',
+          box.button('snapshot-export','导出 ST JSON',()=>download(protectedCopy(value,ctx.doc),verify)),
+          box.button('restore','恢复预设快照',async()=>{
+            await verify();box.signal.throwIfAborted();
+            await ctx.commit(value,'恢复预设快照');box.close();
+          })));
+      }catch(error){
+        if(!box.signal.aborted && ticket===generation)content.replaceChildren(el('p','help',textError(error)));
+      }
+    };
+    return details;
+  }
   async function versions(ctx,undo=false){
-    const {doc,identity,commit}=ctx;
-    const state=await history.read();guard(doc,identity);
-    const rows=state.snapshots.filter(r=>same(r.presetId,doc.id)).reverse();
+    const {doc}=ctx;
     if(undo){
-      if(!rows.length)throw Error('暂无预设快照');
-      return commit(rows[0].value,'恢复预设快照');
+      const recent=await history.latest(doc.id);
+      ctx.guard();
+      if(!recent)throw Error('暂无预设快照');
+      return ctx.commit(recent.value,'恢复预设快照');
     }
-    const box=modal('快照历史','history',doc.name),limit=input('limit',state.limits.find(r=>same(r.presetId,doc.id))?.keep ?? '','number');
+    const first=await history.page(doc.id);ctx.guard();
+    const {revision}=first,box=modal('快照历史','history',doc.name),limit=input('limit',first.keep ?? '','number');
     limit.min=1;limit.step=1;
     box.body.append(row(label('保留快照数',limit),box.button('limit','保存上限',async()=>{
-      guard(doc,identity);
+      ctx.guard();
       if(!Number.isSafeInteger(limit.valueAsNumber) || limit.valueAsNumber<1)throw Error('chatPreset.invalid');
-      await history.setLimit(doc.id,limit.valueAsNumber);box.close();await versions(ctx);
+      await history.setLimit(doc.id,limit.valueAsNumber,revision);
+      if(!box.signal.aborted){box.close();await versions(ctx);}
     })),info('降低上限会移除较早的快照。'));
-    if(!rows.length)box.body.append(info('暂无预设快照'));
-    for(const item of rows){
-      const details=el('details','cp-version',raw('summary',new Date(item.time).toLocaleString()+' · '+item.reason+' · '+item.label));
-      details.append(raw('pre',JSON.stringify(core.exportNativePreset(item.value,{includePrivate:true}),null,2)),
-        box.button('snapshot-export','导出 ST JSON',()=>{
-          // The current privacy flag must also protect older, unmarked snapshots.
-          const copy=structuredClone(item.value),ids=copy.meta.noSendIdentifiers;
-          for(const id of doc.meta.noSendIdentifiers)if(prompt(copy,id) && !has(ids,id))ids.push(id);
-          download(copy,ctx.guard);
-        }),
-        el('div','cp-dialog-foot',box.button('restore','恢复预设快照',async()=>{await commit(item.value,'恢复预设快照');box.close();})));
-      box.body.append(details);
+    let before;
+    const more=box.button('more-history','加载更多',async()=>{
+      const page=await history.page(doc.id,{before,revision});
+      if(box.signal.aborted)return;
+      ctx.guard();append(page);
+    });
+    function append(page){
+      more.remove();
+      for(const item of page.rows)box.body.append(versionItem(item,revision,ctx,box));
+      before=page.next;
+      if(before)box.body.append(more);
     }
+    if(!first.rows.length)box.body.append(info('暂无预设快照'));
+    append(first);
   }
   const coreParams=[
     ['temperature','温度','越高文笔越放飞，越低越稳重'],
@@ -799,5 +923,5 @@
     }else if(queued)pane.append(info('请先保存或放弃编辑。'));
   }
   root.TAChatPresetPanel={render,fromFragment,helpers:{el,raw,row,group,label,input,menu,check,info,badge,action,modal,pick,report,diff,
-    t,ui,lib,owner,has,toggle,prompt,scope,find,download,exportControls,sameValue,roleText,scopeLabel,markerName}};
+    t,ui,lib,owner,has,toggle,prompt,scope,find,download,protectedCopy,exportControls,sameValue,roleText,scopeLabel,markerName}};
 })(globalThis);

@@ -117,6 +117,38 @@
         }
         return path;
     }
+    const invalidIndexes = new WeakSet();
+    function trackPresetIndex(state, index) {
+        if (!matchesPresetIndex(state, index))
+            invalidIndexes.add(state);
+    }
+    function matchesPresetIndex(state, index) {
+        const rows = state.chatPresetHistory?.snapshots ?? [];
+        if (!index || rows.length !== index.summaries.length || rows.length !== index.ids.length)
+            return false;
+        const ids = new Map(index.ids.map(([key, body]) => [key[1], body]));
+        const pointers = new Map(index.pointers.map(([key, cursor]) => [key[1], cursor]));
+        if (ids.size !== index.ids.length || pointers.size !== index.pointers.length)
+            return false;
+        // The portable state sorts oldest first. Each owner cursor must return
+        // exactly the reverse order, including the tie break on the canonical ID.
+        const owners = new Map();
+        for (const row of rows) {
+            const id = String(row.presetId);
+            if (!owners.has(id))
+                owners.set(id, []);
+            owners.get(id).push(row);
+        }
+        for (const info of index.summaries) {
+            const owner = String(info.presetId), row = owners.get(owner)?.pop();
+            if (!row || difference(TAChatPresetHistory.summary(row), info) !== null ||
+                difference(info.bodyKey, ids.get(String(row.id))) !== null)
+                return false;
+            if (difference(TAChatPresetHistory.metaKey(info), pointers.get(owner)) === null)
+                pointers.delete(owner);
+        }
+        return pointers.size === 0;
+    }
     function compare(expected, saved, options = {}, images = imageReferences(saved, options.scope)) {
         const checked = Object.create(null);
         const differences = [], attention = [];
@@ -377,6 +409,8 @@
                 collection('creationSessions', state.creationSessions, disk.creationSessions ?? [], r => String(r.id), r => ({ kind: 'creationSessions', id: r.id, name: r.title }));
             collection('records', state.records, disk.records, r => String(r.id), r => ({ kind: 'records', id: r.id, name: r.label }));
             collection('limits', state.limits, disk.limits, key, r => ({ kind: r.kind, id: r.id }));
+            if (invalidIndexes.has(disk))
+                differences.push({ reason: 'changed', target: { kind: 'chatPresetHistory' }, field: 'chatPresetHistoryMeta' });
             if (state.chatPresetHistory || disk.chatPresetHistory) {
                 collection('chatPresetHistory', state.chatPresetHistory?.snapshots ?? [], disk.chatPresetHistory?.snapshots ?? [], r => String(r.id), r => ({ kind: 'chatPresetHistory', id: r.presetId, name: r.label }));
                 collection('chatPresetHistoryLimits', state.chatPresetHistory?.limits ?? [], disk.chatPresetHistory?.limits ?? [], r => String(r.presetId), r => ({ kind: 'chatPresetHistoryLimits', id: r.presetId }));
@@ -399,7 +433,7 @@
             differences.push({ reason: 'missing', target: { kind: 'versions' } });
         return { checked, differences, attention, links, sharedReaders, relink, caseBooks: [...caseBooks.values()] };
     }
-    Object.assign(globalThis, { TARecoveryVerification: { compare, readback } });
+    Object.assign(globalThis, { TARecoveryVerification: { compare, readback, trackPresetIndex } });
 })();
 (function(root){
   if(!root.TAI18n)return;

@@ -60,6 +60,11 @@ app.whenReady().then(async()=>{
     await waitForWorkbench(run,'prompts');
   };
   await waitForWorkbench(run,'index');
+  if(process.env.QUILVORI_PRESET_BENCH==='1'){
+    await benchmark({win,api,run,open,click,act,present,finish});
+    await win.loadFile(path.join(__dirname,'..','index.html'));
+    await waitForWorkbench(run,'index');
+  }
   await run(async()=>{
     TAI18n.save({lang:'zh'});
     const lib=TAStore.emptyLibrary();
@@ -126,7 +131,7 @@ app.whenReady().then(async()=>{
   await click(field('ack-private'));await finish('export-confirm');
   assert.equal(await run(()=>presetDownloads[1].data.prompts[0].content),'PRIVATE_SENTINEL');
   await act('history');await present('[data-cp-dialog=history] .cp-version summary');
-  await click('.cp-version summary');await act('snapshot-export');
+  await click('.cp-version summary');await present(button('snapshot-export'));await act('snapshot-export');
   await present('[data-cp-dialog=export]');await act('export-confirm');await dialogIdle();
   assert.equal(await run(()=>presetDownloads.length),3);
   assert.doesNotMatch(JSON.stringify(await run(()=>presetDownloads.at(-1))),/PRIVATE_SENTINEL/);
@@ -170,7 +175,11 @@ app.whenReady().then(async()=>{
   await act('undo');await wait(()=>TAUI.state.lib.chatPresets[0].prompts.every(p=>p.identifier!=='0_2'),'undo stitch');
   assert.deepEqual(await current(),locked);
   await act('history');await present(field('limit'));await edit(field('limit'),'2');
-  await act('limit');await wait(()=>document.querySelectorAll('dialog[open] [data-cp=restore]').length===2,'snapshot limit');
+  await act('limit');
+  await wait(()=>document.querySelectorAll('dialog[open] [data-cp-snapshot]').length===2,'two snapshot summaries');
+  assert.equal(await run(()=>document.querySelectorAll('dialog[open] [data-cp=restore]').length),0);
+  await run(()=>document.querySelectorAll('dialog[open] [data-cp-snapshot]').forEach(d=>{d.open=true;}));
+  await wait(()=>document.querySelectorAll('dialog[open] [data-cp=restore]').length===2,'snapshot limit');
   await finish('close');
   assert.equal((await snapshots(locked.id)).length,2);
   console.log('Verified all tabs, legacy conversion, import report, lock, privacy, atomic abort, stitch and exact undo.');
@@ -491,7 +500,216 @@ app.whenReady().then(async()=>{
   await edit('[data-cp-change="prompt_order/100001"]','local');await finish('merge');
   assert.deepEqual(await current(),restored);
   console.log('Verified safe write, blocked deletion, editor relocation and explicit conflicts on protected row fields.');
+  for(const keep of [1,2]){
+    const before=await current();
+    await run(async(id,keep)=>{
+      const doc=TAStore.byId(TAUI.state.lib.chatPresets,id),h=TAChatPresetHistory;
+      await h.clear(id);await h.setLimit(id,keep);
+      await h.append(h.createSnapshot({...doc,name:'Future'},'import','Future',Date.now()+86400000));
+    },before.id,keep);
+    await edit(field('name'),'Local edit '+keep);await act('save');await saved();
+    assert.equal((await current()).name,'Local edit '+keep);
+    const list=await snapshots(before.id);
+    assert.equal(list.length,keep);
+    if(keep===2)assert.equal(list.at(-1).value.name,'Future');
+    await act('undo');
+    await wait(name=>TAUI.state.save==='saved' && TAUI.state.lib.chatPresets[0].name===name,'undo despite future clock',before.name);
+    assert.deepEqual(await current(),before);
+  }
+  const abort=await run(async()=>{
+    const db=TALibraryDB,h=TAChatPresetHistory,live=TAUI.state.lib.chatPresets[0];
+    const before=await db.workingState(true),pointer=await h.latest(live.id);
+    const prototype=IDBObjectStore.prototype,put=prototype.put;
+    let aborted=false;
+    try{
+      prototype.put=function(value,key){
+        if(key?.[0]==='chatPresetHistoryLatest')throw Error('simulated interruption');
+        return put.apply(this,arguments);
+      };
+      const candidate=structuredClone(TAUI.state.lib);candidate.chatPresets[0].name='Must roll back';
+      await TAUI.commitLibrary(candidate,[],false,null,{chatPresetSnapshots:[h.createSnapshot(live,'failed')]});
+    }catch(error){aborted=error.message==='simulated interruption';}
+    finally{prototype.put=put;}
+    const after=await db.workingState(true);
+    return {aborted,unchanged:TAStore.sameValue(before,after),pointer:TAStore.sameValue(pointer,await h.latest(live.id))};
+  });
+  assert.deepEqual(abort,{aborted:true,unchanged:true,pointer:true});
+  console.log('Verified keep=1 and keep=2 undo despite a future clock and rollback after interrupted index writes.');
+  const big='LARGE_ASSET_'.repeat(12000);
+  const bulky={prompts:[{identifier:'A',name:'One',content:'Keep'}],prompt_order:[{character_id:0,order:[{identifier:'A'}]}],
+    extensions:{payload:big,removed:null,unchanged:[0,'00'],changed:{release:1}}};
+  await setFile(bulky,'Large.json');await act('import');await present(button('import-confirm'));await finish('import-confirm');
+  const largeId=(await current()).id;
+  await run(async id=>{
+    const doc=TAStore.byId(TAUI.state.lib.chatPresets,id),h=TAChatPresetHistory;
+    await TALibraryDB.updateChatPresetHistory({snapshots:[0,'00','a','b','c','d','e','f'].map(k=>
+      ({...h.createSnapshot(doc,'edit','Version '+k,7),id:k}))});
+    window.historyReads=[];
+    const prototype=IDBObjectStore.prototype;
+    for(const method of ['get','getAll','openCursor']){
+      const original=prototype[method];
+      prototype[method]=function(key){
+        if(this.name==='library' && (key?.lower ?? key)?.[0]==='chatPresetHistory')historyReads.push(method);
+        return original.apply(this,arguments);
+      };
+    }
+  },largeId);
+  const stats=()=>run(()=>({reads:historyReads.slice(),ids:Array.from(document.querySelectorAll('[data-cp-snapshot]'),d=>d.dataset.cpSnapshot),
+    json:document.querySelectorAll('.cp-dialog pre').length}));
+  await act('history');await present(button('more-history'));
+  assert.deepEqual(await stats(),{reads:[],ids:['f','e','d','c','b'],json:0});
+  await act('more-history');await dialogIdle();
+  assert.deepEqual(await stats(),{reads:[],ids:['f','e','d','c','b','a','00','0'],json:0});
+  await click('[data-cp-snapshot="0"] summary');await present(button('snapshot-export'));
+  assert.deepEqual((await stats()).reads,['get']);assert.equal((await stats()).json,0);
+  await present('[data-cp-extension=payload]');
+  await click('.cp-raw-json summary');await present('.cp-raw-json pre');
+  const clipped=()=>run(()=>document.querySelector('.cp-raw-json pre').textContent);
+  assert.ok((await clipped()).length<=16385 && (await clipped()).endsWith('…'));
+  await act('snapshot-export');await dialogIdle();
+  assert.equal(await run(()=>presetDownloads.at(-1).data.extensions.payload.length),big.length);
+  assert.deepEqual((await stats()).reads,['get']);
+  await finish('close');
+  const externalDoc=structuredClone(bulky);
+  delete externalDoc.extensions.removed;
+  externalDoc.extensions.added=null;externalDoc.extensions.changed.release=2;
+  const checkSize=async(label)=>{
+    const overflow=await run(async()=>{
+      await document.fonts.ready;
+      return [...document.querySelectorAll('html,.cp-dialog,.cp-body,.cp-grid,.cp-version,.cp-extension-summary,.cp-extension-field,.cp-actions,.cp-diff')]
+        .filter(n=>n.clientWidth && n.scrollWidth>n.clientWidth+1).map(n=>[n.className,n.scrollWidth,n.clientWidth]);
+    });
+    assert.deepEqual(overflow,[],label+' '+JSON.stringify(overflow));
+  };
+  for(const width of [390,1440]){
+    await api.sendCommand('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});
+    await wait(w=>innerWidth===w,'history viewport',width);
+    for(const lang of ['en','ja','ko','ru','th','zh']){
+      await run(lang=>{TAI18n.save({lang});TAI18n.apply();TAUI.renderStage();},lang);
+      await act('history');await present(button('more-history'));
+      await click('.cp-version summary');await present(button('snapshot-export'));
+      await checkSize(lang+' history '+width);
+      assert.ok(await run(()=>document.querySelector('[data-cp=more-history]').textContent===TAUI.t('加载更多')));
+      await finish('close');
+      await act('sync');await present(button('compare'));await setFile(externalDoc);await act('compare');await dialogIdle();
+      await present('[data-cp-change="rawParams/extensions"]');
+      assert.equal(await run(()=>document.querySelector('[data-cp-change="rawParams/extensions"]').value),'');
+      await click('.cp-version summary');
+      const summary=await run(()=>Object.fromEntries([...document.querySelectorAll('[data-cp-extension]')].map(n=>[n.dataset.cpExtension,n.dataset.change])));
+      assert.deepEqual(summary,{changed:'changed',added:'added',removed:'removed',unchanged:'same',payload:'same'});
+      assert.doesNotMatch(await run(()=>document.querySelector('.cp-dialog').textContent),/LARGE_ASSET_/);
+      await checkSize(lang+' compare '+width);
+      if(lang==='zh'){
+        await click('.cp-raw-json summary');await present('.cp-raw-json pre');
+        assert.ok((await clipped()).endsWith('…'));
+        await act('download-version');await dialogIdle();
+        assert.equal(await run(()=>presetDownloads.at(-1).data.extensions.payload.length),big.length);
+      }
+      await finish('close');
+    }
+  }
+  await act('sync');await present(button('base'));await setFile(bulky);await act('base');await dialogIdle();
+  await setFile(externalDoc);await act('compare');await dialogIdle();
+  assert.equal(await run(()=>document.querySelector('[data-cp-change="rawParams/extensions"]').value),'disk');
+  await finish('merge');
+  assert.deepEqual((await current()).rawParams.extensions,externalDoc.extensions);
+  await act('sync');await present(button('browse'));await act('browse');await dialogIdle();
+  await edit(field('filename'),'Large.json');await act('plan-create');await dialogIdle();
+  await present('[data-cp-extension=payload][data-change=added]');
+  assert.doesNotMatch(await run(()=>document.querySelector('.cp-dialog').textContent),/LARGE_ASSET_/);
+  await click('.cp-raw-json summary');await present('.cp-raw-json pre');
+  assert.ok((await clipped()).endsWith('…'));
+  await act('download-version');await dialogIdle();
+  assert.deepEqual(await run(()=>presetDownloads.at(-1).data.extensions),externalDoc.extensions);
+  await finish('close');
+  console.log('Verified keyset paging, one-body expansion, bounded previews, full downloads, extension diffs and six languages.');
   api.detach();
   assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
   console.log('Native preset UI passed. External requests 0, console and CSP errors 0.');
 }).then(()=>app.exit(0),error=>{console.error(error.stack || error);app.exit(1);});
+
+// Opt in with QUILVORI_PRESET_BENCH=1. Workload and measurement do not rely
+// on the new history internals, so they can also run against the previous UI.
+async function benchmark({win,api,run,open,click,act,present,finish}){
+  const bytes=await run(async()=>{
+    const lib=TAStore.emptyLibrary(),doc=TAChatPresets.createDefaultChatPreset('Benchmark');
+    lib.characters=[{...TACharacterEditor.create(),id:0,name:'Benchmark'}];
+    const rows=Array.from({length:1024},(_,i)=>({id:i,content:String(i).padEnd(3328,'x')}));
+    doc.rawParams.extensions={vendor:{rows},flag:1};
+    lib.chatPresets=[doc];
+    const snapshots=Array.from({length:8},(_,i)=>TAChatPresetHistory.createSnapshot({...doc,name:'v'+i},'edit','v'+i,i));
+    await TAUI.commitLibrary(TAStore.verify(lib),[],false,null,{chatPresetSnapshots:snapshots});
+    return new TextEncoder().encode(JSON.stringify(doc)).length;
+  });
+  assert.ok(bytes>3*1024**2 && bytes<5*1024**2);
+  await open();api.attach('1.3');
+  await api.sendCommand('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+  await click('[data-cp-open]');
+  const pid=win.webContents.getOSProcessId();
+  const rss=()=>app.getAppMetrics().find(p=>p.pid===pid).memory.workingSetSize/1024;
+  const heap=async()=>(await api.sendCommand('Runtime.getHeapUsage')).usedSize/1024**2;
+  const stats={bytes,snapshots:8,electron:process.versions.electron};
+  const rounded=n=>Math.round(n*100)/100;
+  async function measure(name){
+    await api.sendCommand('HeapProfiler.collectGarbage');
+    let working=rss(),used=await heap(),pending;
+    const sample=()=>{
+      working=Math.max(working,rss());
+      if(!pending)pending=heap().then(n=>{used=Math.max(used,n);pending=null;});
+    };
+    const interval=setInterval(sample,5);
+    try{
+      const ms=await run(async name=>{
+        const q=s=>document.querySelector(s);
+        const until=async s=>{
+          const stop=performance.now()+30000;
+          while(!q(s)){
+            if(performance.now()>stop)throw Error('Benchmark timeout '+s);
+            await new Promise(resolve=>setTimeout(resolve,1));
+          }
+        };
+        const start=performance.now(),lib=TAUI.state.lib;
+        if(name==='history'){
+          q('[data-cp=history]').click();
+          await until('.cp-version summary');
+        }else if(name==='expand'){
+          q('.cp-version summary').click();
+          await until('[data-cp=snapshot-export]:enabled');
+        }else if(name==='freeze'){
+          window.frozenSides=['chat','gemini'].map(protocol=>TAAbPlaytest.captureSideSnapshot(lib,
+            {cardId:0,presetKind:'native',presetId:lib.chatPresets[0].id,protocol}));
+        }else if(name==='compare'){
+          q('[data-cp=compare]').click();
+          await until('[data-cp-change="rawParams/extensions"]');
+        }else{
+          const input=q('[data-cp-field=temperature]'),samples=[];
+          for(let i=0;i<65;i++){
+            const t=performance.now();
+            input.value=String((i+1)/100);input.dispatchEvent(new Event('input',{bubbles:true}));
+            void document.body.offsetHeight;
+            if(i>=5)samples.push(performance.now()-t);
+          }
+          return samples.sort((a,b)=>a-b)[Math.ceil(0.95*samples.length)-1];
+        }
+        void document.body.offsetHeight;
+        return performance.now()-start;
+      },name);
+      sample();await pending;
+      stats[name]={ms:rounded(ms),rssMiB:rounded(working),heapMiB:rounded(Math.max(used,await heap()))};
+    }finally{clearInterval(interval);await pending;}
+  }
+  await measure('history');await measure('expand');await finish('close');
+  await measure('freeze');
+  await run(()=>{
+    delete window.frozenSides;
+    const copy=TAChatPresets.exportNativePreset(TAUI.state.lib.chatPresets[0]);
+    copy.extensions.flag=2;
+    const file=new File([JSON.stringify(copy)],'Compare.json',{type:'application/json'});
+    TAUI.pickFile=async()=>file;
+  });
+  await act('sync');await present('[data-cp=compare]');await measure('compare');await finish('close');
+  await run(()=>{document.querySelector('.cp-params').open=true;});
+  await measure('inputP95');
+  console.log('Preset benchmark',JSON.stringify(stats));
+  api.detach();
+}

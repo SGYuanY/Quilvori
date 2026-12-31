@@ -183,10 +183,32 @@ app.whenReady().then(async()=>{
   };
   await click('[data-ab-toggle]');await edit('[data-ab-input]','Meet me');
   await edit(ab('a'),'native:0');await edit(ab('b'),'native:00');
+  await run(()=>{
+    const doc=TAUI.state.lib.chatPresets[0];
+    doc.rawParams.extensions={vendor:'x'.repeat(3*1024**2)};
+    doc.rawParams.new_chat_prompt='TEMPLATE_SENTINEL';
+    doc.rawParams.top_a=0.25;
+  });
   await click('[data-ab-freeze=a]');
   assert.equal(await run(q=>document.querySelector(q).disabled,ab('a')),true);
   const initial=await compare();
   assert.match(initial[0],/Left draft/);assert.match(initial[1],/Right draft/);
+  assert.equal(await run(()=>document.querySelectorAll('[data-ab-param=extensions],[data-ab-param=new_chat_prompt]').length),0);
+  assert.ok(await run(()=>!!document.querySelector('[data-ab-param=top_a] [data-sampling-status=saved-inactive]')));
+  await run(()=>{
+    const doc=TAUI.state.lib.chatPresets[0];
+    doc.prompts[0].content='Edited after freeze';doc.rawParams.top_p=0.45;
+    delete doc.rawParams.extensions;delete doc.rawParams.new_chat_prompt;delete doc.rawParams.top_a;
+  });
+  await edit(ab('b'),'native:0');
+  const sameId=await compare();
+  assert.equal(sameId[0],initial[0]);assert.match(sameId[1],/Edited after freeze/);
+  assert.ok(await run(()=>document.querySelector('[data-ab-param=top_p]').textContent.includes('0.45')));
+  await run(()=>{
+    const doc=TAUI.state.lib.chatPresets[0];
+    doc.prompts[0].content='Left draft';doc.rawParams.top_p=0.3;
+  });
+  await edit(ab('b'),'native:00');await compare();
   assert.doesNotMatch(initial.join(''),/PRIVATE_SENTINEL/);
   assert.ok(await run(()=>document.querySelector('[data-ab-param=top_p][data-ab-changed]') &&
     document.querySelector('.ab-sampling')?.classList.contains('ab-diff-only') &&

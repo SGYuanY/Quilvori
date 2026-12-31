@@ -70,7 +70,9 @@
     const kind=selection.presetKind ?? (selection.presetId!=null && selection.presetId!==''?'legacy':'none');
     const persona=resolve(lib.personas,selection.personaId);
     const preset=kind==='legacy'?resolve(lib.promptPresets,selection.presetId):null;
-    const chatPreset=kind==='native'?resolve(lib.chatPresets,selection.presetId):null;
+    const native=kind==='native'?resolve(lib.chatPresets,selection.presetId):null;
+    const chatPreset=native?{id:native.id,name:native.name,schemaVersion:native.schemaVersion,meta:native.meta,
+      prompts:native.prompts,prompt_order:native.prompt_order,rawParams:TAChatPresetAssembly.samplingParams(native.rawParams)}:null;
     if(kind!=='none' && !preset && !chatPreset)throw Error('playtest.missing');
     const scopeId=chatPreset?TAChatPresetStitch.scopeOf(chatPreset,selection.scopeId ?? chatPreset.meta.activeScopeId).character_id:null;
     const config=selection.modelConfig ?? {};

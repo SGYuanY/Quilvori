@@ -1,7 +1,7 @@
 (function(root){
   'use strict';
   const core=root.TAChatPresets,ops=root.TAChatPresetStitch,compare=root.TAChatPresetSync;
-  const {el,raw,row,group,label,input,menu,info,badge,modal,pick,report,diff,t,ui,lib,has,toggle,prompt,scope,download,exportControls,sameValue,roleText,scopeLabel,markerName}=
+  const {el,raw,row,group,label,input,menu,info,badge,modal,pick,report,diff,t,ui,lib,has,toggle,prompt,scope,download,protectedCopy,exportControls,sameValue,roleText,scopeLabel,markerName}=
     root.TAChatPresetPanel.helpers;
   const titleOf=p=>ops.isMarker(p)?markerName(p):(p.name || String(p.identifier));
   const titleId=p=>titleOf(p)+' · '+p.identifier;
@@ -289,6 +289,28 @@
     if(!result?.ok)throw Error(errors[result?.code] || 'chatPreset.invalid');
     return result;
   }
+  function comparison(local,disk,base,policy){
+    // For already validated, unfiltered documents, extensions is one atomic
+    // field. Preserve exact three-way equality without serializing its payload
+    // into the preview. Any privacy projection needs the original text.
+    const sources=[local,disk,base];
+    if(policy?.stripScripts || sources.some(doc=>doc?.meta.noSendIdentifiers.length) ||
+        !sources.some(doc=>doc && Object.hasOwn(doc.rawParams,'extensions')))
+      return compare.plan(local,disk,base,policy);
+    const values=[];
+    const compact=sources.map(doc=>{
+      if(!doc || !Object.hasOwn(doc.rawParams,'extensions'))return doc;
+      const value=doc.rawParams.extensions;
+      let index=values.findIndex(item=>sameValue(item,value));
+      if(index<0)index=values.push(value)-1;
+      return {...doc,rawParams:{...doc.rawParams,extensions:index}};
+    });
+    const preview=compare.plan(...compact,policy);
+    const change=preview.changes.find(c=>c.key==='rawParams/extensions');
+    if(change)Object.assign(change,{local:local.rawParams.extensions,disk:disk.rawParams.extensions,base:base?.rawParams.extensions});
+    // The core re-plans against full documents before applying any selection.
+    return {...preview,local,disk,base};
+  }
   async function sync(ctx){
     const {doc,identity}=ctx,db=root.TALibraryDB,bridge=root.nijanDesktop;
     let binding=db.database()?await db.readChatPresetSync(doc.id):null;
@@ -304,11 +326,12 @@
     }
     function differences(disk,base,stripped,verify,prior){
       ctx.guard();
-      const preview=compare.plan(doc,disk,base,prior ?? undefined),choices=Object.create(null);
+      const preview=comparison(doc,disk,base,prior ?? undefined),choices=Object.create(null);
       const changes=el('div','stack'),summary=info('chatPreset.changes',{count:preview.changes.length});
       work.replaceChildren(report(stripped),summary,changes);
       const labels={rawParams:'采样与上下文',prompts:'提示块',prompt_order:'作用域顺序'};
       const sides={local:'本地变更',disk:'磁盘变更',conflict:'两侧冲突'};
+      const downloads=[doc,disk,base].map(source=>source && (()=>download(protectedCopy(source,doc),ctx.guard)));
       for(const [section,title] of Object.entries(labels)){
         const rows=preview.changes.filter(c=>c.section===section);
         if(!rows.length)continue;
@@ -324,8 +347,7 @@
           choice.onchange=()=>{choices[key]=choice.value;};
           const detail=el('details','cp-version',el('summary',null,
             badge(t(sides[kind]),kind==='conflict'?'danger':kind==='disk'?'warn':'ok'),' ',raw('strong',id)),
-            diff(change.local,change.disk));
-          if(change.base!==undefined)detail.append(info('共同基线'),raw('pre',JSON.stringify(change.base,null,2)));
+            diff(change.local,change.disk,{extensions:key==='rawParams/extensions',base:change.base,downloads}));
           if(protection)changes.append(info(protection==='anchor'?'私密块原位置已失效，请保留本地或重新定位后比对。':
             protection==='relocated'?'私密块已重新定位。请核对新位置和磁盘变更，再选择保留哪个版本。':
             protection==='omitted'?'采用磁盘可能丢失本地导出时排除的字段，请确认保留哪个版本。':
@@ -417,7 +439,10 @@
         const plan=checked(await bridge.stSyncPlanNativePreset(location,payload));
         box.signal.throwIfAborted();
         preview.replaceChildren(info('仅写入此预设，覆盖时保留酒馆本机连接设置。'),report(read?.stripped || []),
-          diff(read?.preset,preset),el('div','cp-dialog-foot',box.button('write','确认写入酒馆',async()=>{
+          diff(read?.preset,preset,{native:true,downloads:[
+            ()=>download(protectedCopy(core.importNativePreset(read.preset).preset,doc),ctx.guard),
+            ()=>{ctx.guard();ui().downloadJson(file,preset);},
+          ]}),el('div','cp-dialog-foot',box.button('write','确认写入酒馆',async()=>{
             ctx.guard();
             if(!preview.isConnected || target!==location || !sameValue(controls.options(),options))throw Error('chatPreset.stale');
             const result=checked(await bridge.stSyncApplyNativePreset(location,payload,{revision:plan.revision}));

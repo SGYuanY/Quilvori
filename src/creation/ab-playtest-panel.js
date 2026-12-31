@@ -159,7 +159,7 @@
         const cell=row.insertCell(),param=item[key];
         if(!param){cell.textContent='—';continue;}
         cell.dataset.samplingStatus=param.status;
-        const saved=JSON.stringify(param.savedValue);
+        const saved=String(param.savedValue);
         cell.append(element('span',saved.length>64?saved.slice(0,64)+'…':saved),
           element('small',t(param.reasonKey)+(param.wireValue==null?'':' · '+param.wireField+' = '+param.wireValue)));
       }

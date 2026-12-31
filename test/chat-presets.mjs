@@ -200,6 +200,42 @@ test('independent history trims per preset, merges equal snapshots, preserves co
   identity='other';assert.deepEqual(plain(await mem.read()),history.empty());
 });
 
+test('snapshot and extension byte counts match compact UTF-8 JSON including escapes and unmatched surrogates',()=>{
+  for(const value of [{},[],true,false,null,0,33.3,1e-9,'plain text','ภาษาไทยと汉字','\ud800orphan\udc00',
+    {['"一😀']:[1,false,[],{},'x\\y"z\n',String.fromCharCode(...Array.from({length:128},(_,i)=>i))]}])
+    assert.equal(history.jsonBytes(value),Buffer.byteLength(JSON.stringify(value)));
+});
+test('new preimages outrank a future timestamp and memory history tracks commit order independently',async()=>{
+  const doc0=doc(),future=snapshot({...doc0,name:'Future'},Date.now()+86400000),fresh=snapshot(doc0,1);
+  const prior={...history.empty(),snapshots:[future],limits:[{presetId:'0',keep:1}]};
+  assert.deepEqual(history.apply(prior,{snapshots:[fresh]}).snapshots,[fresh]);
+  const {TAChatPresetHistory:h,TAStore:store}=runtime();
+  let owner='first';store.legacyIdentity=()=>owner;
+  await h.append(future);await h.append(fresh);
+  assert.throws(()=>h.checkAppend([fresh]));
+  assert.throws(()=>h.checkAppend([snapshot(doc(2)),{...snapshot(doc(2)),value:{}}]));
+  const other=snapshot(doc(2));
+  assert.throws(()=>h.checkAppend([other,other]));
+  assert.doesNotThrow(()=>h.checkAppend([other]));
+  assert.equal((await h.page(2)).rows.length,0);
+  const first=await h.page('0',{size:1});
+  assert.equal(first.rows[0].id,future.id);
+  assert.ok(!('value' in first.rows[0]));
+  assert.equal((await h.load(first.rows[0],first.revision)).value.name,'Future');
+  const next=await h.page(0,{before:first.next,revision:first.revision,size:1});
+  assert.equal(next.rows[0].id,fresh.id);assert.equal(next.next,null);
+  assert.equal((await h.latest(0)).id,fresh.id);
+  await h.setLimit('0',1);
+  assert.equal((await h.read()).snapshots[0].id,fresh.id);
+  await assert.rejects(h.load(first.rows[0],first.revision));
+  const now=await h.page(0);
+  store.legacyRevision=()=>1;
+  await assert.rejects(h.load(now.rows[0],now.revision),{code:'library-revision'});
+  store.legacyRevision=()=>0;
+  owner='different';await assert.rejects(h.load(now.rows[0],now.revision));
+  assert.equal(await h.latest(0),null);
+});
+
 test('legacy work-state lists stay readable and new clients default missing collections to empty',async()=>{
   const {TAStore:store,TAFormats:formats,TAWorkBackup:work}=runtime();
   for(const legacy of [{characters:[],promptPresets:[]},{characters:[],authoringPresets:[],promptPresets:[]}]){
@@ -249,10 +285,22 @@ test('keep, take and copy resolve one whole preset and retarget both snapshot ow
 // Minimal v7 transaction fixture. Keys are compared by value (including
 // compound keys) and a failed transaction never publishes pending writes.
 function device(){
-  const storage=new Map(),databases=new Map();
+  const storage=new Map(),databases=new Map(),reads=[],writes=[];
+  const compare=(a,b)=>{
+    const type=v=>Array.isArray(v)?2:typeof v==='string'?1:0;
+    if(type(a)!==type(b))return type(a)-type(b);
+    if(!Array.isArray(a))return a===b?0:a<b?-1:1;
+    for(let i=0;i<Math.min(a.length,b.length);i++){
+      const d=compare(a[i],b[i]);if(d)return d;
+    }
+    return a.length-b.length;
+  };
+  const bound=(lo,hi,fromOpen=false,toOpen=false)=>({includes:key=>
+    compare(key,lo)>=(fromOpen?1:0) && compare(key,hi)<=(toOpen?-1:0)});
   function database(name){
     const tables=Object.fromEntries(['library','libraryRecords','drafts','versions','versionInfo','versionLimits',
       'creationRecords','creationSessions'].map(key=>[key,new Map()]));
+    let chain=Promise.resolve();
     return {name,tables,close(){},objectStoreNames:{contains:key=>Object.hasOwn(tables,key)},transaction(names,mode){
       if(typeof names==='string')names=[names];
       const jobs=[],pending={};
@@ -264,35 +312,47 @@ function device(){
         assert.ok(names.includes(table));
         const rows=()=>pending[table];
         function entries(range){
-          return [...rows()].map(([k,v])=>[JSON.parse(k),v]).filter(([k])=>!range || Array.isArray(k) && k[0]===range.prefix);
+          return [...rows()].map(([k,v])=>[JSON.parse(k),v]).filter(([k])=>!range || range.includes(k))
+            .sort(([a],[b])=>compare(a,b));
         }
+        const read=(key,value)=>{if(table==='library')reads.push(key);return structuredClone(value);};
         function put(row,key=row.key ?? row.id){
+          assert.equal(mode,'readwrite');
+          if(table==='library')writes.push(key);
           const copy=structuredClone(row);return request(()=>rows().set(JSON.stringify(key),copy).size);
         }
-        function cursor(range){
+        function cursor(range,direction,keysOnly=false){
           const r={};
           jobs.push(()=>{
             const list=entries(range);
+            if(direction==='prev')list.reverse();
             function advance(){
               const pair=list.shift();
-              r.result=pair?{key:pair[0],value:structuredClone(pair[1]),continue:()=>jobs.push(advance)}:null;
+              r.result=pair?{key:pair[0],value:keysOnly?undefined:read(...pair),continue:()=>jobs.push(advance)}:null;
               r.onsuccess();
             }
             advance();
           });
           return r;
         }
-        return {put,add:put,openKeyCursor:cursor,openCursor:cursor,clear:()=>request(()=>rows().clear()),
-          get:key=>request(()=>rows().get(JSON.stringify(key))),getKey:key=>request(()=>rows().has(JSON.stringify(key))?key:undefined),
-          getAll:range=>request(()=>entries(range).map(([,v])=>v)),getAllKeys:range=>request(()=>entries(range).map(([k])=>k)),
+        return {put,add:put,openKeyCursor:(range,d)=>cursor(range,d,true),openCursor:cursor,clear:()=>request(()=>rows().clear()),
+          get:key=>request(()=>read(key,rows().get(JSON.stringify(key)))),getKey:key=>request(()=>rows().has(JSON.stringify(key))?key:undefined),
+          getAll:range=>request(()=>entries(range).map(pair=>read(...pair))),getAllKeys:range=>request(()=>entries(range).map(([k])=>k)),
+          count:range=>request(()=>entries(range).length),
           delete:key=>request(()=>{
-            if(key.prefix)for(const [id] of entries(key))rows().delete(JSON.stringify(id));
+            assert.equal(mode,'readwrite');
+            if(table==='library')writes.push(key);
+            if(key?.includes && !Array.isArray(key) && typeof key==='object')for(const [id] of entries(key))rows().delete(JSON.stringify(id));
             else rows().delete(JSON.stringify(key));
           })};
       }};
-      setImmediate(()=>{
+      chain=chain.then(async()=>{
         for(const table of names)pending[table]=structuredClone(tables[table]);
-        while(!aborted && jobs.length)jobs.shift()();
+        // IDB keeps a transaction active through microtasks from each request.
+        while(!aborted && jobs.length){
+          jobs.shift()();
+          await new Promise(resolve=>setImmediate(resolve));
+        }
         if(aborted)return tx.onabort();
         if(mode==='readwrite')Object.assign(tables,pending);
         tx.oncomplete?.();
@@ -301,23 +361,166 @@ function device(){
     }};
   }
   const indexedDB={open(name,version){
-    assert.equal(version,7);
+    if(version===undefined)assert.ok(databases.has(name),'read-only preview cannot create a database');
+    else assert.equal(version,7);
     if(!databases.has(name))databases.set(name,database(name));
     const req={result:databases.get(name)};setImmediate(()=>req.onsuccess());return req;
   }};
   return async()=>{
     const localStorage={getItem:k=>storage.get(k) ?? null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
-    const env=runtime({indexedDB,localStorage,IDBKeyRange:{bound:([prefix])=>({prefix})}});
+    const env=runtime({indexedDB,localStorage,IDBKeyRange:{bound}});
     const {TAStore:store,TALibraryDB:db}=env;
     if(!storage.has(store.KEY))storage.set(store.KEY,JSON.stringify(store.emptyLibrary()));
     let loaded;
     env.TAUI={mount:(_,result)=>{loaded=result;}};
     await db.start({});
     assert.ok(loaded.library,loaded.message);
-    return {env,store,db,lib:loaded.library,tables:db.database().tables,h:env.TAChatPresetHistory};
+    return {env,store,db,lib:loaded.library,tables:db.database().tables,h:env.TAChatPresetHistory,reads,writes,databases};
   };
 }
 const saveWithSnapshot=(store,lib,row)=>store.save(lib,null,[],null,null,null,null,[],null,[],false,null,null,null,[row]);
+const key=(...parts)=>JSON.stringify(parts);
+const bodies=reads=>reads.filter(k=>k[0]==='chatPresetHistory');
+const storedRow=(owner,id,time=7)=>({...snapshot(doc(owner,'Version '+id),time),id});
+for(const keep of [1,2])test('v7 undo uses the latest commit with future imported snapshots, keep='+keep,async()=>{
+  const open=device(),{store,db,lib,h,env,reads}=await open();
+  lib.chatPresets=[doc()];
+  const future=storedRow(0,'future',Date.now()+86400000),backup=withHistory(future);
+  backup.chatPresetHistory.limits.push({presetId:'0',keep});
+  await store.save(lib,null,[],null,null,null,env.TAWorkBackup.transfer(await db.workingState(),backup,'replace'));
+  assert.equal((await h.latest(0)).id,'future');
+  const fresh={...snapshot(lib.chatPresets[0],1),id:0};
+  lib.chatPresets[0].name='Edited';reads.length=0;
+  await saveWithSnapshot(store,lib,fresh);
+  const first=await h.page('0');
+  assert.deepEqual(plain(first.rows.map(r=>r.id)),keep===1?[0]:['future',0]);
+  assert.equal(first.keep,keep);assert.equal(bodies(reads).length,0);
+  const undo=await h.latest('0');assert.deepEqual(plain(undo),fresh);
+  assert.deepEqual(plain(bodies(reads)),[['chatPresetHistory','0',0]]);
+  const live=await open();
+  assert.deepEqual(plain(await live.h.latest(0)),fresh);
+  await live.h.setLimit(0,1);
+  assert.equal((await live.h.latest(0)).id,0);
+  await live.h.clear('0');assert.equal(await live.h.latest(0),null);
+  await live.h.append(storedRow('00','0'));
+  assert.equal((await live.h.latest('00')).id,'0');
+});
+
+test('v7 pages use open composite boundaries and reject stale reads and duplicate snapshot IDs',async()=>{
+  const open=device(),{db,lib,store,h,reads,tables}=await open();
+  const ids=[0,'00','9','a','b','z'];
+  for(const id of ids)await h.append(storedRow(0,id));
+  await h.append(storedRow('00','other'));
+  const peer=await open();
+  reads.length=0;
+  const first=await h.page('0',{size:2}),all=[];
+  let p=first;
+  for(let i=0;i<4;i++){
+    all.push(...p.rows);
+    if(!p.next)break;
+    assert.deepEqual(plain(p.next),['chatPresetHistoryMeta','0',7,String(p.rows.at(-1).id)]);
+    p=await h.page(0,{size:2,before:p.next,revision:p.revision});
+  }
+  assert.equal(p.next,null);assert.deepEqual(all.map(r=>r.id),ids.slice().reverse());
+  assert.equal(bodies(reads).length,0);
+  assert.ok(all.every(r=>!('value' in r) && r.bytes>0));
+  assert.deepEqual(plain(all.at(-1).bodyKey),['chatPresetHistory','0',0]);
+  assert.equal((await h.load(all.at(-1),first.revision)).id,0);assert.equal(bodies(reads).length,1);
+  await assert.rejects(h.load({...all[0],bodyKey:['chatPresetHistory','00','other']},first.revision));
+  const revision=db.revision(),token=tables.library.get('"workRevision"');
+  await assert.rejects(saveWithSnapshot(store,{...lib,chatPresets:[doc()]},storedRow('00','0')));
+  assert.equal(db.revision(),revision);assert.equal(tables.library.get('"workRevision"'),token);
+  assert.equal((await db.workingState(true)).library.chatPresets.length,0);
+  await peer.h.append(storedRow(0,'backwards',1));
+  const stale={code:'library-revision'};
+  await assert.rejects(h.page(0,{before:first.next,revision:first.revision}),stale);
+  await assert.rejects(h.load(first.rows[0],first.revision),stale);
+  await assert.rejects(h.setLimit(0,1,first.revision),stale);
+  const fresh=await h.page(0);
+  assert.equal((await h.latest(0)).id,'backwards');
+  await store.save(lib);
+  await assert.rejects(h.load(fresh.rows[0],fresh.revision),stale);
+  await assert.rejects(peer.h.page(0),stale);
+  const before=await h.page(0);
+  await store.save(lib,null,[],null,null,null,null,[],null,[],true);
+  await assert.rejects(h.page(0,{before:before.next,revision:before.revision}),stale);
+  assert.equal((await h.latest(0)).id,'backwards','works-only restore retains working state');
+});
+
+test('v7 repairs missing and orphan keys by owner without touching indexed bodies or writing on preview',async()=>{
+  const {h,db,tables,reads,writes}=await device()();
+  const put=(row)=>tables.library.set(key('chatPresetHistory',String(row.presetId),row.id),row);
+  const a=storedRow(0,0),b=storedRow(0,'00'),c=storedRow('00','other');
+  a.value=legacyDoc();put(a);put(b);put(c);reads.length=writes.length=0;
+  const preview=await db.previewBaseline(db.revision(),true,true);
+  assert.equal(preview.state.chatPresetHistory.snapshots.length,3);
+  assert.equal(writes.length,0);clean(preview.state);
+  reads.length=0;
+  const page=await h.page('0');assert.deepEqual(plain(page.rows.map(r=>r.id)),['00',0]);
+  assert.deepEqual(plain(bodies(reads).map(k=>k[1])),['0','0']);
+  assert.ok(!tables.library.has(key('chatPresetHistoryMeta','00',7,'other')));
+  clean(await h.load(page.rows[1],page.revision));
+  await assert.rejects(h.append(storedRow(0,'other')));
+  // An older v7 client can prune one row and add another without changing
+  // the total number of bodies. Its replacement ID is still globally owned.
+  tables.library.delete(key('chatPresetHistory','00','other'));
+  put(storedRow('00','legacy-replacement'));
+  await assert.rejects(h.append(storedRow(0,'legacy-replacement')));
+  tables.library.delete(key('chatPresetHistory','00','legacy-replacement'));put(c);
+  tables.library.delete(key('chatPresetHistoryMeta','0',7,'00'));
+  tables.library.delete(key('chatPresetHistoryId','00'));
+  tables.library.set(key('chatPresetHistoryMeta','0',10,'orphan'),{});
+  reads.length=0;
+  const fixed=await h.page(0);assert.deepEqual(plain(fixed.rows),plain(page.rows));
+  assert.deepEqual(plain(bodies(reads)),[['chatPresetHistory','0','00']]);
+  assert.ok(!tables.library.has(key('chatPresetHistoryMeta','0',10,'orphan')));
+  reads.length=0;
+  await h.append(storedRow(0,'later'));await h.setLimit(0,2);await h.page(0);
+  assert.equal(bodies(reads).length,0);
+  assert.equal((await h.page('00')).rows[0].id,'other');
+  const {state:work}=await db.workingState();
+  assert.deepEqual(Object.keys(work.chatPresetHistory).sort(),['limits','snapshots','version']);
+  assert.doesNotMatch(JSON.stringify(work),/HistoryMeta|HistoryLatest|HistoryId|bodyKey/);
+});
+
+test('v7 replacement and merge rebuild local indexes, rehearsal detects lost or corrupt metadata independently',async()=>{
+  const {db,h,env,store,tables,databases}=await device()();
+  const lib=store.verify({chatPresets:[doc(),doc('00')]}),incoming=withHistory(...Array.from({length:8},(_,i)=>storedRow(0,i)));
+  const transfer=async(data,mode)=>store.save(lib,null,[],null,null,null,
+    env.TAWorkBackup.transfer(await db.workingState(),data,mode));
+  await h.append(storedRow('old','discarded'));
+  await transfer(incoming,'replace');
+  assert.equal((await h.page('old')).rows.length,0);
+  assert.equal((await h.latest(0)).id,7);
+  const updated=storedRow(0,'fresh',1);await h.append(updated);
+  const merged=env.TAWorkBackup.merge((await db.workingState()).state,incoming,lib,
+    new Map([['chatPresets',new Map([['0','00']])]])).state;
+  await transfer(merged,'merge');
+  assert.equal((await h.latest(0)).id,'fresh');
+  const page=await h.page('00');
+  assert.equal(page.rows.length,5);
+  const copy=await h.load(page.rows[0],page.revision);
+  assert.equal(copy.value.id,'00');assert.equal(copy.presetId,'00');
+  assert.equal((await db.workingState()).state.chatPresetHistory.snapshots.length,17);
+  const verify=env.TARecoveryVerification;
+  for(const [i,corrupt] of [null,'chatPresetHistoryMeta','chatPresetHistoryId','chatPresetHistoryLatest'].entries()){
+    const rehearsal='quilvori-rehearsal-v1-'+String(i).repeat(32);
+    const result=await db.rehearse(rehearsal,lib,incoming,[],()=>{
+      if(!corrupt)return;
+      const rows=databases.get(rehearsal).tables.library;
+      const k=[...rows.keys()].find(name=>JSON.parse(name)[0]===corrupt);
+      assert.ok(k);
+      if(corrupt==='chatPresetHistoryLatest')rows.set(k,['chatPresetHistoryMeta','0',7,'missing']);
+      else rows.delete(k);
+    });
+    assert.deepEqual(plain(result.state.chatPresetHistory),plain(incoming.chatPresetHistory));
+    const report=verify.compare(lib,result.library,{state:incoming,diskState:result.state});
+    assert.deepEqual(plain(report.differences.map(d=>d.field)),corrupt?['chatPresetHistoryMeta']:[]);
+    assert.equal(JSON.stringify(report).includes('Version 0'),false);
+  }
+  assert.ok(tables.library.has(key('chatPresetHistoryId','fresh')));
+});
+
 test('v7 stores sanitized rows and work state atomically, prunes per-owner limits, and never exports local sync',async()=>{
   const open=device(),{env,store,db,lib,tables,h}=await open();
   const {preset,stripped}=presets.importNativePreset(poisoned().input,{id:0,name:'Sample'});
@@ -440,7 +643,7 @@ test('v7 reads old library, history and device-only baseline without allowing a 
   await assert.rejects(live.h.read());await assert.rejects(live.db.workingState());
 });
 
-async function workerRead(name,packet){
+async function workerRead(name,packet,live){
   const messages=[];
   const env=vm.createContext({structuredClone,crypto:webcrypto,URL,TextEncoder,TextDecoder,Blob,Response,ReadableStream,
     performance,setTimeout,clearTimeout,postMessage:data=>messages.push(data)});
@@ -451,6 +654,11 @@ async function workerRead(name,packet){
   env.importScripts(name+'.js');
   const file=new Blob(['\uFEFF',JSON.stringify(packet)]);
   if(name==='backup-preview-worker'){
+    if(live){
+      env.indexedDB=live.env.indexedDB;env.IDBKeyRange=live.env.IDBKeyRange;
+      await env.onmessage({data:{id:1,method:'prepare',args:[file,{indexed:true,revision:live.db.revision()},false]}});
+      return messages.at(-1);
+    }
     await env.onmessage({data:{id:1,method:'prepare',args:[file,{},true]}});
     if(!messages.at(-1).error)await env.onmessage({data:{id:2,method:'work',args:[]}});
   }else{
@@ -460,6 +668,20 @@ async function workerRead(name,packet){
   }
   return messages.at(-1);
 }
+test('backup preview worker inspects an existing unindexed v7 profile entirely read-only',async()=>{
+  const live=await device()(),{lib,env,tables,reads,writes}=live;
+  const stored=storedRow(0,'legacy');stored.value=legacyDoc();
+  tables.library.set(key('chatPresetHistory','0','legacy'),stored);
+  const packet=env.TAFormats.backupOf(lib,withHistory(storedRow(0,'incoming')));
+  reads.length=writes.length=0;
+  const result=await workerRead('backup-preview-worker',packet,live);
+  assert.equal(result.error,undefined);assert.equal(result.value.mergeError,'');
+  assert.ok(result.value.localCounts);
+  assert.equal(bodies(reads).length,1);
+  assert.equal(writes.length,0);
+  assert.ok(!tables.library.has(key('chatPresetHistoryMeta','0',7,'legacy')));
+  clean(result);
+});
 for(const name of ['backup-preview-worker','rehearsal-worker'])test(name+' migrates library and history but rejects forged values',async()=>{
   const packet={atelier:'tavern-atelier',backupVersion:2,library:{chatPresets:[legacyDoc()]},
     workState:withHistory({...snapshot(doc()),value:legacyDoc()})};

@@ -479,31 +479,104 @@ var TAChatPresetHistory;
         const key = '工作状态备份内容无效';
         throw Error((app.TAI18n?.t(key) ?? key) + ' (chatPresetHistory)');
     }
+    const timestamp = (t) => typeof t === 'number' && Number.isSafeInteger(t) && t >= 0;
+    function validHeader(row) {
+        return isId(row.id) && isId(row.presetId) && timestamp(row.time) &&
+            typeof row.reason === 'string' && typeof row.label === 'string' &&
+            !TAChatPresets.hasSensitiveData([row.id, row.presetId, row.label, row.reason]);
+    }
+    function validateSnapshot(row, stored = false) {
+        if (!exact(row, ['id', 'presetId', 'time', 'reason', 'label', 'value']) || !validHeader(row))
+            invalid();
+        const value = stored ? TAChatPresets.stripLegacyCloudFields(row.value) : row.value;
+        if (!TAChatPresets.valid(value) || !sameId(value.id, row.presetId))
+            invalid();
+        return { ...row, value };
+    }
+    TAChatPresetHistory.validateSnapshot = validateSnapshot;
+    function validateLimit(row) {
+        if (!exact(row, ['presetId', 'keep']) || !isId(row.presetId) || !timestamp(row.keep) ||
+            !row.keep || TAChatPresets.hasSensitiveData(row.presetId))
+            invalid();
+        return row;
+    }
+    TAChatPresetHistory.validateLimit = validateLimit;
+    // UTF-8 size of compact, validated JSON. Count escaped strings in place so
+    // a large script does not require both a JSON copy and an encoded buffer.
+    function stringBytes(s) {
+        let bytes = 2 + s.length;
+        if (!/["\\\x00-\x1f\u0080-\uffff]/.test(s))
+            return bytes;
+        for (let i = 0; i < s.length; i++) {
+            const c = s.charCodeAt(i);
+            if (c === 34 || c === 92)
+                bytes++;
+            else if (c < 32)
+                bytes += c === 8 || c === 9 || c === 10 || c === 12 || c === 13 ? 1 : 5;
+            else if (c >= 0xd800 && c <= 0xdfff) {
+                if ((s.codePointAt(i) ?? c) > 0xffff) {
+                    i++;
+                    bytes += 2;
+                }
+                else
+                    bytes += 5;
+            }
+            else if (c > 127)
+                bytes += c < 2048 ? 1 : 2;
+        }
+        return bytes;
+    }
+    function jsonBytes(value) {
+        if (typeof value === 'string')
+            return stringBytes(value);
+        if (!value || typeof value !== 'object')
+            return String(value).length;
+        let size = 2;
+        if (Array.isArray(value)) {
+            for (const item of value)
+                size += jsonBytes(item) + 1;
+        }
+        else {
+            for (const key of Object.keys(value))
+                size += stringBytes(key) + jsonBytes(value[key]) + 2;
+        }
+        return size > 2 ? size - 1 : size;
+    }
+    TAChatPresetHistory.jsonBytes = jsonBytes;
+    function summary({ id, presetId, time, reason, label, value }) {
+        return { id, presetId, time, reason, label, bodyKey: ['chatPresetHistory', String(presetId), id],
+            bytes: jsonBytes(value) };
+    }
+    TAChatPresetHistory.summary = summary;
+    function validateSummary(row) {
+        if (!exact(row, ['id', 'presetId', 'time', 'reason', 'label', 'bodyKey', 'bytes']) || !validHeader(row) ||
+            !timestamp(row.bytes) || !Array.isArray(row.bodyKey) || row.bodyKey.length !== 3 ||
+            row.bodyKey[0] !== 'chatPresetHistory' || row.bodyKey[1] !== String(row.presetId) || row.bodyKey[2] !== row.id)
+            invalid();
+        return row;
+    }
+    TAChatPresetHistory.validateSummary = validateSummary;
+    TAChatPresetHistory.metaKey = (row) => ['chatPresetHistoryMeta', String(row.presetId), row.time, String(row.id)];
+    const chronological = (a, b) => a.time - b.time || (String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0);
     function normalize(input, { stored = false } = {}) {
         if (!exact(input, ['version', 'snapshots', 'limits']) || input.version !== 1 ||
             !Array.isArray(input.snapshots) || !Array.isArray(input.limits))
             invalid();
         const ids = new Set(), limits = new Set();
-        const snapshots = stored ? input.snapshots.map(row => exact(row, ['id', 'presetId', 'time', 'reason', 'label', 'value'])
-            ? { ...row, value: TAChatPresets.stripLegacyCloudFields(row.value) } : row) : input.snapshots;
+        const snapshots = input.snapshots.map(row => validateSnapshot(row, stored));
         for (const row of snapshots) {
-            if (!exact(row, ['id', 'presetId', 'time', 'reason', 'label', 'value']) || !isId(row.id) || ids.has(String(row.id)) ||
-                !isId(row.presetId) || typeof row.time !== 'number' || !Number.isSafeInteger(row.time) || row.time < 0 ||
-                typeof row.reason !== 'string' || typeof row.label !== 'string' ||
-                !TAChatPresets.valid(row.value) || !sameId(row.value.id, row.presetId) ||
-                TAChatPresets.hasSensitiveData([row.id, row.presetId, row.label, row.reason]))
+            if (ids.has(String(row.id)))
                 invalid();
             ids.add(String(row.id));
         }
         for (const row of input.limits) {
-            if (!exact(row, ['presetId', 'keep']) || !isId(row.presetId) || limits.has(String(row.presetId)) ||
-                typeof row.keep !== 'number' || !Number.isSafeInteger(row.keep) || row.keep < 1 ||
-                TAChatPresets.hasSensitiveData(row.presetId))
+            validateLimit(row);
+            if (limits.has(String(row.presetId)))
                 invalid();
             limits.add(String(row.presetId));
         }
         const state = structuredClone({ ...input, snapshots });
-        state.snapshots.sort((a, b) => a.time - b.time || (String(a.id) < String(b.id) ? -1 : 1));
+        state.snapshots.sort(chronological);
         return state;
     }
     TAChatPresetHistory.normalize = normalize;
@@ -512,18 +585,29 @@ var TAChatPresetHistory;
         return normalize({ ...TAChatPresetHistory.empty(), snapshots: [row] }).snapshots[0];
     }
     TAChatPresetHistory.createSnapshot = createSnapshot;
-    function retain(state) {
-        const keep = new Map(state.limits.map(row => [String(row.presetId), row.keep]));
-        state.snapshots = state.snapshots.reverse().filter(row => {
-            const key = String(row.presetId), remaining = keep.get(key);
-            if (remaining === undefined)
-                return true;
-            keep.set(key, remaining - 1);
-            return remaining > 0;
-        }).reverse();
+    // Prune headers only. Commit order takes priority over clocks, including
+    // several edits to the same owner within one transaction.
+    function excess(rows, keep, priority) {
+        if (rows.length <= keep)
+            return [];
+        const rank = new Map(priority.map((id, i) => [String(id), i + 1]));
+        return rows.slice().sort((a, b) => (rank.get(String(b.id)) ?? 0) - (rank.get(String(a.id)) ?? 0) ||
+            chronological(b, a)).slice(keep);
+    }
+    TAChatPresetHistory.excess = excess;
+    function retain(state, priority) {
+        const dropped = new Set(), groups = new Map();
+        for (const { presetId } of state.limits)
+            groups.set(String(presetId), []);
+        for (const row of state.snapshots)
+            groups.get(String(row.presetId))?.push(row);
+        for (const { presetId, keep } of state.limits)
+            for (const row of excess(groups.get(String(presetId)), keep, priority))
+                dropped.add(String(row.id));
+        state.snapshots = state.snapshots.filter(r => !dropped.has(String(r.id)));
         return state;
     }
-    function trim(input) { return retain(normalize(input)); }
+    function trim(input) { return retain(normalize(input), []); }
     TAChatPresetHistory.trim = trim;
     // The value, not a device's snapshot ID or the ordering of extension keys,
     // identifies an already imported version.
@@ -567,8 +651,7 @@ var TAChatPresetHistory;
         return trim(result);
     }
     TAChatPresetHistory.merge = merge;
-    function apply(state, change) {
-        const next = normalize(state);
+    function applyTo(next, change, priority) {
         if (change.clear !== undefined) {
             if (!isId(change.clear))
                 invalid();
@@ -577,13 +660,22 @@ var TAChatPresetHistory;
         }
         if (change.limit) {
             next.limits = next.limits.filter(row => !sameId(row.presetId, change.limit.presetId));
-            next.limits.push(change.limit);
+            next.limits.push(structuredClone(validateLimit(change.limit)));
         }
-        next.snapshots.push(...change.snapshots);
-        return trim(next);
+        const ids = new Set(next.snapshots.map(r => String(r.id)));
+        for (const row of change.snapshots) {
+            if (ids.has(String(row.id)))
+                invalid();
+            ids.add(String(row.id));
+            next.snapshots.push(structuredClone(validateSnapshot(row)));
+        }
+        next.snapshots.sort(chronological);
+        return retain(next, priority.concat(change.snapshots.map(r => r.id)));
     }
+    function apply(state, change) { return applyTo(normalize(state), change, []); }
     TAChatPresetHistory.apply = apply;
-    let memory = TAChatPresetHistory.empty(), owner;
+    let memory = TAChatPresetHistory.empty(), owner, serial = 0;
+    const pointers = new Map(), headers = new Map();
     function temporary() {
         if (app.indexedDB)
             invalid();
@@ -591,6 +683,9 @@ var TAChatPresetHistory;
         if (current !== owner) {
             memory = TAChatPresetHistory.empty();
             owner = current;
+            headers.clear();
+            pointers.clear();
+            serial++;
         }
         return memory;
     }
@@ -599,15 +694,102 @@ var TAChatPresetHistory;
         return db?.database() ? db.readChatPresetHistory() : structuredClone(temporary());
     }
     TAChatPresetHistory.read = read;
-    async function write(change) {
+    function checkMemory(revision) {
+        temporary();
+        const seq = app.TAStore?.legacyRevision ? app.TAStore.legacyRevision() : 0;
+        if (seq === null || revision && (owner !== revision.identity || revision.seq !== seq || revision.workRevision !== serial))
+            throw Object.assign(Error('chatPreset.stale'), { code: 'library-revision' });
+        return { identity: owner, seq, workRevision: serial };
+    }
+    async function checkRevision(revision) {
         const db = app.TALibraryDB;
         if (db?.database())
-            return db.updateChatPresetHistory(change);
-        memory = apply(temporary(), change);
-        return structuredClone(memory);
+            return db.checkChatPresetRevision(revision);
+        checkMemory(revision);
+    }
+    TAChatPresetHistory.checkRevision = checkRevision;
+    function validateQuery(id, query = {}) {
+        const { size = 5, before, revision } = query;
+        if (!isId(id) || !Number.isSafeInteger(size) || size < 1 || size > 100 || before != null &&
+            (!revision || !Array.isArray(before) || before.length !== 4 || before[0] !== 'chatPresetHistoryMeta' ||
+                before[1] !== String(id) || !timestamp(before[2]) || typeof before[3] !== 'string' || !isId(before[3])))
+            invalid();
+        return structuredClone({ size, before, revision });
+    }
+    TAChatPresetHistory.validateQuery = validateQuery;
+    async function page(id, query = {}) {
+        const db = app.TALibraryDB;
+        if (db?.database())
+            return db.readChatPresetPage(id, query);
+        const { size, before, revision } = validateQuery(id, query);
+        const current = checkMemory(revision);
+        const available = memory.snapshots.filter(row => sameId(row.presetId, id) &&
+            (!before || chronological(row, { time: before[2], id: before[3] }) < 0)).reverse();
+        const rows = available.slice(0, size).map(r => headers.get(String(r.id)));
+        return structuredClone({ rows, keep: memory.limits.find(r => sameId(r.presetId, id))?.keep,
+            next: available.length > size ? TAChatPresetHistory.metaKey(rows[rows.length - 1]) : null, revision: current });
+    }
+    TAChatPresetHistory.page = page;
+    async function load(item, revision) {
+        validateSummary(item);
+        if (!revision)
+            invalid();
+        const db = app.TALibraryDB;
+        if (db?.database())
+            return db.readChatPresetSnapshot(item, revision);
+        checkMemory(revision);
+        const row = memory.snapshots.find(r => r.id === item.id && sameId(r.presetId, item.presetId) && r.time === item.time);
+        if (!row)
+            invalid();
+        return structuredClone(row);
+    }
+    TAChatPresetHistory.load = load;
+    async function latest(id) {
+        if (!isId(id))
+            invalid();
+        const db = app.TALibraryDB;
+        if (db?.database())
+            return db.latestChatPresetSnapshot(id);
+        checkMemory();
+        const rows = memory.snapshots.filter(r => sameId(r.presetId, id));
+        return structuredClone(rows.find(r => r.id === pointers.get(String(id))) ?? rows[rows.length - 1] ?? null);
+    }
+    TAChatPresetHistory.latest = latest;
+    // The legacy store must reject a bad preimage before saving the manuscript.
+    // Its existing rows are private validated copies, so only inspect incoming rows.
+    function checkAppend(snapshots) {
+        checkMemory();
+        const ids = new Set();
+        for (const row of snapshots) {
+            const id = String(validateSnapshot(row).id);
+            if (headers.has(id) || ids.has(id))
+                invalid();
+            ids.add(id);
+        }
+    }
+    TAChatPresetHistory.checkAppend = checkAppend;
+    async function write(change, revision) {
+        const db = app.TALibraryDB;
+        if (db?.database())
+            return db.updateChatPresetHistory(change, revision);
+        checkMemory(revision);
+        const next = applyTo({ ...memory, snapshots: memory.snapshots.slice() }, change, Array.from(pointers.values()));
+        const kept = new Set(next.snapshots.map(r => String(r.id)));
+        for (const key of headers.keys())
+            if (!kept.has(key))
+                headers.delete(key);
+        if (change.clear !== undefined)
+            pointers.delete(String(change.clear));
+        for (const row of change.snapshots)
+            if (kept.has(String(row.id))) {
+                headers.set(String(row.id), summary(row));
+                pointers.set(String(row.presetId), row.id);
+            }
+        memory = next;
+        serial++;
     }
     TAChatPresetHistory.append = (snapshot) => write({ snapshots: [snapshot] });
-    TAChatPresetHistory.setLimit = (presetId, keep) => write({ snapshots: [], limit: { presetId, keep } });
+    TAChatPresetHistory.setLimit = (presetId, keep, revision) => write({ snapshots: [], limit: { presetId, keep } }, revision);
     TAChatPresetHistory.clear = (presetId) => write({ snapshots: [], clear: presetId });
 })(TAChatPresetHistory || (TAChatPresetHistory = {}));
 "use strict";

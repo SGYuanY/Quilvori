@@ -463,8 +463,7 @@
       }
       const imports=options.importSnapshots?.length ? root.TAHistory.importedRows(candidate,options.importSnapshots) : undefined;
       const presetSnapshots=options.chatPresetSnapshots,db=root.TALibraryDB?.database();
-      if(presetSnapshots?.length && !db)
-        root.TAChatPresetHistory.apply(await root.TAChatPresetHistory.read(),{snapshots:presetSnapshots});
+      if(presetSnapshots?.length && !db)root.TAChatPresetHistory.checkAppend(presetSnapshots);
       const warning = clearVersions ? await TAStore.erase(candidate,guard) : db ?
         await TAStore.save(candidate,guard,snapshots,draft,scopes,options.restore,transfer,imports,fileBinding,options.syncHints,
           replacement,options.trash,options.session,...(presetSnapshots?.length?[unbound,presetSnapshots]:unbound.length?[unbound]:[])) :

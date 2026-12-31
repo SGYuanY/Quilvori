@@ -75,16 +75,28 @@ namespace TAChatPresetAssembly {
     if(protocol==='anthropic')return !model.maxOutputTokens || model.maxOutputTokens>1024;
     return ['chat','responses'].includes(protocol) && ['openai','azure','deepseek'].includes(provider);
   }
+  // Never enumerate a native preset's raw settings. Unknown keys may hold
+  // multi-megabyte scripts or device configuration.
+  const samplingKeys=['temperature','top_p','top_k','top_a','min_p','presence_penalty','frequency_penalty',
+    'repetition_penalty','openai_max_context','openai_max_tokens','seed','stream_openai'];
+  export function samplingParams(raw:Preset['rawParams']){
+    const params:Record<string,number|boolean|string|null>={};
+    for(const key of samplingKeys){
+      if(!Object.hasOwn(raw,key))continue;
+      const value=raw[key];
+      if(value===null || typeof value==='boolean' || typeof value==='number' && Number.isFinite(value) ||
+          typeof value==='string' && value.length<=128 && !TAChatPresets.hasSensitiveData(value))params[key]=value;
+    }
+    return params;
+  }
   export function resolveSamplingSupport(preset:Pick<Preset,'rawParams'>|null|undefined,
       protocol?:string,providerId?:string,modelConfig:Model={}){
     const requested=protocol ?? modelConfig.protocol ?? 'chat';
     const wire=requested==='auto'?'responses':requested;
     const provider=providerId ?? modelConfig.providerId ?? '';
     const rules:Record<string,Rule>=Object.hasOwn(matrix,wire)?matrix[wire as Protocol]:{};
-    const raw=preset?.rawParams ?? {};
-    const sanitized=preset?TAChatPresets.stripSensitiveFields(raw).sanitized:{};
     const rows:Parameter[]=[],wireSampling:Record<string,number>={};
-    for(const [key,savedValue] of Object.entries(sanitized as Record<string,unknown>)){
+    for(const [key,savedValue] of Object.entries(samplingParams(preset?.rawParams ?? {}))){
       const rule=Object.hasOwn(rules,key)?rules[key]:undefined;
       const row:Parameter={key,savedValue,wireField:rule?.[0] ?? null,wireValue:null,
         status:'saved-inactive',reasonKey:'sampling.unsupported'};
