@@ -14,6 +14,7 @@ namespace TAChatPresetAI {
   }
   const architect='chat-preset:architect',reconcile='chat-preset:reconcile',organize='organize_ui',revise='chat-preset:revise';
   const prescribe='chat-preset:prescribe',advisor='stitch_advisor';
+  const explainBlock='chat-preset:explain_block';
   export const symptoms=Object.freeze({
     impersonation:'替玩家说话或行动',cliche:'套话反复出现',ooc:'人设跑偏',conflict:'指令相互冲突',
     pacing:'节奏拖沓',format_drift:'格式或状态栏漂移',token_bloat:'规则过于冗长',macro_issue:'宏或变量异常',
@@ -27,10 +28,11 @@ namespace TAChatPresetAI {
   type Level=keyof typeof levels;
   const detailNames={concise:'精简骨架',standard:'标准骨架',detailed:'详细骨架'};
   type Descriptor={task:string;mode?:string;label:string;stable:readonly string[];cap:number|typeof levels|typeof reviseBudget;
-    minimum:number;format:'legacy'|'diagnose'|'architect'|'organize_ui'|'revise'|'split'|'prescribe'|'stitch_advisor'};
+    minimum:number;format:'legacy'|'explain_block'|'diagnose'|'architect'|'organize_ui'|'revise'|'split'|'prescribe'|'stitch_advisor'};
   const legacyKeys=['prompts','order'];
   const tasks:Descriptor[]=[
     {task:'chat-preset:explain',format:'legacy',label:'AI 分组解说',stable:legacyKeys,cap:4096,minimum:512},
+    {task:explainBlock,format:'explain_block',label:'AI 单块白话解读',stable:['scopeId','target'],cap:2048,minimum:256},
     {task:revise,format:'legacy',label:'AI 局部改稿',stable:legacyKeys,cap:16384,minimum:1024},
     ...Object.keys(reviseModes).map((mode):Descriptor=>({task:revise,mode,format:mode==='split'?'split':'revise',
       label:'AI 局部改稿',stable:['scopeId','order','catalog'],cap:reviseBudget,minimum:1024})),
@@ -51,7 +53,11 @@ namespace TAChatPresetAI {
     check(item);
     return item;
   }
-  export const stableKeys=(task:string,mode?:unknown)=>[...descriptor(task,mode).stable];
+  export function stableKeys(task:string,mode?:unknown,input?:Row){
+    const keys=[...descriptor(task,mode).stable];
+    if(input?.workContext && [architect,revise,prescribe].includes(task))keys.push('workContext');
+    return keys;
+  }
   function level(value:unknown):Level{
     if(value===undefined)return 'standard';
     check(typeof value==='string' && Object.hasOwn(levels,value));
@@ -79,10 +85,23 @@ namespace TAChatPresetAI {
   export const minimumText=(task:string,mode?:unknown)=>descriptor(task,mode).minimum;
   export const isDiagnostic=(task:string)=>format(task)==='diagnose';
   export function describeScope(task:string,input:Row,tr:(key:string,vars?:Record<string,Id>)=>string){
+    const base=taskScope(task,input,tr),work=input.workContext;
+    if(!object(work) || !object(work.summary))return base;
+    const summary=work.summary;
+    const notes=[base,tr(work.mode==='genre_generic'?'同题材通用':'作品专配')];
+    if(object(work.card))notes.push(tr('chatPreset.workCard',{name:text(work.card.name)?work.card.name:'—'}));
+    if(work.book)notes.push(tr('chatPreset.workBook',{name:text(summary.bookName)?summary.bookName:'—',
+      included:Number(summary.includedEntries),total:Number(summary.totalEntries)}));
+    if(object(work.persona))notes.push(tr('chatPreset.workPersona',{name:text(work.persona.name)?work.persona.name:'—'}));
+    if(summary.truncated)notes.push(tr('参考内容已节选'));
+    return notes.join(' · ');
+  }
+  function taskScope(task:string,input:Row,tr:(key:string,vars?:Record<string,Id>)=>string){
     const kind=descriptor(task,input?.mode).format;
-    if(kind==='architect')return tr('chatPreset.architectScope',{
+    if(kind==='architect')return tr(input.workContext?'chatPreset.architectWithWork':'chatPreset.architectScope',{
       level:tr(detailNames[level(object(input?.brief)?input.brief.detailLevel:undefined)])});
     const scope=isId(input?.scopeId)?input.scopeId:'—';
+    if(kind==='explain_block')return tr('chatPreset.blockScope',{scope});
     if((kind==='revise' || kind==='split') && isReviseMode(input.mode))return tr('chatPreset.reviseScope',{
       scope,mode:tr(reviseModes[input.mode]),count:Array.isArray(input.targets)?input.targets.length:0,
       catalog:Array.isArray(input.catalog)?input.catalog.length:0});
@@ -105,7 +124,7 @@ namespace TAChatPresetAI {
   function revision(doc:Document,scopeId:Id,task:string,mode?:string){
     // A writable proposal is only valid for the exact document reviewed,
     // including drafts that changed before updatedAt was advanced.
-    if(task===prescribe || task===reconcile || isReviseMode(mode))return JSON.stringify(doc);
+    if(task===explainBlock || task===prescribe || task===reconcile || isReviseMode(mode))return JSON.stringify(doc);
     const {id,meta,prompts,prompt_order}=doc;
     const scope=prompt_order.find(row=>sameId(row.character_id,scopeId));
     return JSON.stringify([id,meta.updatedAt,meta.activeScopeId,meta.noSendIdentifiers,meta.lockedIdentifiers,
@@ -151,6 +170,64 @@ namespace TAChatPresetAI {
     }
     return {sanitized,scope,lockedIdentifiers,visible,order,distinctive,privateOnly,bind};
   }
+  export function projectExplainBlock(doc:Document,options:{scopeId?:Id;identifier:Id}){
+    check(object(options) && Object.keys(options).every(k=>k==='scopeId' || k==='identifier') &&
+      isId(options.identifier) && (options.scopeId===undefined || isId(options.scopeId)));
+    const {scope,visible,order,privateOnly,bind}=source(doc,options);
+    const prompt=visible.get(String(options.identifier));
+    check(prompt && !isMarker(prompt) && !isSeparator(prompt));
+    const seen=new Set<string>();
+    const rows=order.filter(row=>{
+      const key=String(row.identifier);
+      if(seen.has(key))return false;
+      seen.add(key);
+      return true;
+    });
+    const index=rows.findIndex(row=>sameId(row.identifier,prompt.identifier));
+    let marker:string|null=null;
+    const before:Row[]=[],after:Row[]=[];
+    if(index!==-1)for(const [i,row] of rows.entries()){
+      const p=visible.get(String(row.identifier))!;
+      if(isMarker(p)){
+        if(i<index)marker=String(p.identifier);
+        continue;
+      }
+      if(i===index || isSeparator(p))continue;
+      const info={name:(p.name ?? '').slice(0,160).replace(/[\ud800-\udbff]$/,''),
+        position:p.injection_position ?? 0,depth:p.injection_depth ?? 4,enabled:row.enabled};
+      if(i<index){
+        before.push(info);
+        if(before.length>2)before.shift();
+      }else{
+        after.push(info);
+        if(after.length===2)break;
+      }
+    }
+    const body=prompt.content ?? '',content=body.slice(0,12000).replace(/[\ud800-\udbff]$/,'');
+    const target={identifier:prompt.identifier,name:prompt.name ?? '',role:prompt.role || 'system',content,
+      ...(content.length<body.length?{truncated:true}:{}),enabled:rows[index]?.enabled ?? false,
+      position:prompt.injection_position ?? 0,depth:prompt.injection_depth ?? 4,order:prompt.injection_order ?? 100,
+      triggers:[...prompt.injection_trigger ?? []]};
+    const input={scopeId:scope.character_id,target,location:{marker,unlisted:index<0,before,after}};
+    check([target.name,target.content,target.role,...target.triggers,...before.map(p=>p.name),...after.map(p=>p.name)]
+      .every(TAChatPresets.safeLocalText));
+    const privateText=privateOnly();
+    checkCopies(input,privateText);
+    return bind(explainBlock,input,[],privateText);
+  }
+  function explanation(raw:Row){
+    exact(raw,['summary','whatItControls','impactIfDisabled','tips']);
+    function sentence(value:unknown,max:number){
+      const result=shortText(value,max);
+      check(TAChatPresets.safeLocalText(result) && !/[\u202a-\u202e\u2066-\u2069]/u.test(result),responseError);
+      return result;
+    }
+    const {summary,whatItControls,impactIfDisabled,tips}=raw;
+    check(tips===undefined || Array.isArray(tips) && tips.length<=6,responseError);
+    return {summary:sentence(summary,500),whatItControls:sentence(whatItControls,2000),
+      impactIfDisabled:sentence(impactIfDisabled,1600),...(tips?{tips:tips.map(item=>sentence(item,400))}:{})};
+  }
+
   export function projectLegacy(preset:Document,options:{scopeId?:Id;selectedIdentifiers?:Id[];instruction?:string;mode?:unknown}={}){
     const {lockedIdentifiers,visible,order,distinctive,bind}=source(preset,options);
     const locks=new Set(lockedIdentifiers.map(String));
@@ -228,21 +305,149 @@ namespace TAChatPresetAI {
   function exact(row:unknown,keys:readonly string[]):asserts row is Row{
     check(object(row) && Object.keys(row).every(k=>keys.includes(k)),responseError);
   }
-  const briefLimits={name:120,genre:300,tone:300,pov:200,pacing:300,rules:4000};
+  type RuleLanguage='en_strong'|'bilingual'|'zh_only';
+  const languages=['en_strong','bilingual','zh_only'];
+  const families=['claude','gemini','deepseek','openai','local','general'];
+  const painPoints=['impersonation','cliche','ooc','omniscience','summary_ending','repetition',
+    'wall_of_text','translationese','pacing_slow','format_drift'];
+  const lengths=['short','medium','long','adaptive'];
+  const briefLimits={name:120,genre:300,tone:300,pov:200,pacing:300,rules:4000,freeNote:2000};
   export function sanitizeArchitectBrief(raw:unknown){
+    const bad='chatPreset.badBrief';
+    const enums={ruleLanguage:languages,targetModelFamily:families,lengthFeel:lengths};
     check(object(raw) && !hasSensitiveData(raw) && Object.hasOwn(raw,'genre') && text(raw.genre) &&
-      Object.keys(raw).every(key=>key==='detailLevel' || Object.hasOwn(briefLimits,key)),'chatPreset.badBrief');
-    const brief:Record<string,string>={detailLevel:level(raw.detailLevel)};
+      Object.keys(raw).every(key=>key==='detailLevel' || key==='painPoints' ||
+        Object.hasOwn(enums,key) || Object.hasOwn(briefLimits,key)),bad);
+    const brief:Record<string,string|string[]>={detailLevel:level(raw.detailLevel)};
     for(const [key,max] of Object.entries(briefLimits)){
       if(!Object.hasOwn(raw,key))continue;
       const value=raw[key];
-      check(wellFormed(value) && value.length<=max,'chatPreset.badBrief');
+      check(TAChatPresets.safeLocalText(value) && value.length<=max,bad);
       if(value.trim())brief[key]=value.trim();
+    }
+    // Omit absent switches from legacy briefs. The prompt defaults to en_strong.
+    for(const [key,list] of Object.entries(enums))if(Object.hasOwn(raw,key)){
+      const value=raw[key];
+      check(text(value) && list.includes(value),bad);
+      brief[key]=value;
+    }
+    if(Object.hasOwn(raw,'painPoints')){
+      const points=raw.painPoints;
+      check(Array.isArray(points) && points.length<=10 && points.every(item=>painPoints.includes(item)),bad);
+      brief.painPoints=[...new Set(points)];
     }
     return brief;
   }
-  export function projectArchitect(raw:unknown){
-    const input={brief:sanitizeArchitectBrief(raw)};
+
+  type WorkOptions={mode?:'dedicated'|'genre_generic';card?:Row|null;book?:Row|null;persona?:Row|null;bookEntryIds?:Id[]};
+  const references=new WeakMap<object,string>();
+  // Generic briefs use only a closed vocabulary of observations. Deleting
+  // names alone would still disclose places and names embedded in the prose.
+  const cues:Record<string,RegExp>={
+    mystery:/悬疑|推理|线索|侦探|mystery|detective|clue/i,fantasy:/魔法|奇幻|仙侠|fantasy|magic/i,
+    modern:/现代|日常|都市|contemporary|urban/i,historical:/古风|古代|朝廷|historical/i,
+    science_fiction:/科幻|星际|太空|science fiction|sci-fi/i,romance:/恋爱|爱情|情感|romance/i,
+    dialogue:/对白|对话|dialogue|[「“]/i,restrained:/留白|克制|restrained/i,
+    fast:/快节奏|紧凑|fast.paced|brisk/i,slow:/慢热|舒缓|slow.burn/i,player_agency:/代演|抢话|impersonat/i,
+    limited_knowledge:/限知|全知|omniscien/i,status_display:/状态栏|status.bar/i,
+  };
+  export function projectWorkContext(options:WorkOptions){
+    check(object(options) && Object.keys(options).every(k=>['mode','card','book','persona','bookEntryIds'].includes(k)));
+    const {mode='dedicated',card,book,persona,bookEntryIds}=options;
+    check(mode==='dedicated' || mode==='genre_generic');
+    check([card,book,persona].every(row=>row==null || object(row)) && (card || book || persona));
+    check(bookEntryIds===undefined || (book && Array.isArray(bookEntryIds) && bookEntryIds.every(isId)));
+    const generic=mode==='genre_generic',wanted=bookEntryIds && new Set(bookEntryIds.map(String));
+    const entries=book?.entries ?? [];
+    check(Array.isArray(entries));
+    const total=object(book?.scope)?book.scope.totalEntries:undefined;
+    const summary={bookName:'',includedEntries:0,totalEntries:typeof total==='number' && Number.isSafeInteger(total)?
+      Math.max(entries.length,total):entries.length,truncated:false};
+    const result:Row={mode,summary};
+    let remaining=20000;
+    function clip(value:unknown,max:number){
+      if(typeof value!=='string')return '';
+      let part=value.slice(0,Math.min(max,remaining)).replace(/[\ud800-\udbff]$/,'');
+      if(part.length<value.length)summary.truncated=true;
+      check(TAChatPresets.safeLocalText(part) && !/data:\s*(?:image|audio|video)\//i.test(part));
+      if(generic)return part;
+      // Reserve space for object keys and charge the JSON-escaped text.
+      while(JSON.stringify(part).length-2>remaining){
+        part=part.slice(0,Math.floor(part.length/2)).replace(/[\ud800-\udbff]$/,'');
+        summary.truncated=true;
+      }
+      remaining-=JSON.stringify(part).length-2;
+      return part;
+    }
+    function strings(values:unknown,limit:number){
+      if(!Array.isArray(values))return [];
+      if(values.length>limit)summary.truncated=true;
+      return values.slice(0,limit).map(v=>clip(v,100)).filter(Boolean);
+    }
+    function traits(parts:unknown[]){
+      const sample=JSON.stringify(parts);
+      return Object.keys(cues).filter(key=>cues[key]!.test(sample));
+    }
+    if(card){
+      const ext=object(card.stMetadata)?card.stMetadata.extensions:undefined;
+      const depth=card.depthPromptState==='cleared'?null:card.depth_prompt ?? (object(ext)?ext.depth_prompt:undefined);
+      const directives={system_prompt:clip(card.system_prompt,2000),post_history_instructions:clip(card.post_history_instructions,2000),
+        ...(object(depth) && text(depth.prompt)?{depth_prompt:{prompt:clip(depth.prompt,1200),
+          depth:typeof depth.depth==='number' && Number.isSafeInteger(depth.depth) && depth.depth>=0?depth.depth:4,
+          role:depth.role==='assistant' || depth.role==='user'?depth.role:'system'}}:{})};
+      const fields={tags:strings(card.tags,12),description:clip(card.description,2400),personality:clip(card.personality,1200),
+        scenario:clip(card.scenario,1400),first_mes:clip(card.first_mes,1000)};
+      if(generic)result.card={traits:traits([fields,directives])};
+      else{
+        result.card={name:clip(card.name,160),...fields};
+        result.cardDirectives=directives;
+      }
+    }
+    if(persona){
+      result.persona=generic?{traits:traits([clip(persona.description,1400)])}:
+        {name:clip(persona.name,160),title:clip(persona.title,160),description:clip(persona.description,1400)};
+    }
+    if(book){
+      const rows:Row[]=[];
+      result.book={entries:rows};
+      if(!generic)summary.bookName=clip(book.name,160);
+      let room=24000-JSON.stringify(result).length-12;
+      for(const entry of entries){
+        if(!object(entry) || (wanted && (!isId(entry.id) || !wanted.has(String(entry.id)))))continue;
+        if(room<100 || !remaining){summary.truncated=true;break;}
+        const comment=clip(entry.comment,160),keys=strings(entry.keys,8),content=clip(entry.content,1200);
+        const row={constant:entry.constant===true,enabled:entry.enabled!==false,
+          ...(generic?{traits:traits([comment,keys,content])}:{comment,keys,content})};
+        const size=JSON.stringify(row).length+1;
+        if(size>room){summary.truncated=true;break;}
+        room-=size;
+        rows.push(row);
+      }
+      summary.includedEntries=rows.length;
+      if(rows.length<summary.totalEntries)summary.truncated=true;
+    }
+    const wire=JSON.stringify(result);
+    check(wire.length<=24000 && !hasSensitiveData(result));
+    references.set(result,wire);
+    return result;
+  }
+  type WritingOptions={workContext?:ReturnType<typeof projectWorkContext>;ruleLanguage?:RuleLanguage};
+  function writingOptions({workContext,ruleLanguage}:WritingOptions,privateText:string[]=[]){
+    if(ruleLanguage!==undefined)check(languages.includes(ruleLanguage));
+    if(workContext!==undefined){
+      check(object(workContext) && references.has(workContext) && references.get(workContext)===JSON.stringify(workContext));
+      checkCopies(workContext,privateText);
+      // A clipped card or entry can contain only the beginning of a private
+      // block. A full-text comparison alone would miss a long pasted rule.
+      if(object(workContext.summary) && workContext.summary.truncated){
+        checkCopies(workContext,privateText.filter(s=>s.length>96).map(s=>s.slice(0,96)));
+      }
+    }
+    return {...(workContext?{workContext}:{}),...(ruleLanguage?{ruleLanguage}:{})};
+  }
+  export function projectArchitect(raw:unknown,options:Pick<WritingOptions,'workContext'>={}){
+    check(object(options) && Object.keys(options).every(key=>key==='workContext'));
+    const input={brief:sanitizeArchitectBrief(raw),...writingOptions(options)};
     projections.set(input,{task:architect,mode:undefined,serialized:JSON.stringify(input),
       visibleIds:new Set(),writableIds:new Set(),privateText:[]});
     return input;
@@ -350,7 +555,7 @@ namespace TAChatPresetAI {
     return doc;
   }
 
-  type ReviseOptions={scopeId?:Id;mode:ReviseMode;selectedIdentifiers:Id[];instruction?:string;styleTarget?:string};
+  type ReviseOptions=WritingOptions & {scopeId?:Id;mode:ReviseMode;selectedIdentifiers:Id[];instruction?:string;styleTarget?:string};
   // Imported ST blocks can spell the default role as either absent or empty.
   export const canSplitRole=(role?:string)=>['system','user','assistant'].includes(role || 'system');
   const validReference=(value:unknown):value is Id=>isId(value) && (typeof value!=='string' || wellFormed(value));
@@ -364,7 +569,7 @@ namespace TAChatPresetAI {
   }
   export function projectRevise(preset:Document,options:ReviseOptions){
     check(object(options) && !hasSensitiveData(options) &&
-      Object.keys(options).every(key=>['scopeId','mode','selectedIdentifiers','instruction','styleTarget'].includes(key)));
+      Object.keys(options).every(key=>['scopeId','mode','selectedIdentifiers','instruction','styleTarget','workContext','ruleLanguage'].includes(key)));
     const {mode,selectedIdentifiers:ids,instruction='',styleTarget=''}=options;
     check(isReviseMode(mode) && (options.scopeId===undefined || validReference(options.scopeId)) &&
       Array.isArray(ids) && ids.length && ids.every(validReference) && new Set(ids.map(String)).size===ids.length);
@@ -399,7 +604,8 @@ namespace TAChatPresetAI {
       }
       return {...metadata(p),content:p.content ?? '',sharedScopeCount:otherScopes(sanitized,scopeId,id).length};
     });
-    const input={scopeId,order:[...listed.values()],catalog,mode,targets,instruction,...(mode==='adapt_style'?{styleTarget}:{})};
+    const input={scopeId,order:[...listed.values()],catalog,mode,targets,instruction,
+      ...writingOptions(options,privateText),...(mode==='adapt_style'?{styleTarget}:{})};
     return bind(revise,input,ids,privateText);
   }
 
@@ -646,11 +852,11 @@ namespace TAChatPresetAI {
   }
 
   type AdviceOptions={scopeId?:Id;instruction?:string};
-  type PrescriptionOptions=AdviceOptions & {symptoms?:(keyof typeof symptoms)[];trigger?:string;
+  type PrescriptionOptions=AdviceOptions & WritingOptions & {symptoms?:(keyof typeof symptoms)[];trigger?:string;
     selectedIdentifiers?:Id[];chatSamples?:string[];clicheHits?:{term:string;count:number;category?:string}[]};
   function adviceSource(doc:Document,options:AdviceOptions,mode?:typeof advisor){
     const allowed=mode===advisor?['scopeId','instruction']:
-      ['scopeId','instruction','symptoms','trigger','selectedIdentifiers','chatSamples','clicheHits'];
+      ['scopeId','instruction','symptoms','trigger','selectedIdentifiers','chatSamples','clicheHits','workContext','ruleLanguage'];
     check(object(options) && !hasSensitiveData(options) && Object.keys(options).every(key=>allowed.includes(key)) &&
       (options.scopeId===undefined || validReference(options.scopeId)));
     const {instruction=''}=options;
@@ -703,6 +909,7 @@ namespace TAChatPresetAI {
     const catalog=rows.filter(p=>!sent.has(String(p.identifier)) || p.marker || p.separator)
       .map(p=>({...p,...snippet(visible.get(String(p.identifier))!,p.marker,p.separator)}));
     const input={scopeId,order,prompts,catalog,trigger,symptoms:[...issues],instruction,
+      ...writingOptions(options,privateText),
       chatSamples:[...chatSamples],clicheHits:clicheHits.map(hit=>({...hit}))};
     checkCopies(input,privateText);
     // An edit replaces the entire body. Catalog excerpts and clipped text
@@ -1120,7 +1327,7 @@ namespace TAChatPresetAI {
     return TAChatPresetUIMeta.configure(doc,scopeId,next);
   }
 
-  type Projection=ReturnType<typeof projectLegacy>|ReturnType<typeof projectDiagnose>|ReturnType<typeof projectArchitect>|
+  type Projection=ReturnType<typeof projectExplainBlock>|ReturnType<typeof projectLegacy>|ReturnType<typeof projectDiagnose>|ReturnType<typeof projectArchitect>|
     OrganizeInput|ReviseInput|PrescriptionInput|AdvisorInput;
   export function checkInput<T extends object>(task:string,input:T,mode?:unknown){
     const binding=projections.get(input);
@@ -1178,6 +1385,7 @@ namespace TAChatPresetAI {
     checkResponse(task,raw,input);
     const binding=projections.get(input)!;
     check(object(raw),'chatPreset.response');
+    if('target' in input)return explanation(raw);
     if('brief' in input){
       const proposal=architecture(raw);
       blueprints.set(proposal,{input,serialized:JSON.stringify(proposal)});

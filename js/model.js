@@ -690,7 +690,7 @@
   // Projections intentionally omit their local document ID. Remember it at
   // creation time without changing the projection or its validation receipt.
   const projectionOwners=new WeakMap();
-  for(const name of ['projectLegacy','projectDiagnose','projectOrganizeUI','projectRevise','projectPrescribe','projectStitchAdvisor']){
+  for(const name of ['projectLegacy','projectExplainBlock','projectDiagnose','projectOrganizeUI','projectRevise','projectPrescribe','projectStitchAdvisor']){
     const ai=root.TAChatPresetAI,project=ai?.[name];
     if(typeof project!=='function' || Object.isFrozen(ai))continue;
     ai[name]=function(doc,...args){
@@ -790,7 +790,7 @@
         th: "泰语",
       }[root.TAI18n?.prefs?.lang || "zh"] || "中文";
     text += chatPresetTask(mode)
-      ? `\n用${language}撰写解说和诊断。改稿正文沿用各块原文的语言，除非用户要求翻译。新写内容沿用 brief 的语言。逐字引用原文，保留 JSON 字段名。`
+      ? `\n用${language}撰写解说、诊断、摘要、理由与目录标题。规则正文语言严格遵循本次任务指令与 ruleLanguage 约定（未指定改写语言时沿用各块原文语言）。逐字引用原文，保留 JSON 字段名。`
       : mode==='pair-review' || mode==='pair-review:plan' || mode==='persona-revise' || mode==='preset:adapt' || isCopilot(mode)
       ? `\n用${language}撰写审阅意见，修改后的字段沿用各自原文的语言，除非用户要求翻译。逐字引用原文，保留 JSON 字段名。`
       : `\n默认用${language}填写新正文、沟通答复和检查报告；用户明确指定语言时以用户要求为准。引用原文保持原样，JSON 字段名保持任务规定的格式。`;
@@ -880,7 +880,7 @@
     'targets','journalSource','sourceBook','authoringPresets']);
   function taskSegments(input,task) {
     if (!object(input) || visionTask(task)) return {content:JSON.stringify(input)};
-    const presetKeys=chatPresetTask(task) && root.TAChatPresetAI.stableKeys(task,input.mode);
+    const presetKeys=chatPresetTask(task) && root.TAChatPresetAI.stableKeys(task,input.mode,input);
     const stable=Object.create(null), dynamic=Object.create(null);
     for (const [key,value] of Object.entries(input)) {
       if (volatileKeys.has(key)) continue;

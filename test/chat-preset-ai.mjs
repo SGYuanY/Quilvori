@@ -1834,3 +1834,258 @@ test('never publish provider errors, malformed response text or unvalidated SSE 
   assert.equal((await model.runTask(diagnose,project())).omitted.length,1);
   assert.equal(calls.length,3);checkPrivacy();
 });
+
+const explainBlock='chat-preset:explain_block';
+const explanation={summary:'Keep the scene grounded.',whatItControls:'The tide sets the time.',
+  impactIfDisabled:'The scene may lose track of time.',tips:['Check the scene clock.']};
+
+test('single-block explanation sends one public body and at most two adjacent headings in either direction',async t=>{
+  const {ai,doc,calls}=await fixture(t);
+  const project=identifier=>ai.projectExplainBlock(doc,{identifier,scopeId:'0'});
+  for(const id of ['HIDDEN_ID','chatHistory','sep','missing','',null,undefined])assert.throws(()=>project(id),blocked);
+  assert.throws(()=>ai.projectExplainBlock(doc,{identifier:0,includePrivate:true}),blocked);
+  const zero=project('0');
+  assert.equal(zero.scopeId,0);assert.equal(zero.target.identifier,0);
+  assert.equal(zero.target.content,'Watch the tide.');
+  assert.equal(zero.target.enabled,true);assert.equal(project('00').target.enabled,false);
+  assert.equal(ai.projectExplainBlock(doc,{scopeId:'00',identifier:'00'}).target.enabled,true);
+  assert.equal(project('unlisted').location.unlisted,true);
+  assert.equal(project('unlisted').target.enabled,false);
+  clean(zero);assert.doesNotMatch(JSON.stringify(zero),/RULE_|Do not send/);
+  const rows=doc.prompt_order[0].order;
+  for(let i=1;i<=6;i++){
+    doc.prompts.push({identifier:'rule'+i,name:'Title '+i,content:'Other body '+i,injection_position:1,injection_depth:i});
+    rows.push({identifier:'rule'+i});
+  }
+  rows.splice(-3,0,{identifier:'HIDDEN_ID'},{identifier:'unlisted'});
+  const single=project('unlisted');
+  clean(single);
+  assert.equal(single.location.marker,'chatHistory');
+  assert.deepEqual(plain(single.location.before.map(row=>row.name)),['Title 2','Title 3']);
+  assert.deepEqual(plain(single.location.after.map(row=>row.depth)),[4,5]);
+  assert.doesNotMatch(JSON.stringify(single),/Other body|RULE_MARKER|Watch the tide|Do not send|RULE_TRIGGER|RULE_DISABLED/);
+  doc.prompts[0].content='a'.repeat(11999)+'🌊tail';
+  const target=project(0).target;
+  assert.equal(target.truncated,true);assert.equal(target.content,'a'.repeat(11999));
+  assert.throws(()=>ai.checkInput(explainBlock,zero),blocked);
+  assert.equal(calls.length,0);
+});
+
+test('explain_block uses the fast recipient, avoids self-reference and normalizes a response without a catalog',async t=>{
+  const {app,model,ai,doc,answers,calls,last,checkPrivacy}=await fixture(t);
+  const fast=model.duplicateProfile('default','Light');
+  model.save({model:'quick',contextWindow:128000});
+  model.selectProfile('default');model.setFastProfile(fast);
+  doc.id=0;
+  const binding={enabled:true,presetId:'0',scopeId:'0',blockMode:'all_enabled',blockIds:[],includePresetTasks:true};
+  app.TAUI={state:{lib:{chatPresets:[doc],settings:{authoringBasePreset:{version:1,default:binding,byProfile:{}}}}}};
+  const input=ai.projectExplainBlock(doc,{identifier:'0'});
+  assert.equal(ai.taskLabel(explainBlock),'AI 单块白话解读');
+  assert.equal(ai.format(explainBlock),'explain_block');assert.equal(ai.minimumText(explainBlock),256);
+  assert.deepEqual(plain(ai.stableKeys(explainBlock)),['scopeId','target']);
+  const budget=model.inspectRequestBudget(explainBlock,input);
+  assert.equal(budget.model,'quick');assert.equal(budget.outputCap,2048);
+  assert.match(budget.scope,/Scope 0.*One block/);assert.match(budget.scope,/已跳过底层创作预设|skipped/i);
+  assert.equal(model.inspectRequestBudget(explainBlock,input,{useFastProfile:false}).model,'fixture');
+  assert.throws(()=>model.inspectRequestBudget(explainBlock,plain(input)),blocked);
+  assert.throws(()=>model.inspectRequestBudget(explain,input),blocked);
+  answers.push(chat({result:explanation,note:'Extra comment'}));
+  assert.deepEqual(plain(await model.runTask(explainBlock,input)),explanation);
+  assert.deepEqual(plain(last().ignored),['note']);
+  assert.equal(calls.length,1);assert.equal(calls[0].body.model,'quick');
+  const messages=calls[0].body.messages;
+  assert.equal(messages.length,2);
+  assert.deepEqual(JSON.parse(messages.at(-1).content),plain(input));
+  assert.doesNotMatch(JSON.stringify(calls),/RULE_|Do not send/);
+  // An independent document must still receive its explicitly enabled base.
+  const other=app.TAChatPresets.createDefaultChatPreset('Independent');
+  other.id='00';binding.presetId='00';binding.scopeId=100001;
+  app.TAUI.state.lib.chatPresets.push(other);
+  assert.doesNotMatch(model.inspectRequestBudget(explainBlock,input).scope,/已跳过底层创作预设|skipped/i);
+  answers.push(chat(explanation));
+  await model.runTask(explainBlock,input);
+  assert.ok(calls[1].body.messages.some(row=>row.content===other.prompts[0].content));
+  checkPrivacy();
+});
+
+test('single-block responses reject malformed fields, control characters and private copies including ignored envelopes',async t=>{
+  const {ai,model,doc,answers,calls,checkPrivacy}=await fixture(t);
+  const input=ai.projectExplainBlock(doc,{identifier:0});
+  const validate=value=>ai.validateResponse(explainBlock,value,input);
+  const {tips,...required}=explanation;
+  assert.deepEqual(plain(validate(required)),required);
+  for(const extra of [{summary:''},{summary:'x'.repeat(501)},{whatItControls:'x'.repeat(2001)},{impactIfDisabled:'x'.repeat(1601)},
+    {tips:'single'},{tips:['']},{tips:Array(7).fill('tip')},{tips:['x'.repeat(401)]},{tips:[1]},{summary:'a\u0001b'},
+    {summary:'\udfff'},{whatItControls:'a\u202eb'},{tips:['Bearer unsafe']},{result:{}},{api_key:'key'}])
+    assert.throws(()=>validate({...explanation,...extra}),invalid);
+  assert.throws(()=>validate({...explanation,summary:hidden}),blocked);
+  answers.push(chat({note:hidden,result:explanation}));
+  await assert.rejects(model.runTask(explainBlock,input),blocked);
+  input.target.content='Changed';
+  await assert.rejects(model.runTask(explainBlock,input),blocked);
+  assert.equal(calls.length,1);checkPrivacy();
+});
+
+test('wizard fields use closed vocabularies while legacy briefs retain their exact wire shape',async t=>{
+  const {ai}=await fixture(t);
+  assert.deepEqual(plain(ai.projectArchitect(brief)),{brief:{detailLevel:'standard',...brief}});
+  for(const ruleLanguage of ['en_strong','bilingual','zh_only']){
+    const extra={ruleLanguage,targetModelFamily:'gemini',lengthFeel:'adaptive',freeNote:'  Short, please.  ',
+      painPoints:['impersonation','ooc','impersonation','pacing_slow']};
+    const projected=ai.projectArchitect({...brief,...extra});
+    assert.deepEqual(plain(projected.brief),{...brief,detailLevel:'standard',...extra,
+      painPoints:['impersonation','ooc','pacing_slow'],freeNote:'Short, please.'});
+  }
+  const points=['impersonation','cliche','ooc','omniscience','summary_ending','repetition','wall_of_text',
+    'translationese','pacing_slow','format_drift'];
+  for(const family of ['claude','gemini','deepseek','openai','local','general']){
+    const value=ai.sanitizeArchitectBrief({...brief,targetModelFamily:family,painPoints:points,freeNote:'x'.repeat(2000)});
+    assert.equal(value.targetModelFamily,family);assert.deepEqual(plain(value.painPoints),points);
+  }
+  for(const extra of [{ruleLanguage:'en'},{targetModelFamily:'custom'},{lengthFeel:'longer'},{painPoints:'ooc'},
+    {painPoints:['unknown']},{painPoints:[...points,'ooc']},{freeNote:1},{freeNote:'x'.repeat(2001)},
+    {freeNote:'Bearer unsafe'},{freeNote:'\ud800'},{workContext:{}}])
+    assert.throws(()=>ai.projectArchitect({...brief,...extra}),{code:'chatPreset.badBrief'});
+});
+
+function workFixture(){
+  const depth_prompt={prompt:'Use restrained dialogue.',depth:0,role:'user',future:'EXTENSION_PAYLOAD'};
+  return {card:{id:0,name:'Mira',description:'Detective Mira knows the port of Eastbridge.',personality:'Restrained.',
+    scenario:'Clues spread slowly.',first_mes:'“Welcome to Eastbridge.”',tags:['mystery','fast-paced'],
+    system_prompt:'Do not impersonate the player.',post_history_instructions:'Keep the status bar.',
+    dataUrl:'data:image/png;base64,DEVICE_ONLY',stMetadata:{extensions:{depth_prompt,vendor:'EXTENSION_PAYLOAD',api_key:'DEVICE_ONLY'}}},
+    book:{name:'Eastbridge',entries:[
+      {id:0,comment:'Station',keys:['bell'],content:'A bell in Eastbridge.',constant:true,extra:'EXTENSION_PAYLOAD'},
+      {id:'00',comment:'Secret',keys:['night'],content:'OMITTED_ENTRY'},
+      {id:'next',comment:'River',keys:['bank'],content:'Mira saw a clue.',enabled:false}]},
+    persona:{name:'Ivo',title:'Ferryman',description:'Ivo prefers dialogue.',avatar:'DEVICE_ONLY'},
+    bookEntryIds:['next','0']};
+}
+
+test('dedicated projection is a detached, ordered whitelist including native card directives and prefiltered book counts',async t=>{
+  const {ai,app}=await fixture(t);
+  const work=workFixture(),before=plain(work),ctx=ai.projectWorkContext(work);
+  assert.deepEqual(work,before);assert.equal(ctx.mode,'dedicated');
+  clean(ctx);assert.doesNotMatch(JSON.stringify(ctx),/data:image|OMITTED_ENTRY|stMetadata|api_key|avatar/);
+  assert.deepEqual(plain(ctx.card),{name:'Mira',description:work.card.description,personality:'Restrained.',
+    tags:['mystery','fast-paced'],scenario:work.card.scenario,first_mes:work.card.first_mes});
+  assert.deepEqual(plain(ctx.cardDirectives),{system_prompt:work.card.system_prompt,
+    post_history_instructions:work.card.post_history_instructions,depth_prompt:{prompt:'Use restrained dialogue.',depth:0,role:'user'}});
+  assert.deepEqual(plain(ctx.persona),{name:'Ivo',title:'Ferryman',description:'Ivo prefers dialogue.'});
+  assert.deepEqual(plain(ctx.book.entries),[
+    {comment:'Station',keys:['bell'],content:'A bell in Eastbridge.',constant:true,enabled:true},
+    {comment:'River',keys:['bank'],content:'Mira saw a clue.',constant:false,enabled:false}]);
+  assert.deepEqual(plain(ctx.summary),{bookName:'Eastbridge',includedEntries:2,totalEntries:3,truncated:true});
+  vm.runInContext(readFileSync(new URL('../js/pair-review.js',import.meta.url),'utf8'),app);
+  const selected=app.TAReferenceScope.referenceBook(work.book,'',[],{mode:'selected',selectedIds:['00']});
+  const filtered=ai.projectWorkContext({book:selected});
+  assert.equal(filtered.summary.totalEntries,3);assert.equal(filtered.summary.includedEntries,1);
+  assert.equal(filtered.book.entries[0].content,'OMITTED_ENTRY');
+  work.card.depthPromptState='cleared';work.book.entries[0].keys.push('changed');
+  assert.equal(ai.projectWorkContext(work).cardDirectives.depth_prompt,undefined);
+  assert.deepEqual(plain(ctx.book.entries[0].keys),['bell']);
+});
+
+test('generic references transmit only closed genre cues and counts, never names, locations, text or credentials',async t=>{
+  const {ai}=await fixture(t);
+  const ctx=ai.projectWorkContext({...workFixture(),mode:'genre_generic'});
+  clean(ctx);assert.doesNotMatch(JSON.stringify(ctx),/Mira|Eastbridge|Ivo|Station|River|Ferryman|OMITTED_ENTRY|cardDirectives|Welcome/);
+  assert.equal(ctx.summary.bookName,'');assert.equal(ctx.summary.includedEntries,2);
+  assert.ok(ctx.card.traits.includes('mystery') && ctx.card.traits.includes('fast') && ctx.card.traits.includes('player_agency'));
+  assert.ok(ctx.persona.traits.includes('dialogue'));
+  assert.deepEqual(Object.keys(ctx.book.entries[0]).sort(),['constant','enabled','traits']);
+  for(const options of [{},{mode:'other',card:{}},{card:{},extra:true},{book:{entries:'wrong'}},{bookEntryIds:[0],card:{}},
+    {card:{description:'data:image/png;base64,DEVICE_ONLY'}},{card:{system_prompt:'Bearer unsafe'}},
+    {persona:{description:'-----BEGIN PRIVATE KEY-----'}},{book:{entries:[{content:'api_key="unsafe"'}]}}])
+    assert.throws(()=>ai.projectWorkContext(options),blocked);
+});
+
+test('work excerpts stay inside 24000 serialized characters for escaped text, emoji and large books',async t=>{
+  const {ai,app}=await fixture(t);
+  for(const sample of ['🌊','"','\n','\\','古']){
+    const long=sample.repeat(5400),work=workFixture();
+    Object.assign(work.card,{system_prompt:long,scenario:long,description:long,personality:long,first_mes:long});
+    work.book.entries=Array.from({length:500},(_,id)=>({id,comment:String(id),content:long}));
+    delete work.bookEntryIds;
+    for(const mode of ['dedicated','genre_generic']){
+      const ctx=ai.projectWorkContext({...work,mode});
+      const wire=JSON.stringify(ctx);
+      assert.ok(wire.length<=24000);assert.ok(ctx.summary.truncated);
+      assert.equal(ctx.summary.includedEntries,ctx.book.entries.length);
+      assert.equal(ctx.summary.totalEntries,500);
+      assert.equal(app.TAChatPresets.hasSensitiveData(ctx),false);
+      assert.doesNotMatch(wire,/\\ud[89a-f][0-9a-f]{2}/i);
+      assert.equal(JSON.stringify(ai.projectWorkContext({...work,mode})),wire);
+    }
+  }
+});
+
+test('all writing tasks use checked work receipts and report the actual mode, scope and stable keys',async t=>{
+  const {model,ai,doc,calls,checkPrivacy}=await fixture(t);
+  const projects=[
+    [architect,(workContext,ruleLanguage)=>ai.projectArchitect({...brief,ruleLanguage},{workContext})],
+    [revise,(workContext,ruleLanguage)=>ai.projectRevise(doc,{...revision(),workContext,ruleLanguage})],
+    [prescribe,(workContext,ruleLanguage)=>ai.projectPrescribe(doc,{symptoms:['ooc'],workContext,ruleLanguage})],
+  ];
+  for(const mode of ['dedicated','genre_generic']){
+    const ctx=ai.projectWorkContext({...workFixture(),mode});
+    for(const [task,project] of projects){
+      for(const language of ['en_strong','bilingual','zh_only']){
+        const input=project(ctx,language);
+        assert.equal(input.workContext,ctx);clean(input);
+        assert.equal((input.brief ?? input).ruleLanguage,language);
+        assert.deepEqual(plain(ai.stableKeys(task,input.mode,input)),[...ai.stableKeys(task,input.mode),'workContext']);
+        const budget=model.inspectRequestBudget(task,input);
+        assert.match(budget.scope,/2\/3 entries/);
+        if(mode==='dedicated')assert.match(budget.scope,/Tailored to this work.*Mira.*Eastbridge.*Ivo/);
+        else{
+          assert.match(budget.scope,/Reusable within the genre/);
+          assert.doesNotMatch(JSON.stringify([input,budget.scope]),/Mira|Eastbridge|Ivo/);
+        }
+      }
+      assert.throws(()=>project(plain(ctx),'bilingual'),blocked);
+      assert.throws(()=>project(ctx,'other'));
+    }
+    const prior=projects.map(([,project])=>project(ctx,'zh_only'));
+    ctx.summary.includedEntries=99;
+    for(const [i,[task,project]] of projects.entries()){
+      assert.throws(()=>project(ctx,'zh_only'),blocked);
+      assert.throws(()=>model.inspectRequestBudget(task,prior[i]),blocked);
+    }
+  }
+  for(const [,project] of projects.slice(1)){
+    const copy=ai.projectWorkContext({persona:{description:'A copy: '+hidden}});
+    assert.throws(()=>project(copy,'zh_only'),blocked);
+  }
+  assert.equal(calls.length,0);checkPrivacy();
+});
+
+test('Claude architect caches only the selected reference prefix, leaving wizard choices dynamic',async t=>{
+  const {ai,model,calls,answers,checkPrivacy}=await fixture(t,{protocol:'anthropic'});
+  const work=workFixture();
+  work.card.description='夜'.repeat(2200);
+  const workContext=ai.projectWorkContext(work);
+  const input=ai.projectArchitect({...brief,freeNote:'Write briefly.',ruleLanguage:'bilingual'},{workContext});
+  answers.push(response('anthropic','ok',JSON.stringify(plan)));
+  await model.runTask(architect,input);
+  const [prefix,dynamic]=calls[0].body.messages[0].content;
+  assert.equal(prefix.cache_control.type,'ephemeral');
+  assert.deepEqual(JSON.parse(prefix.text),{workContext:plain(workContext)});
+  assert.deepEqual(JSON.parse(dynamic.text),{brief:plain(input.brief)});
+  assert.equal(dynamic.cache_control,undefined);
+  assert.doesNotMatch(JSON.stringify(calls),/OMITTED_ENTRY|data:image/);
+  checkPrivacy();
+});
+
+test('clipping a long private copy in a reference cannot bypass the edit and prescription checks',async t=>{
+  const {ai,doc,calls}=await fixture(t);
+  const privateBody=hidden.repeat(200);
+  doc.prompts.find(p=>p.identifier==='HIDDEN_ID').content=privateBody;
+  const workContext=ai.projectWorkContext({persona:{description:'Notes '+privateBody}});
+  assert.ok(workContext.summary.truncated && !workContext.persona.description.includes(privateBody));
+  assert.throws(()=>ai.projectRevise(doc,{...revision(),workContext}),blocked);
+  assert.throws(()=>ai.projectPrescribe(doc,{symptoms:['ooc'],workContext}),blocked);
+  doc.prompts[0].content='Bearer unsafe';
+  assert.throws(()=>ai.projectExplainBlock(doc,{identifier:0}),blocked);
+  assert.equal(calls.length,0);
+});

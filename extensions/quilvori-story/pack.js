@@ -454,6 +454,15 @@ var TAChatPresets;
             row.order.every(item => object(item) && TAChatPresets.isId(item.identifier) && (!Object.hasOwn(item, 'enabled') || flag(item.enabled)));
     }
     const unique = (values) => new Set(values.map(String)).size === values.length;
+    function safeLocalText(value) {
+        return text(value) && !/[\ud800-\udfff\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value) &&
+            !/-----BEGIN [\w ]+-----|\bBearer\s+[\w./+=~-]+|\b(?:sk-|ghp_|AIza)[\w-]{8,}|\b(?:api[_ -]?key|(?:access|refresh)[_ -]?token|private[_ -]?key|password|passwd|secret|token|authorization)["']?\s*[:=]\s*["']?\S+/i.test(value);
+    }
+    TAChatPresets.safeLocalText = safeLocalText;
+    function linkedWorks(value) {
+        return object(value) && ownKeys(value, ['characterIds', 'worldBookIds', 'personaIds']) &&
+            Object.values(value).every(ids => Array.isArray(ids) && ids.length <= 32 && ids.every(id => TAChatPresets.isId(id) && !unsafe.has(String(id)) && safeLocalText(String(id))) && unique(ids));
+    }
     function diagnose(value) {
         if (!object(value) || !ownKeys(value, ['id', 'name', 'schemaVersion', 'rawParams', 'prompts', 'prompt_order', 'meta']) ||
             value.schemaVersion !== 1 || !TAChatPresets.isId(value.id) || !text(value.name) || !value.name.trim())
@@ -475,7 +484,10 @@ var TAChatPresets;
         const m = value.meta;
         const refs = (list) => Array.isArray(list) && list.every(id => TAChatPresets.isId(id) && ids.has(String(id))) && unique(list);
         if (!object(m) || !ownKeys(m, ['tags', 'group', 'notes', 'lockedIdentifiers', 'noSendIdentifiers',
-            'derivedFrom', 'activeScopeId', 'createdAt', 'updatedAt']) || !strings(m.tags) || !text(m.group) || !text(m.notes) ||
+            'isTemplate', 'templateSummary', 'linkedWorks', 'derivedFrom', 'activeScopeId', 'createdAt', 'updatedAt']) || !strings(m.tags) || !text(m.group) || !text(m.notes) ||
+            (Object.hasOwn(m, 'isTemplate') && !flag(m.isTemplate)) ||
+            (Object.hasOwn(m, 'templateSummary') && (!safeLocalText(m.templateSummary) || m.templateSummary.length > 400)) ||
+            (Object.hasOwn(m, 'linkedWorks') && !linkedWorks(m.linkedWorks)) ||
             !refs(m.lockedIdentifiers) || !refs(m.noSendIdentifiers) || !(m.derivedFrom === null || TAChatPresets.isId(m.derivedFrom)) ||
             !(m.activeScopeId === null || scopes.some(id => TAChatPresets.sameId(id, m.activeScopeId))) ||
             !timestamp(m.createdAt) || !timestamp(m.updatedAt))

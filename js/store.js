@@ -627,6 +627,12 @@
     lib.meta = { ...base.meta, ...objectField(input,'meta') };
     lib.settings = { ...base.settings, ...objectField(input,'settings') };
     if(own(lib.settings,'authoringBasePreset'))lib.settings.authoringBasePreset=authoringBasePreset(lib.settings.authoringBasePreset);
+    if(own(lib.settings,'customPresetRecipes')){
+      if(!root.TAChatPresetRecipes && typeof module!=='undefined' && module.exports)require('./chat-presets');
+      try{
+        lib.settings.customPresetRecipes=root.TAChatPresetRecipes.normalizeCustomRecipes(lib.settings.customPresetRecipes);
+      }catch{invalid('settings.customPresetRecipes');}
+    }
     if(isRecord(lib.settings.linkedReviewExceptions))lib.settings.linkedReviewExceptions=normalizeLinkedMarkers(lib.settings.linkedReviewExceptions);
     if (own(lib.settings,'folderImports')) lib.settings.folderImports = objectField(lib.settings,'folderImports','settings.folderImports');
     for (const field of topRows) lib[field] = checkedRows(input,field);
@@ -1025,6 +1031,13 @@
     const remap=row=>({...row,id:aliases.get(idKey(row.id)) ?? row.id});
     const source={...incoming,personas:incoming.personas.map(remap)};
     if(incoming.settings?.personaDefaults)source.settings={...incoming.settings,personaDefaults:incoming.settings.personaDefaults.map(remap)};
+    if(incoming.chatPresets)source.chatPresets=incoming.chatPresets.map(doc=>{
+      const links=doc.meta.linkedWorks;
+      if(!links?.personaIds)return doc;
+      const ids=links.personaIds.map(id=>aliases.get(idKey(id)) ?? id);
+      const personaIds=[...new Map(ids.map(id=>[idKey(id),id])).values()];
+      return {...doc,meta:{...doc.meta,linkedWorks:{...links,personaIds}}};
+    });
     return {source,aliases};
   }
   // Retain readable native filenames on independent copies while preventing a copy
@@ -1150,6 +1163,21 @@
     for(const kind of ['notes','beats'])for(const note of result.timeline[kind])link(note,record(original.timeline[kind],note.id),'chatId','chats');
     for(const theme of result.themes)link(theme,record(original.themes,theme.id),'backgroundAssetId','assets');
     link(result.settings,original.settings,'chatBackgroundAssetId','assets');link(result,original,'activeThemeId','themes');
+    for(const doc of result.chatPresets){
+      const links=doc.meta.linkedWorks;
+      if(!links)continue;
+      const prior=record(original.chatPresets,doc.id)?.meta.linkedWorks;
+      for(const [key,bucket] of [['characterIds','characters'],['worldBookIds','worldBooks'],['personaIds','personas']]){
+        if(!links[key])continue;
+        const next=new Map();
+        for(const id of links[key]){
+          const old=prior?.[key]?.find(value=>sameId(value,id));
+          const target=destination(bucket,id,old);
+          if(!next.has(idKey(target)))next.set(idKey(target),target);
+        }
+        links[key]=[...next.values()];
+      }
+    }
     const basePreset=result.settings.authoringBasePreset,priorPreset=original.settings?.authoringBasePreset;
     if(basePreset){
       link(basePreset.default,priorPreset?.default,'presetId','chatPresets');

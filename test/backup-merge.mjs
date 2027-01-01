@@ -470,3 +470,48 @@ for(const [localId,remoteId] of [[0,'0'],['0',0]]){
   assert.equal(JSON.stringify([original,incoming,past]),sources);
 }
 console.log('D04 copied sticker snapshots isolate both books, card-scoped scripts, native sync IDs and unowned legacy rules.');
+
+
+// Work bindings are local preset metadata. Only the imported references
+// follow independently copied works, even across a native persona ID alias.
+vm.runInContext(fs.readFileSync(new URL('../js/chat-presets.js',import.meta.url),'utf8'),ctx);
+function boundPreset(id,linkedId){
+  const doc=ctx.TAChatPresets.createDefaultChatPreset('Linked '+id);
+  doc.id=id;
+  doc.meta.isTemplate=true;
+  doc.meta.linkedWorks={characterIds:[linkedId,'00'],worldBookIds:[linkedId,'00'],personaIds:[linkedId,'00']};
+  return doc;
+}
+function boundLibrary(id,name){
+  return {characters:[{id,name},{id:'00',name:'Separate'}],
+    worldBooks:[{id,name,entries:[]},{id:'00',name:'Separate',entries:[]}],
+    personas:[{id,profile:'local',avatarKey:'one.png',name},{id:'00',profile:'local',avatarKey:'two.png',name:'Separate'}],
+    chatPresets:[boundPreset(name,id)]};
+}
+for(const [localId,incomingId] of [[0,'0'],['0',0]]){
+  const local=boundLibrary(localId,'Local'),incoming=boundLibrary(incomingId,'Incoming');
+  const before=plain([local,incoming]);
+  const preview=ctx.TABackupReview.plan(local,incoming);
+  const restored=ctx.TABackupReview.apply(preview,new Map(preview.conflicts.map(c=>[c.key,'copy'])),local);
+  const links=id=>store.byId(restored.chatPresets,id).meta.linkedWorks;
+  for(const [bucket,key] of [['characters','characterIds'],['worldBooks','worldBookIds'],['personas','personaIds']]){
+    const copy=restored[bucket].find(row=>row.name==='Incoming');
+    assert.ok(copy && !store.sameId(copy.id,localId),bucket);
+    assert.deepEqual(plain(links('Incoming')[key]),[copy.id,'00']);
+    assert.deepEqual(plain(links('Local')[key]),[localId,'00']);
+  }
+  assert.deepEqual(plain([local,incoming]),before);
+}
+{
+  const local=boundLibrary(0,'Original'),incoming=boundLibrary('other','Imported');
+  incoming.chatPresets[0].meta.linkedWorks.personaIds=['other','0','00'];
+  const merged=store.merge(local,incoming);
+  assert.deepEqual(plain(store.byId(merged.chatPresets,'Imported').meta.linkedWorks.personaIds),[0,'00']);
+  const recipe={id:0,category:'layout',name:'Shape',content:'Separate dialogue turns.'};
+  const backup={settings:{customPresetRecipes:[recipe,{...recipe,id:'00'}]}};
+  const restored=store.merge(local,ctx.TAFormats.backupLibrary(plain(ctx.TAFormats.backupOf(backup))));
+  assert.deepEqual(Array.from(restored.settings.customPresetRecipes,r=>r.id),[0,'00']);
+  for(const row of [{...recipe,id:'0'},{...recipe,id:'00',api_key:'secret'},{...recipe,id:'00',unknown:true}])
+    assert.throws(()=>store.merge(local,{settings:{customPresetRecipes:[recipe,row]}}));
+}
+console.log('Local template links survive backup copy and persona alias remapping. Custom recipes remain validated.');

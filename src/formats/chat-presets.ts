@@ -14,6 +14,8 @@ namespace TAChatPresets {
     meta:{
       tags:string[]; group:string; notes:string; lockedIdentifiers:Id[]; noSendIdentifiers:Id[];
       derivedFrom:Id|null; activeScopeId:Id|null; createdAt:string; updatedAt:string;
+      isTemplate?:boolean; templateSummary?:string;
+      linkedWorks?:{characterIds?:Id[];worldBookIds?:Id[];personaIds?:Id[]};
     };
   }
   type Options = {id?:Id; name?:string; activeScopeId?:Id};
@@ -141,6 +143,15 @@ namespace TAChatPresets {
       row.order.every(item=>object(item) && isId(item.identifier) && (!Object.hasOwn(item,'enabled') || flag(item.enabled)));
   }
   const unique=(values:Id[])=>new Set(values.map(String)).size===values.length;
+  export function safeLocalText(value:unknown):value is string{
+    return text(value) && !/[\ud800-\udfff\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value) &&
+      !/-----BEGIN [\w ]+-----|\bBearer\s+[\w./+=~-]+|\b(?:sk-|ghp_|AIza)[\w-]{8,}|\b(?:api[_ -]?key|(?:access|refresh)[_ -]?token|private[_ -]?key|password|passwd|secret|token|authorization)["']?\s*[:=]\s*["']?\S+/i.test(value);
+  }
+  function linkedWorks(value:unknown){
+    return object(value) && ownKeys(value,['characterIds','worldBookIds','personaIds']) &&
+      Object.values(value).every(ids=>Array.isArray(ids) && ids.length<=32 && ids.every(id=>
+        isId(id) && !unsafe.has(String(id)) && safeLocalText(String(id))) && unique(ids));
+  }
   export function diagnose(value:unknown):string[] {
     if(!object(value) || !ownKeys(value,['id','name','schemaVersion','rawParams','prompts','prompt_order','meta']) ||
         value.schemaVersion!==1 || !isId(value.id) || !text(value.name) || !value.name.trim())return ['document'];
@@ -155,7 +166,10 @@ namespace TAChatPresets {
     const m=value.meta;
     const refs=(list:unknown)=>Array.isArray(list) && list.every(id=>isId(id) && ids.has(String(id))) && unique(list);
     if(!object(m) || !ownKeys(m,['tags','group','notes','lockedIdentifiers','noSendIdentifiers',
-        'derivedFrom','activeScopeId','createdAt','updatedAt']) || !strings(m.tags) || !text(m.group) || !text(m.notes) ||
+        'isTemplate','templateSummary','linkedWorks','derivedFrom','activeScopeId','createdAt','updatedAt']) || !strings(m.tags) || !text(m.group) || !text(m.notes) ||
+        (Object.hasOwn(m,'isTemplate') && !flag(m.isTemplate)) ||
+        (Object.hasOwn(m,'templateSummary') && (!safeLocalText(m.templateSummary) || m.templateSummary.length>400)) ||
+        (Object.hasOwn(m,'linkedWorks') && !linkedWorks(m.linkedWorks)) ||
         !refs(m.lockedIdentifiers) || !refs(m.noSendIdentifiers) || !(m.derivedFrom===null || isId(m.derivedFrom)) ||
         !(m.activeScopeId===null || scopes.some(id=>sameId(id,m.activeScopeId))) ||
         !timestamp(m.createdAt) || !timestamp(m.updatedAt))return ['meta'];

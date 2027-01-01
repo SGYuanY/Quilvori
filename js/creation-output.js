@@ -256,6 +256,7 @@
     }
     let result=clean(parsed);
     if(own(result,'result') && Object.keys(result).length===1)result=clean(result.result);
+    if(format==='explain_block')return {result,ignored:[...ignored]};
     if(format==='architect'){
       if(Array.isArray(result.blocks))result.blocks.forEach(root.NIJANAI.checkPresetControl);
       return {result,ignored:[...ignored]};

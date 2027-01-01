@@ -1106,3 +1106,37 @@ test('detects standalone scripts without exposing code and offers lossless or sc
     assert.deepEqual(output,{...input,extensions:kept});
   assert.deepEqual(presets.exportNativePreset(full.preset),input);
 });
+
+test('legacy presets stay sparse and local template links never enter native JSON',()=>{
+  const source=doc(),app=runtime();
+  const vendor={realmweave_category:'coast',quilvori_source:{id:0},quilvori_story:{unknown:['00',false]}};
+  source.rawParams.extensions=vendor;
+  assert.equal(presets.valid(source),true);
+  const legacy=app.TAStore.normalize({chatPresets:[plain(source)]}).chatPresets[0];
+  assert.deepEqual(plain(legacy),source);
+  for(const key of ['isTemplate','templateSummary','linkedWorks'])assert.ok(!Object.hasOwn(legacy.meta,key));
+  const linkedWorks={characterIds:[0,'00'],worldBookIds:['0','00'],personaIds:Array.from({length:32},(_,i)=>i)};
+  Object.assign(source.meta,{isTemplate:false,templateSummary:'月'.repeat(398)+'🌙',linkedWorks});
+  assert.deepEqual(presets.diagnose(source),[]);
+  assert.deepEqual(plain(app.TAStore.normalize({chatPresets:[source]}).chatPresets[0].meta.linkedWorks),linkedWorks);
+  const raw=presets.exportNativePreset(source);
+  assert.deepEqual(raw,presets.exportNativePreset(legacy));
+  assert.deepEqual(raw.extensions,vendor);
+  assert.deepEqual(presets.exportNativePreset(presets.importNativePreset(raw).preset).extensions,vendor);
+});
+
+test('template metadata rejects malformed text, credentials, reserved IDs, duplicates and unknown keys',()=>{
+  const source=doc(),app=runtime();
+  const broken=[{isTemplate:1},{isTemplate:'true'},{isTemplate:null},
+    ...[{},null,'x'.repeat(401),'a\ud800','\udfff','-----BEGIN PRIVATE KEY-----','apiKey = secret','Bearer secret']
+      .map(templateSummary=>({templateSummary})),
+    ...[null,[],{cards:[]},{constructor:[]},{characterIds:0},{worldBookIds:[0,'0']},{personaIds:[0,0]},
+      {personaIds:Array.from({length:33},(_,i)=>i)},...['prototype','__proto__','constructor',' ',null,1.2,{},false]
+        .map(id=>({characterIds:[id]}))].map(linkedWorks=>({linkedWorks}))];
+  for(const patch of broken){
+    const value={...source,meta:{...source.meta,...patch}};
+    assert.equal(presets.valid(value),false,JSON.stringify(patch));
+    assert.throws(()=>app.TAStore.normalize({chatPresets:[value]}));
+    assert.throws(()=>presets.exportNativePreset(value));
+  }
+});
