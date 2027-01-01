@@ -753,7 +753,7 @@ async function setupDrawer(original, eventTypes) {
     window.ctx = { profileId: 'fixture', eventSource: bus, eventTypes, mainApi: 'openai', chatCompletionSettings: window.live,
         getRequestHeaders: () => ({ 'Content-Type': 'application/json' }), getCurrentLocale: () => document.documentElement.lang,
         getPresetManager: () => ({ getSelectedPresetName: () => 'Current', getPresetList: () => window.registry }),
-        extensionSettings: { quilvoriStory: { modules: { story: false, packImport: false } } },
+        extensionSettings: { quilvoriStory: { modules: { story: false, packImport: false, clicheRadar: false } } },
         saveSettingsDebounced: () => bus.emit(eventTypes.SETTINGS_UPDATED) };
     window.SillyTavern = { getContext: () => window.ctx };
     window.promptManager = (await import('/openai.js')).promptManager;

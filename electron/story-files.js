@@ -1,7 +1,7 @@
 /* Single allowlist for the desktop installer, packaged app and downloadable ZIP. */
 'use strict';
 const files = [
-  ...['manifest.json','index.js','runtime.js','story-module.js','trace.js','strings.js','pack.js','pack-worker.js','importer.js','pack-panel.js','preset-drawer.js','style.css','rules.js','text-analysis.js']
+  ...['manifest.json','index.js','runtime.js','story-module.js','trace.js','strings.js','pack.js','pack-worker.js','importer.js','pack-panel.js','preset-drawer.js','cliche-radar.js','style.css','rules.js','text-analysis.js']
     .map(name=>'extensions/quilvori-story/'+name),
   'LICENSE',
 ];

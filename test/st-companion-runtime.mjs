@@ -92,6 +92,7 @@ test('missing optional ST modules leave the public context and companion feature
         story: async () => () => { mounted.push('story'); },
         packImport: async () => () => { mounted.push('pack'); },
         presetDrawer: async () => () => { mounted.push('drawer'); },
+        clicheRadar: async () => () => { mounted.push('radar'); },
     } });
     await runtime.ready;
     const hub = globalThis.QuilvoriCompanionHub;
@@ -101,7 +102,26 @@ test('missing optional ST modules leave the public context and companion feature
     assert.equal(facts.isGenerating, true);
     assert.equal(facts.isChatSaving, true, 'one missing helper must not discard other exports');
     assert.deepEqual(facts.installedExtensions, ['public']);
-    assert.deepEqual(mounted.sort(), ['drawer', 'pack', 'story']);
+    assert.deepEqual(mounted.sort(), ['drawer', 'pack', 'radar', 'story']);
+});
+
+test('companion hub uses the live host when two loads settle together after a remount', async t => {
+    const { bus, getContext, storage } = fixture(t);
+    install(t, 'QuilvoriCompanionHub', undefined);
+    install(t, 'localStorage', storage);
+    await bus.fire(eventTypes.APP_READY);
+    const old = Promise.withResolvers(), current = Promise.withResolvers();
+    const loads = [old, current];
+    const runtime = mountCompanion({ getContext, mountSettings: null, loaders: { host: () => loads.shift().promise },
+        moduleSettings: { story: false, packImport: false, presetDrawer: false, clicheRadar: false } });
+    t.after(() => { runtime.dispose(); globalThis.QuilvoriCompanionHub?.dispose(); });
+    const pending = runtime.ready;
+    runtime.dispose();
+    const live = runtime.mount();
+    current.resolve({ getProfileId: () => 'current' });
+    old.resolve({ getProfileId: () => 'old' });
+    await Promise.all([live, pending]);
+    assert.equal(globalThis.QuilvoriCompanionHub.getHostFacts().profileId, 'current');
 });
 
 test('scopes honor listener priority, drop delayed results and release everything despite failing cleanups', async t => {
@@ -468,6 +488,10 @@ for (const alreadyReady of [false, true]) {
         if (alreadyReady) await bus.fire(eventTypes.APP_READY);
         const runtime = mountCompanion({ hub, getContext, mountSettings: null, loaders: {
             host: async () => ({}), story: async () => () => {}, packImport, presetDrawer: async () => () => {},
+            clicheRadar: async () => ({ readOnly, canWrite }) => {
+                assert.equal(readOnly, true);
+                assert.equal(canWrite(), false);
+            },
         } });
         for (let i = 0; i < 10; i++) {
             runtime.mount();
@@ -480,10 +504,11 @@ for (const alreadyReady of [false, true]) {
             await bus.fire(eventTypes.APP_READY);
             assert.equal(nodes.size, 1);
             assert.equal(timers.size, 2);
-            assert.equal(hub.activeLeases, 6);
+            assert.equal(runtime.state('clicheRadar').status, 'read-only');
+            assert.equal(hub.activeLeases, 7);
             await runtime.disableModule('packImport');
             await runtime.disableModule('packImport');
-            assert.equal(hub.activeLeases, 4);
+            assert.equal(hub.activeLeases, 5);
             assert.equal(runtime.state('presetDrawer').status, 'granted');
             assert.equal(nodes.size + observers.size + timers.size, 0);
             assert.equal(getEventListeners(doc, 'click').length, 0);
@@ -724,28 +749,34 @@ test('group zero and the homepage mount the importer and independent modules wit
     };
     const runtime = mountCompanion({ hub, getContext, mountSettings: null, loaders: {
         host: async () => ({}), story: async () => module('story'), packImport: async () => module('pack'),
-        presetDrawer: async () => module('drawer'),
+        presetDrawer: async () => module('drawer'), clicheRadar: async () => module('radar'),
     }, modules: { inspector: { mount: module('inspector') } } });
     await bus.fire(eventTypes.APP_READY);
     assert.equal(runtime.state('story').status, 'inactive');
-    assert.deepEqual(features, new Set(['pack', 'drawer', 'inspector']));
+    assert.deepEqual(features, new Set(['pack', 'drawer', 'radar', 'inspector']));
+    const radar = { ...first, workId: 'group:0', featureId: 'cliche-radar' };
+    assert.equal(hub.acquire({ ...radar, right: 'display' }).reason, 'owner-conflict');
+    const writer = hub.acquire(radar);
+    assert.equal(writer.status, 'granted');
+    hub.release(writer);
+    await runtime.ready;
     assert.equal(hub.acquire({ ...first, workId: 'group:0', featureId: 'preset-drawer' }).reason, 'owner-conflict');
     assert.equal(hub.acquire({ ...first, workId: 'group:0', featureId: 'pack-import' }).reason, 'owner-conflict');
     ctx.groupId = '0';
     await bus.fire(eventTypes.CHAT_CHANGED);
-    assert.equal(scopes.length, 3);
+    assert.equal(scopes.length, 4);
     ctx.groupId = '00';
     await bus.fire(eventTypes.CHAT_CHANGED);
-    assert.equal(scopes.length, 6);
+    assert.equal(scopes.length, 8);
     ctx.groupId = '';
     ctx.characterId = undefined;
     await bus.fire(eventTypes.CHAT_CHANGED);
     assert.equal(workScope(ctx), 'global');
     assert.equal(hub.acquire({ ...first, workId: 'global', featureId: 'inspector' }).reason, 'owner-conflict');
-    assert.deepEqual(features, new Set(['pack', 'drawer', 'inspector']));
+    assert.deepEqual(features, new Set(['pack', 'drawer', 'radar', 'inspector']));
     ctx.characterId = '0';
     await bus.fire(eventTypes.CHAT_CHANGED);
-    assert.deepEqual(features, new Set(['pack', 'drawer', 'inspector', 'story']));
+    assert.deepEqual(features, new Set(['pack', 'drawer', 'radar', 'inspector', 'story']));
     ctx.profileId = 'account-B';
     await bus.fire(eventTypes.SETTINGS_LOADED);
     assert.equal(hub.acquire({ ...first, profileId: 'account-B' }).reason, 'owner-conflict');

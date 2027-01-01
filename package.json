@@ -19,7 +19,7 @@
     "check": "node scripts/check-syntax.mjs",
     "typecheck": "tsc --project tsconfig.json",
     "validate": "npm run check && node scripts/build-formats.mjs --check && npm run typecheck && npm test",
-    "test:story": "node test/story-rules.mjs && node test/story-turn.mjs && node test/st-companion-runtime.mjs && node test/st-preset-drawer.mjs",
+    "test:story": "node test/story-rules.mjs && node test/story-turn.mjs && node test/st-companion-runtime.mjs && node test/st-preset-drawer.mjs && node test/st-cliche-radar.mjs",
     "test:story-tavern": "node scripts/smoke-story-tavern.mjs",
     "test:first-card-tavern": "node scripts/smoke-first-card-tavern.mjs",
     "build:story-kit": "node scripts/build-story-kit.mjs"
