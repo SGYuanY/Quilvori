@@ -16,24 +16,31 @@
     organize:['整理分组与档位','把常用组合做成快捷开关'],
   };
   let active;
+  const reviewFirst='请先处理当前提案，或关闭助手后再切换工具。';
   function open(origin,kind='hub',options={}){
     if(active){
-      if(active.task || active.dialog.getAttribute('aria-busy')==='true'){
+      // A tray handle outlives its request. Direct shortcuts may replace a
+      // finished read-only view, but never a running task or pending edits.
+      const busy=active.dialog.getAttribute('aria-busy')==='true';
+      if(busy || active.task && (kind==='hub' || !origin.doc || active.pendingReview)){
         active.task?.restore();
         active.dialog.focus({preventScroll:true});
+        if(!busy && active.pendingReview && kind!=='hub')active.notice(t(reviewFirst));
         return;
       }
       active.close();
     }
-    origin.guard();
-    const ctx=origin.session(),doc=ctx.doc;
+    const source=kind==='architect'?null:origin.doc;
+    origin.guard(source);
+    const ctx=origin.session(source),doc=ctx.doc;
     const box=panel(kind==='hub'?'✦ AI 预设助手':pages[kind][0],kind,doc?.name,true);
     active=box;
     const {dialog,body,signal}=box,header=dialog.querySelector('header');
     dialog.tabIndex=-1;
     const home=action('ai-home','返回助手首页',()=>{
       if(dialog.getAttribute('aria-busy')==='true')return;
-      box.close();open(ctx);
+      if(box.pendingReview){box.notice(t(reviewFirst));return;}
+      box.close();open(ctx.currentEditor());
     });
     const hide=action('ai-minimize','收起到后台',()=>box.task?.minimize());
     hide.disabled=true;home.hidden=kind==='hub';
@@ -59,7 +66,8 @@
     });
     box.release=()=>{
       const previous=box.task;
-      box.task=null;removal.disconnect();previous?.dismiss();hide.disabled=true;
+      box.task=null;box.pendingReview=false;
+      removal.disconnect();previous?.dismiss();hide.disabled=true;
     };
     signal.addEventListener('abort',()=>{
       navigation.disconnect();box.release();
@@ -124,8 +132,9 @@
       revision++;output.replaceChildren();box.release?.();
       box.dialog.querySelector('.cp-message').hidden=true;
     }
-    fields.addEventListener('input',invalidate);
-    fields.addEventListener('change',invalidate);
+    // Clear the previous preflight before a picker reports a removed work.
+    fields.addEventListener('input',invalidate,true);
+    fields.addEventListener('change',invalidate,true);
     const picker=root.TAProfilePicker.create({profileId,onChange:id=>{profileId=id;invalidate();}});
     root.addEventListener('quilvori-credential-status',()=>{revision++;},{signal:box.signal});
     let immediate=!!box.options?.immediate;
@@ -138,12 +147,16 @@
       const budget=api.inspectRequestBudget(task,input,options);
       if(!budget)throw Error('模型配置已失效');
       const initial=revision,connection=api.connectionIdentity(),target=recipient();
-      let handle;
-      function guard(){
+      function guard(handle){
         box.signal.throwIfAborted();
-        if(initial!==revision || connection!==api.connectionIdentity() || recipient()!==target ||
-            handle && !handle.verifyTarget().ok)throw Error('chatPreset.stale');
-        ctx.guard();box.checkWork?.();
+        if(handle){
+          // Tray verification includes the live library, target and draft.
+          if(!handle.verifyTarget().ok)throw Error('chatPreset.stale');
+        }else{
+          if(initial!==revision || connection!==api.connectionIdentity() || recipient()!==target)
+            throw Error('chatPreset.stale');
+          ctx.guard();
+        }
       }
       const preview=el('section','cp-source stack',raw('strong',budget.scope),raw('small',budget.model),
         info('chatPreset.diagnosticBudget',{input:budget.inputTokens,reply:budget.reservedTokens,
@@ -154,8 +167,9 @@
       const ready=api.configured(target);
       if(!ready)preview.append(info('请先在设置里连接模型并解锁密钥。'));
       async function dispatch(){
-        guard();box.notice(t('正在生成…'));
-        handle=box.start?.(task);
+        // The reviewed work is an input, not a target of the proposal.
+        guard();box.checkWork?.();box.notice(t('正在生成…'));
+        const handle=box.start?.(task);
         try{
           const proposal=await api.runTask(task,input,{...options,signal:handle?.signal ?? box.signal});
           box.signal.throwIfAborted();
@@ -164,10 +178,11 @@
           if(!handle)guard();
           const view=el('section','stack');
           view.dataset.cpProposal=kind;
-          render(view,proposal,guard,input);
+          render(view,proposal,()=>guard(handle),input);
           output.replaceChildren(view);
           const readOnly=kind==='diagnose' || kind==='explain_block' ||
             proposal.prescriptions?.every(item=>item.action==='toggle_hint');
+          if(handle)box.pendingReview=!readOnly;
           box.notice(t(readOnly?'只读建议':proposal.mode==='split'?'请核对拆分后的规则和顺序。':'请核对并勾选要采纳的内容。'));
           if(handle && !handle.verifyTarget().ok)box.notice(t('chatPreset.stale'));
           handle?.finish();
@@ -241,17 +256,23 @@
     mode.onchange();
     const range=menu('work-range',[['auto',t('自动选取')],['selected',t('手动选条目')]]);
     const rangeField=label('参考条目',range),entries=el('div','cp-sources');
-    const selected=(node,rows)=>{
+    const selected=(node,rows,changing=false)=>{
       if(node.value==='')return null;
       const item=find(rows,node.value);
-      if(!item)throw Error('chatPreset.stale');
+      if(!item){
+        if(!changing)throw Error('chatPreset.stale');
+        node.value='';box.notice(t('chatPreset.stale'));
+      }
       return item;
     };
     function list(){
-      entries.hidden=rangeField.hidden || range.value!=='selected';
+      const source=selected(book,lib().worldBooks,true);
+      rangeField.hidden=!source;
+      if(!source)range.value='auto';
+      entries.hidden=!source || range.value!=='selected';
       entries.replaceChildren();
       if(entries.hidden)return;
-      const rows=selected(book,lib().worldBooks)?.entries ?? [];
+      const rows=source.entries ?? [];
       for(const entry of rows){
         const item=input('work-entry',entry.id,'checkbox');
         entries.append(el('label','check',item,raw('span',entry.comment || entry.keys?.join(' · ') || entry.id)));
@@ -259,9 +280,11 @@
       if(!rows.length)entries.append(info('还没有条目'));
     }
     range.onchange=list;
-    book.onchange=()=>{rangeField.hidden=book.value==='';range.value='auto';list();};
+    book.onchange=()=>{range.value='auto';list();};
+    persona.onchange=()=>selected(persona,lib().personas,true);
     card.onchange=()=>{
-      const linked=selected(card,lib().characters)?.embeddedBookId;
+      const current=selected(card,lib().characters,true);
+      const linked=current?.embeddedBookId ?? current?.source?.embeddedBookId;
       book.value=find(lib().worldBooks,linked)?.id ?? '';
       book.onchange();
     };
@@ -412,9 +435,17 @@
           includePrivateSlot:slot.querySelector('input').checked,applySamplingHint});
         if(asTemplate){
           next.meta.isTemplate=true;
-          next.meta.templateSummary=proposal.summary.slice(0,400).replace(/[\ud800-\udbff]$/,'');
+          if(root.TAChatPresets.safeLocalText(proposal.summary))
+            next.meta.templateSummary=proposal.summary.slice(0,400).replace(/[\ud800-\udbff]$/,'');
         }
-        if(links && link.querySelector('input').checked)next.meta.linkedWorks=links;
+        if(links && link.querySelector('input').checked){
+          const live={};
+          for(const [key,rows] of [['characterIds',lib().characters],['worldBookIds',lib().worldBooks],['personaIds',lib().personas]]){
+            const ids=links[key]?.filter(id=>find(rows,id));
+            if(ids?.length)live[key]=ids;
+          }
+          if(Object.keys(live).length)next.meta.linkedWorks=live;
+        }
         await ctx.create(next,'AI 搭骨架');box.close();
       };
       const create=box.button('apply-architect','另存为新预设',save(false),true);

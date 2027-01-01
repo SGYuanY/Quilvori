@@ -301,7 +301,9 @@
       }
     }
     return {doc,identity,guard:current,open,
-      session:()=>context(identity,doc && structuredClone(doc)),
+      session:(source=doc)=>context(identity,source && structuredClone(source)),
+      // The editor may have changed while a library-level wizard was open.
+      currentEditor:()=>context(identity,view==='editor'?find(lib().chatPresets,selected):null),
       create(next,reason){current();return save(next,null,reason,identity);},
       commit(next,reason,scopeId){current();return save(next,doc,reason,identity,null,scopeId);},
       convertTemplate(source){

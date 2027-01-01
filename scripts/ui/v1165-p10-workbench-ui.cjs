@@ -554,6 +554,148 @@ app.whenReady().then(async()=>{
   assert.equal(requests.length,8);
   console.log('Running and ready restore, cancellation, navigation, concurrent edits and clean adoption passed.');
 
+  const plan={name:'独立构建',summary:'沿海题材',blocks:[
+    {name:'Setting',role:'system',placement:'main',content:'Describe the coast.'}]};
+  const startPlan=async(withWork=false)=>{
+    await act('ai-hub');await act('architect');await act('genre-chip');
+    if(withWork)await reference('dedicated');
+    await act('wizard-next');await act('wizard-next');await act('inspect-architect');
+    return pending('request-architect');
+  };
+  const changeCard=async description=>{
+    await run(()=>{TAUI.go('characters');});
+    await visible('.qv-bg-task[data-status=running]');
+    await run(async description=>{
+      const lib=structuredClone(TAUI.state.lib);
+      TAStore.byId(lib.characters,'0').description=description;
+      await TAUI.commitLibrary(lib);
+    },description);
+  };
+  const restore=async(res,answer,kind)=>{
+    respond(res,answer);
+    await visible('.qv-bg-task[data-status=ready]');await click('.qv-bg-open');
+    await visible('[data-cp-proposal='+kind+']');await idle();
+  };
+  // An already sent projection is independent of later edits to its references.
+  const original=await current(),refPlan=await startPlan(true);
+  assert.equal(payload().workContext.card.description,'海港的侦探。');
+  await changeCard('新描述。');await restore(refPlan,plan,'architect');
+  await click(field('link-works'));await act('apply-architect');
+  const generated=await current();
+  assert.notEqual(generated.id,original.id,await message());assert.equal(generated.name,plan.name);
+  assert.deepEqual(generated.meta.linkedWorks,{characterIds:[0],worldBookIds:[0],personaIds:[0]});
+  assert.deepEqual(await docById(original.id),original);await edit('library',0);
+
+  await revise();await reference('dedicated');await act('inspect-revise');
+  const refEdit=await pending('request-revise');
+  assert.equal(payload().workContext.card.description,'新描述。');
+  await act('ai-minimize');await click(button('explain-block'));
+  await visible('[data-cp-dialog=revise][aria-busy=true]');
+  assert.ok(!refEdit.destroyed);
+  await changeCard('第二版描述。');
+  await restore(refEdit,{mode:'slim',changes:[{identifier:0,content:'Let it rain.'}]},'revise');
+  const sentBeforeShortcut=requests.length;
+  await act('ai-minimize');await act('explain-block');
+  assert.equal(await message(),await tr('请先处理当前提案，或关闭助手后再切换工具。'));
+  assert.equal(requests.length,sentBeforeShortcut);
+  assert.ok(await run(()=>document.querySelector('[data-cp-proposal=revise]').textContent.includes('Let it rain.')));
+  await act('apply-revise');
+  assert.equal((await current()).prompts.find(p=>p.identifier===0).content,'Let it rain.',await message());
+
+  await act('ai-hub');await act('prescribe');await click(field('symptom'));
+  await reference('dedicated');await act('inspect-prescribe');
+  const refAdvice=await pending('request-prescribe');
+  assert.equal(payload().workContext.card.description,'第二版描述。');
+  await changeCard('保存后的新描述。');
+  await restore(refAdvice,{summary:'Clarify the limit.',prescriptions:[{action:'edit',target:'knowledge',
+    title:'Knowledge',reason:'Limit what is known.',content:'Describe only what is seen.'}]},'prescribe');
+  await act('apply-prescribe');
+  assert.equal((await current()).prompts.find(p=>p.identifier==='knowledge').content,'Describe only what is seen.',await message());
+  assert.equal(await run(()=>TAStore.byId(TAUI.state.lib.characters,'0').description),'保存后的新描述。');
+
+  // A new design has no source preset. Saving a different preset cannot invalidate it.
+  await act('ai-hub');await act('architect');await act('ai-home');
+  assert.ok(await run(()=>!document.querySelector('.cp-ai-card[data-cp=revise]').disabled));
+  await act('ai-close');
+  const separate=await startPlan();
+  assert.ok(await run(()=>!document.querySelector('.cp-ai-drawer .cp-dialog-head-left .cp-badge')));
+  await act('ai-minimize');await edit('name','原预设已改名');await act('save');
+  const renamed=await current();
+  assert.equal(renamed.name,'原预设已改名');assert.equal(renamed.id,0);
+  await restore(separate,plan,'architect');assert.notEqual(await message(),await tr('chatPreset.stale'));
+  await act('pin-architect');
+  const pinned=await current();
+  assert.ok(pinned.meta.isTemplate && pinned.id!==renamed.id,await message());
+  assert.equal(pinned.meta.templateSummary,plan.summary);assert.deepEqual(await docById(0),renamed);
+
+  const bad=await startPlan();
+  respond(bad,{...plan,summary:'Bell\u0007signal'});await idle();await act('pin-architect');
+  const safe=await current();
+  assert.ok(safe.id!==pinned.id && safe.meta.isTemplate && !('templateSummary' in safe.meta),await message());
+  assert.ok(safe.prompts.some(p=>p.content===plan.blocks[0].content));
+  console.log('Post-send card edits, pending proposal protection, independent designs and unsafe summary omission passed.');
+
+  // Finished read-only results can be replaced by a new block or a structure diagnosis.
+  await edit('library',0);await choose(0);answers.push(explanation);await act('explain-block');
+  assert.equal(payload().target.identifier,0);
+  await act('ai-minimize');await act('ai-hub');await visible('[data-cp-proposal=explain_block]');
+  await choose('knowledge');const before=requests.length;
+  answers.push({...explanation,summary:'Limit knowledge.'});await act('explain-block');
+  assert.equal(requests.length,before+1);assert.equal(payload().target.identifier,'knowledge');
+  assert.equal(await run(()=>document.querySelector('[data-cp-proposal=explain_block] p').textContent),'Limit knowledge.');
+  await act('structure');await act('diagnose');
+  assert.ok(await run(()=>!!document.querySelector('[data-cp-dialog=diagnose] [data-cp-budget]')));
+  assert.equal(requests.length,before+1,'diagnosis requires confirmation');
+  answers.push({summary:'No issues.',findings:[]});await act('request-diagnose');
+  await visible('[data-cp-diagnosis]');await act('revise-block');
+  assert.equal(await run(()=>document.querySelector('[data-cp-field=revise-id]:checked').value),'knowledge');
+  await act('ai-close');
+
+  // Old cards can carry the only book ID in their source. Zero must survive the fallback.
+  await run(async()=>{
+    const lib=structuredClone(TAUI.state.lib);
+    delete lib.characters[0].embeddedBookId;
+    lib.characters[0].source={embeddedBookId:0};
+    await TAUI.commitLibrary(lib);
+  });
+  const linked=await startPlan(true);
+  assert.equal(payload().workContext.summary.bookName,'镜湾');
+  await act('ai-minimize');
+  await run(async()=>{await TAUI.commitLibrary({...TAUI.state.lib,personas:[]});});
+  await restore(linked,plan,'architect');await click(field('link-works'));await act('apply-architect');
+  const partial=await current();
+  assert.notEqual(partial.id,0,await message());
+  assert.deepEqual(partial.meta.linkedWorks,{characterIds:[0],worldBookIds:[0]});
+
+  await act('ai-hub');await act('architect');await click('.cp-work-picker summary');
+  await edit('work-card',0);assert.equal(await run(()=>document.querySelector('[data-cp-field=work-book]').value),'0');
+  await run(async()=>{await TAUI.commitLibrary({...TAUI.state.lib,characters:[],worldBooks:[]});});
+  await edit('work-range','selected');
+  assert.equal(await message(),await tr('chatPreset.stale'));
+  assert.ok(await run(()=>!document.querySelector('[data-cp-field=work-book]').value &&
+    !document.querySelector('[data-cp-field=work-entry]')));
+  await edit('work-card','');
+  for(const key of ['work-card','work-book']){
+    await edit(key,0);
+    assert.equal(await message(),await tr('chatPreset.stale'));
+    assert.equal(await run(q=>document.querySelector(q).value,field(key)),'');
+  }
+  await act('ai-close');assert.deepEqual(errors,[]);
+
+  // A replacement library must still invalidate even a document-independent result.
+  const oldLibrary=await startPlan();
+  respond(oldLibrary,plan);await idle();await visible(button('apply-architect'));
+  assert.ok(await run(async()=>{
+    const owner=TALibraryDB.identity(),save=document.querySelector('[data-cp=apply-architect]');
+    await TAUI.commitLibrary(TAStore.emptyLibrary(),[],true);
+    TAUI.renderStage();await save.onclick();
+    return owner!==TALibraryDB.identity() && !TAUI.state.lib.chatPresets.length &&
+      !document.querySelector('.cp-ai-drawer,.qv-bg-task') && !TABgTaskTray.running();
+  }));
+  assert.equal(requests.length,18);
+  for(const request of requests)assert.doesNotMatch(request.body,/PRIVATE_DO_NOT_SEND|TEST_DO_NOT_SEND|OMIT_ENTRY|NEVER_SHOW/);
+  console.log('Read-only shortcuts, legacy source book, deleted choices, surviving links and library replacement passed.');
+
   assert.deepEqual(answers,[]);assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
   console.log('P10-3 workbench passed. Loopback POSTs:',requests.length,'Reduced motion:',reduced,
     'External requests:',external.length,'Console/CSP errors:',errors.length);
