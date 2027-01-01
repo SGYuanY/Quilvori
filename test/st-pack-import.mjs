@@ -290,6 +290,17 @@ test('only the active worker ticket and original private rows can authorize a na
     assert.equal(workers[1].terminated, 1);assert.equal(writes.length, 1);
 });
 
+// The subset of ST 1.20.2 settingsToUpdate exercised here. Private provider
+// metadata and additional request parameters are deliberately absent.
+const presetSettings = {
+    prompts: ['', 'prompts', false, false],
+    prompt_order: ['', 'prompt_order', false, false],
+    temperature: ['#temp_openai', 'temp_openai', false, false],
+    extensions: ['#NULL_SELECTOR', 'extensions', false, false],
+    ...Object.fromEntries(['chat_completion_source', 'openai_model', 'custom_model', 'custom_url', 'custom_include_headers',
+        'custom_prompt_post_processing', 'openai_token_limit_parameter', 'reverse_proxy'].map(key => [key, ['', key, false, true]])),
+};
+
 // Model the separate 1.20.2 select, async change handler and live settings
 // mapper. Put the inactive target in slot 0, including the jQuery select shape.
 function nativeHost(t, value = 0) {
@@ -324,15 +335,10 @@ function nativeHost(t, value = 0) {
         await new Promise(resolve => setImmediate(resolve));
         const data = structuredClone(registry.presets[Number(selections.at(-1))]);
         state.current = live.preset_settings_openai = options.find(o => o.value === String(selections.at(-1))).text;
-        live.prompts = data.prompts;
-        live.prompt_order = data.prompt_order;
-        live.temp_openai = data.temperature;
-        live.extensions = data.extensions;
-        if (live.bind_preset_to_connection) {
-            for (const field of ['custom_model', 'custom_url', 'custom_include_headers', 'additional_parameters',
-                'custom_provider_state', 'custom_prompt_post_processing', 'openai_token_limit_parameter']) {
-                if (Object.hasOwn(data, field)) live[field] = data[field];
-            }
+        for (const [key, [, field, , connection]] of Object.entries(adapters.openai.settingsToUpdate ?? presetSettings)) {
+            if (connection && !live.bind_preset_to_connection) continue;
+            if (key === 'extensions') live.extensions = data.extensions || {};
+            else if (data[key] !== undefined) live[field] = data[key];
         }
         events.push('applied');
         state.afterActivation?.();
@@ -463,10 +469,172 @@ for (const value of [0, '0']) {
         assert.equal(live.preset_settings_openai, 'Other');
         const target = state.native.get('Other');
         for (const field of ['prompts', 'prompt_order', 'extensions']) assert.deepEqual(live[field], target[field]);
-        for (const key of ['openai_token_limit_parameter', 'custom_model', 'custom_url', 'additional_parameters', 'custom_provider_state'])
+        for (const key of ['openai_token_limit_parameter', 'custom_model', 'custom_url', 'custom_include_headers'])
             assert.deepEqual(live[key], (bind ? target : before)[key]);
+        for (const key of ['additional_parameters', 'custom_provider_state']) {
+            assert.notDeepEqual(target[key], before[key]);
+            assert.deepEqual(live[key], before[key]);
+        }
         assert.equal(live.temp_openai, target.temperature);
         assert.deepEqual(ctx.extensionSettings, regex);
+        assert.equal(writes.length, 1);
+    });
+}
+
+for (const mapped of [true, false]) {
+    const host = mapped ? 'host mapping' : '1.20.2 fallback';
+    test('bound activation preserves local metadata after a same-name overwrite with ' + host, async t => {
+        const { save, state, live, adapters, writes, selections } = nativeHost(t);
+        if (mapped) adapters.openai.settingsToUpdate = presetSettings;
+        live.bind_preset_to_connection = true;
+        Object.assign(live, { legacy_vendor_model: 'live model', legacy_vendor_endpoint: 'live endpoint' });
+        const disk = state.native.get('Other');
+        Object.assign(disk, { legacy_vendor_model: 'disk model', legacy_vendor_endpoint: 'disk endpoint' });
+        const before = structuredClone(live);
+        const { activate } = await save();
+        assert.equal(await activate(), 'packActivated');
+        for (const field of ['additional_parameters', 'custom_provider_state', 'legacy_vendor_model', 'legacy_vendor_endpoint']) {
+            assert.deepEqual(state.native.get('Other')[field], disk[field]);
+            assert.deepEqual(live[field], before[field]);
+        }
+        assert.equal(live.custom_url, disk.custom_url);
+        assert.deepEqual(selections, [0]);
+        assert.equal(writes.length, 1);
+    });
+
+    test('private disk fields do not dirty the selected preset with ' + host, async t => {
+        const { preview, item, state, registry, live, adapters, importer, writes } = nativeHost(t);
+        if (mapped) adapters.openai.settingsToUpdate = presetSettings;
+        live.bind_preset_to_connection = true;
+        Object.assign(state.native.get('Current'), { additional_parameters: { openai: { body: 'disk only' } },
+            custom_provider_state: { active: null, drafts: {} }, custom_provider_id: 'disk id', legacy_vendor_model: 'disk model' });
+        registry.presets[1] = structuredClone(state.native.get('Current'));
+        item.name = 'Current';
+        const plan = await preview(), row = plan.items[0];
+        assert.equal(row.canOverwrite, true);
+        importer.setChatPresetMode(plan, row.key, 'overwrite');
+        assert.deepEqual(await importer.apply(plan, all(plan)), { applied: 1, errors: [] });
+        assert.equal(await importer.activatePreset(plan, row.key), 'packActivated');
+        assert.equal(live.additional_parameters.openai.body, 'live-only');
+        assert.equal(writes.length, 1);
+    });
+}
+
+test('the host mapping takes precedence over standard connection fields', async t => {
+    const { save, live, adapters, writes } = nativeHost(t);
+    adapters.openai.settingsToUpdate = { ...presetSettings };
+    delete adapters.openai.settingsToUpdate.custom_url;
+    live.bind_preset_to_connection = true;
+    const { activate } = await save();
+    assert.equal(await activate(), 'packActivated');
+    assert.equal(live.custom_url, 'live-only');
+    assert.equal(live.custom_model, 'LOCAL_ONLY_MODEL');
+    assert.equal(writes.length, 1);
+});
+
+for (const change of ['in-place edit', 'replaced by disk data']) {
+    test('bound activation rejects changes to private request overrides on ' + change, async t => {
+        const { save, adapters, live, state, writes, selections } = nativeHost(t);
+        adapters.openai.settingsToUpdate = presetSettings;
+        live.bind_preset_to_connection = true;
+        const disk = state.native.get('Other');
+        if (change === 'in-place edit') delete disk.additional_parameters;
+        delete disk.custom_provider_state;
+        const { activate } = await save();
+        state.afterActivation = () => {
+            if (change === 'in-place edit') live.additional_parameters.openai.body = 'unexpected';
+            else live.additional_parameters = structuredClone(disk.additional_parameters);
+        };
+        await assert.rejects(activate(), { code: 'activate-unverified' });
+        assert.deepEqual(selections, [0]);
+        assert.equal(writes.length, 1);
+    });
+}
+
+for (const bind of [true, false]) {
+    test('checks the host connection destination when binding is ' + bind, async t => {
+        const { save, adapters, item, live, state, writes } = nativeHost(t);
+        adapters.openai.settingsToUpdate = { ...presetSettings, provider_choice: ['', 'live_choice', false, true] };
+        live.bind_preset_to_connection = bind;
+        live.live_choice = 'before';
+        item.data.provider_choice = 'after';
+        const { activate } = await save();
+        if (!bind) state.afterActivation = () => { live.live_choice = 'unexpected'; };
+        if (bind) {
+            assert.equal(await activate(), 'packActivated');
+            assert.equal(live.live_choice, 'after');
+        } else await assert.rejects(activate(), { code: 'activate-unverified' });
+        assert.equal(writes.length, 1);
+    });
+}
+
+for (const clear of [true, false]) {
+    for (const applied of [true, false]) {
+        test('activation verifies extensions when ' + (clear ? 'clearing' : 'adding') + ' vendor data, applied=' + applied, async t => {
+            const { save, item, registry, live, state, selections, writes, adapters } = nativeHost(t);
+            const old = { oldVendor: { a: 1 } };
+            if (clear) {
+                adapters.openai.settingsToUpdate = presetSettings;
+                live.extensions = structuredClone(old);
+                registry.presets[1].extensions = structuredClone(old);
+                delete item.data.extensions;
+                delete item.globalRegexRefs;
+            } else {
+                assert.equal(Object.hasOwn(live, 'extensions'), false);
+                assert.equal(adapters.openai.settingsToUpdate, undefined);
+            }
+            const { activate } = await save();
+            if (!applied) state.afterActivation = () => {
+                if (clear) live.extensions = old;
+                else delete live.extensions;
+            };
+            if (applied) {
+                assert.equal(await activate(), 'packActivated');
+                assert.deepEqual(live.extensions, clear ? {} : item.data.extensions);
+            } else {
+                await assert.rejects(activate(), { code: 'activate-unverified' });
+                await assert.rejects(activate(), { code: 'stale' });
+            }
+            assert.deepEqual(selections, [0]);
+            assert.equal(writes.length, 1);
+        });
+    }
+}
+
+test('omitted prompt_order retains live order and allows another activation in the same pack', async t => {
+    const { importer, open, item, live, writes, selections, adapters } = nativeHost(t);
+    adapters.openai.settingsToUpdate = presetSettings;
+    const initialOrder = structuredClone(live.prompt_order);
+    assert.ok(initialOrder.length);
+    const second = structuredClone(item);
+    second.name = 'Current';
+    delete item.data.prompt_order;
+    const plan = await importer.preview(await open({ chatPresets: [item, second] }));
+    for (const row of plan.items) importer.setChatPresetMode(plan, row.key, 'overwrite');
+    assert.deepEqual(await importer.apply(plan, all(plan)), { applied: 2, errors: [] });
+    assert.equal(await importer.activatePreset(plan, plan.items[0].key), 'packActivated');
+    assert.deepEqual(live.prompt_order, initialOrder);
+    assert.equal(await importer.activatePreset(plan, plan.items[1].key), 'packActivated');
+    assert.deepEqual(live.prompt_order, second.data.prompt_order);
+    assert.deepEqual(selections, [0, 1]);
+    assert.equal(writes.length, 2);
+});
+
+for (const explicit of [true, false]) {
+    test('active overwrite and activation respect ' + (explicit ? 'an explicitly empty' : 'an omitted') + ' prompt_order', async t => {
+        const { open, save, item, state, registry, importer, writes, selections } = nativeHost(t);
+        if (explicit) state.native.get('Current').prompt_order = [];
+        else delete state.native.get('Current').prompt_order;
+        registry.presets[1] = structuredClone(state.native.get('Current'));
+        const ticket = await open({ chatPresets: [{ ...item, name: 'Current' }] });
+        const review = await importer.preview(ticket);
+        assert.equal(review.items[0].canOverwrite, !explicit);
+        if (explicit) assert.equal(review.items[0].overwriteReason, 'preset-dirty');
+        importer.dispose(ticket);
+        const { activate } = await save();
+        if (explicit) await assert.rejects(activate(), { code: 'preset-dirty' });
+        else assert.equal(await activate(), 'packActivated');
+        assert.deepEqual(selections, explicit ? [] : [0]);
         assert.equal(writes.length, 1);
     });
 }
@@ -625,7 +793,7 @@ for (const change of ['name', 'prompts', 'order', 'temperature', 'extensions', '
     test('selection remains saved but unverified on unexpected ' + change, async t => {
         const { save, live, state, writes, selections, ctx, manager, adapters } = nativeHost(t);
         live.bind_preset_to_connection = change.startsWith('bound');
-        adapters.openai.settingsToUpdate = { new_provider_flag: ['#control', 'new_provider_flag', false, true] };
+        adapters.openai.settingsToUpdate = { ...presetSettings, new_provider_flag: ['#control', 'new_provider_flag', false, true] };
         const { activate } = await save();
         if (change === 'selection error') manager.selectPreset = value => { selections.push(value); throw Error('LOCAL_ONLY'); };
         state.afterActivation = () => {

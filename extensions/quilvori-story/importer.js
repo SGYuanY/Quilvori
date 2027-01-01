@@ -297,23 +297,33 @@ function registered({ indices, presets }, name) {
 }
 
 // ST 1.20.2 publishes the binding flag as the fourth settingsToUpdate
-// column. Some hosts expose only the preset mapper. Private provider state
-// and request overrides are outside that mapper, but still need protection.
+// column. Use its standard connection fields only when that table is absent.
 const customFields = ['custom_url', 'custom_model', 'custom_include_headers', 'custom_include_body',
     'custom_exclude_body', 'custom_prompt_post_processing'];
-const connectionKeys = new Set([...customFields, 'chat_completion_source', 'openai_token_limit_parameter',
-    'additional_parameters', 'custom_provider_state', 'custom_provider_id', 'reverse_proxy', 'proxy_password',
+const presetConnectionKeys = new Set([...customFields, 'chat_completion_source', 'openai_token_limit_parameter',
+    'openai_model', 'claude_model', 'openrouter_model', 'ai21_model', 'mistralai_model', 'cohere_model',
+    'perplexity_model', 'groq_model', 'chutes_model', 'siliconflow_model', 'siliconflow_endpoint',
+    'minimax_model', 'minimax_endpoint', 'electronhub_model', 'nanogpt_model', 'deepseek_model', 'aimlapi_model',
+    'xai_model', 'pollinations_model', 'pollinations_endpoint', 'moonshot_model', 'fireworks_model', 'cometapi_model',
+    'google_model', 'vertexai_model', 'zai_model', 'zai_endpoint', 'workers_ai_model', 'azure_openai_model',
+    'reverse_proxy', 'proxy_password',
     'group_models', 'sort_models', 'show_external_models', 'bypass_status_check', 'openrouter_use_fallback',
     'openrouter_providers', 'openrouter_quantizations', 'openrouter_allow_fallbacks', 'openrouter_middleout',
     'nanogpt_provider', 'nanogpt_payg_override', 'vertexai_auth_mode', 'vertexai_region', 'vertexai_express_project_id',
     'azure_base_url', 'azure_deployment_name', 'azure_api_version', 'workers_ai_account_id']);
-const connectionKey = (key, openai) => openai?.settingsToUpdate?.[key]?.[3] === true ||
-    connectionKeys.has(key) || /_(model|endpoint)$/.test(key);
+// These additional live fields need protection even though ST does not
+// apply them from the preset. They can differ from the saved device data.
+const localConnectionKey = key => presetConnectionKeys.has(key) || /_(model|endpoint)$/.test(key) ||
+    ['additional_parameters', 'custom_provider_state', 'custom_provider_id'].includes(key);
 const bound = (ctx, live, openai) => (live?.bind_preset_to_connection ?? ctx.bind_preset_to_connection ??
     openai?.oai_settings?.bind_preset_to_connection ?? openai?.bind_preset_to_connection) === true;
 
 function connectionSnapshot(live, openai) {
-    const entries = Object.entries(live).filter(([key]) => connectionKey(key, openai));
+    const fields = new Set();
+    for (const [key, mapping] of Object.entries(openai?.settingsToUpdate ?? {})) {
+        if (mapping?.[3] === true) fields.add(mapping[1] ?? key);
+    }
+    const entries = Object.entries(live).filter(([key]) => fields.has(key) || localConnectionKey(key));
     return structuredClone(Object.fromEntries(entries));
 }
 
@@ -344,19 +354,20 @@ const samplingAliases = {
 
 // Only compare preset fields that ST applies. In particular, vendor-only
 // metadata need not appear in oai_settings, and unbound models can differ.
-function matchesPreset(live, expected, openai, includeConnection, requireExtensions) {
+function matchesPreset(live, expected, openai, includeConnection) {
     if (!expected || !Array.isArray(live?.prompts) || !pack.sameValue(live.prompts, expected.prompts)) return false;
+    // ST keeps the current order when omitted, but always replaces extensions.
     if (Object.hasOwn(expected, 'prompt_order') && !pack.sameValue(live.prompt_order, expected.prompt_order)) return false;
+    if (!pack.sameValue(live.extensions || {}, expected.extensions || {})) return false;
+    const settings = openai?.settingsToUpdate;
     const mapped = openai?.getChatCompletionPreset?.(live) ?? {};
     for (const [key, value] of Object.entries(expected)) {
-        const mapping = Object.hasOwn(openai?.settingsToUpdate ?? {}, key) && openai.settingsToUpdate[key];
-        if (connectionKey(key, openai)) {
-            if (includeConnection && !pack.sameValue(live[key], value)) return false;
-        } else if (key === 'extensions') {
-            // Older managers only expose extensions on the registry entry.
-            if (requireExtensions || mapping || Object.hasOwn(live, key) || Object.hasOwn(mapped, key)) {
-                if (!pack.sameValue(Object.hasOwn(live, key) ? live[key] : mapped[key], value)) return false;
-            }
+        if (key === 'prompts' || key === 'prompt_order' || key === 'extensions') continue;
+        const mapping = settings && Object.hasOwn(settings, key) ? settings[key] : undefined;
+        if (settings ? mapping?.[3] === true : presetConnectionKeys.has(key)) {
+            if (includeConnection && !pack.sameValue(live[mapping?.[1] ?? key], value)) return false;
+        } else if (!mapping && localConnectionKey(key)) {
+            continue;
         } else if (Object.hasOwn(mapped, key)) {
             if (!pack.sameValue(mapped[key], value)) return false;
         } else if (mapping || Object.hasOwn(samplingAliases, key) || Object.hasOwn(live, key)) {
@@ -371,9 +382,7 @@ function cleanPreset(ctx, registry, expected, openai) {
     const { current, live } = registry;
     if (!current || !expected || (live?.preset_settings_openai && live.preset_settings_openai !== current)) return false;
     try {
-        if (!Object.hasOwn(expected, 'extensions') && Object.keys(live?.extensions ?? {}).length) return false;
-        if (!Object.hasOwn(expected, 'prompt_order') && live?.prompt_order?.length) return false;
-        return matchesPreset(live, expected, openai, bound(ctx, live, openai), Object.keys(expected.extensions ?? {}).length > 0);
+        return matchesPreset(live, expected, openai, bound(ctx, live, openai));
     } catch { return false; }
 }
 
@@ -434,10 +443,12 @@ function verifiedActivation(ctx, adapters, receipt, before) {
     const registry = presetRegistry(ctx), { live, current } = registry;
     if (current !== name || (live?.preset_settings_openai && live.preset_settings_openai !== name) ||
         transitioning(adapters) || !pack.sameValue(registered(registry, name), data) ||
-        bound(ctx, live, openai) !== before.bound || !matchesPreset(live, data, openai, before.bound, before.hadExtensions)) return false;
+        bound(ctx, live, openai) !== before.bound || !matchesPreset(live, data, openai, before.bound)) return false;
     if (before.provider != null && (customProvider(ctx, live, openai) !== before.provider ||
         before.connection.chat_completion_source !== live.chat_completion_source)) return false;
-    return before.bound || pack.sameValue(before.connection, connectionSnapshot(live, openai));
+    return before.bound
+        ? pack.sameValue(before.connection.additional_parameters, live.additional_parameters)
+        : pack.sameValue(before.connection, connectionSnapshot(live, openai));
 }
 
 function readPreset(ctx, openai, name) {
@@ -1654,8 +1665,7 @@ export function createImporter(getContext, isBusy, adapters = {}) {
             if (!pack.sameValue(stored, receipt.data)) fail('stale');
             // Disk reads yield to user edits and to other extensions.
             const { manager, value, provider, bound, live } = activationTarget(receipt, receipts);
-            const before = { connection: connectionSnapshot(live, adapters.openai), provider, bound,
-                hadExtensions: Object.hasOwn(live, 'extensions') };
+            const before = { connection: connectionSnapshot(live, adapters.openai), provider, bound };
             receipts.delete(key);
             try {
                 await manager.selectPreset(value);
