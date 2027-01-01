@@ -214,6 +214,47 @@ test('leases are isolated by profile, work, feature and right, never by protocol
     assert.equal(getEventListeners(target, 'storage').length, 0);
 });
 
+for (const storage of [null, undefined]) {
+    const mode = storage === null ? 'storage is null' : 'the localStorage getter throws SecurityError';
+    test('repeated writes still require the live same-page lease when ' + mode, t => {
+        const target = new EventTarget();
+        let reads = 0;
+        install(t, 'localStorage', undefined);
+        Object.defineProperty(globalThis, 'localStorage', {
+            configurable: true,
+            get() { reads++; throw new DOMException('Storage blocked', 'SecurityError'); },
+        });
+        const hub = createOwnershipHub({ window: target, storage });
+        t.after(() => hub.dispose());
+        const lease = hub.acquire(first);
+        assert.equal(lease.status, 'granted');
+        assert.equal(reads, storage === null ? 0 : 1);
+        assert.equal(getEventListeners(target, 'storage').length, 0);
+        for (let i = 0; i < 3; i++) {
+            assert.equal(hub.commitWriteVersion(lease), 'granted');
+            assert.equal(hub.verifyWriteVersion(lease), 'granted');
+        }
+        const other = { ...first, ownerId: 'second' };
+        assert.deepEqual(hub.acquire(other), { status: 'read-only', reason: 'owner-conflict' });
+        assert.equal(hub.acquire({ ...other, protocolVersion: 2 }).reason, 'protocol-mismatch');
+        function assertWriteDenied(handle) {
+            assert.equal(hub.verifyWriteVersion(handle), 'owner-conflict');
+            assert.equal(hub.commitWriteVersion(handle), 'owner-conflict');
+        }
+        const display = hub.acquire({ ...other, right: 'display' });
+        assert.equal(display.status, 'granted');
+        assertWriteDenied(display);
+        const forged = { ...lease };
+        assertWriteDenied(forged);
+        assert.equal(hub.release(forged), false);
+        assert.equal(hub.release(lease), true);
+        const next = hub.acquire(other);
+        assert.equal(next.status, 'granted');
+        assertWriteDenied(lease);
+        assert.equal(hub.commitWriteVersion(next), 'granted');
+    });
+}
+
 test('two tabs verify before each commit, block stale and incompatible leases and persist only version metadata', t => {
     const { hub: a, storage, target } = fixture(t);
     const bWindow = new EventTarget(), b = createOwnershipHub({ storage, window: bWindow, tabId: 'tab-b' });

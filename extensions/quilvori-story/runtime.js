@@ -235,15 +235,17 @@ export function createOwnershipHub(options = {}) {
         const slot = leases.get(lease?.id);
         if (!slot || slot.lease !== lease || lease.right !== 'write') return 'owner-conflict';
         if (slot.reason) return slot.reason;
+        // Without storage, only the same-page lease can be verified.
+        if (!storage) return 'granted';
         const status = check(slot, read(slot.key));
         return status === 'granted' ? status : invalidate(slot, status);
     }
     function commitWriteVersion(lease) {
         const status = verifyWriteVersion(lease);
-        if (status !== 'granted') return status;
+        if (status !== 'granted' || !storage) return status;
         const slot = leases.get(lease.id);
         const record = { rev: slot.rev + 1, tabId, ownerId: lease.ownerId, protocolVersion: lease.protocolVersion, updatedAt: Date.now() };
-        try { storage?.setItem(slot.key, JSON.stringify(record)); }
+        try { storage.setItem(slot.key, JSON.stringify(record)); }
         catch { return invalidate(slot, 'cross-tab-stale'); }
         slot.rev = record.rev;
         slot.tabId = tabId;
