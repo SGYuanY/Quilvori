@@ -25,7 +25,7 @@ async function loadPack() {
     return context => {
         const { getContext, host, activity, readOnly, active, canWrite } = context;
         if (readOnly) return;
-        const busy = () => !canWrite() || !!activity.story || isHostGenerating(getContext(), host.legacy)
+        const busy = () => !canWrite() || !!activity.story || !!activity.presetDrawer || isHostGenerating(getContext(), host.legacy)
             || isHostSaving(getContext(), host.legacy);
         // A job can retain its original context across a POST. Check that
         // context again when a delayed response tries to refresh ST's UI.
@@ -50,8 +50,26 @@ async function loadPack() {
                 set(name, value) { requireActive(); cache.set(name, value); },
             },
         });
-        return mountPackPanel(importer, busy, context);
+        // The importer checks busy() again inside each job. Keep its own lock
+        // separate so the drawer also yields to an import already in progress.
+        const release = () => {
+            if (activity.packImport === context.scope) delete activity.packImport;
+        };
+        context.scope.trackCleanup(release);
+        const exclusive = run => async (...args) => {
+            if (activity.packImport || busy()) throw Object.assign(Error('busy'), { code: 'busy' });
+            activity.packImport = context.scope;
+            try { return await run(...args); }
+            finally { release(); }
+        };
+        return mountPackPanel({ ...importer, apply: exclusive(importer.apply),
+            activatePreset: exclusive(importer.activatePreset) }, busy, context);
     };
+}
+
+async function loadPresetDrawer() {
+    const [{ mountPresetDrawer }, openai] = await Promise.all([import('./preset-drawer.js'), import('../../../openai.js')]);
+    return context => mountPresetDrawer({ ...context, openai, reason: context.getModuleState('presetDrawer').reason });
 }
 
 export function mountCompanion({ loaders = {}, modules = {}, ...options } = {}) {
@@ -60,7 +78,7 @@ export function mountCompanion({ loaders = {}, modules = {}, ...options } = {}) 
         featureId,
         async load(host) {
             const mount = await load(host);
-            return context => mount({ ...context, activity });
+            return context => mount({ ...context, activity, getModuleState: runtime.state });
         },
     });
     const runtime = createRuntime({
@@ -70,6 +88,7 @@ export function mountCompanion({ loaders = {}, modules = {}, ...options } = {}) 
         modules: {
             story: { ...feature('story', loaders.story ?? loadStory), supports: work => work.workId.startsWith('character:') },
             packImport: feature('pack-import', loaders.packImport ?? loadPack),
+            presetDrawer: feature('preset-drawer', loaders.presetDrawer ?? loadPresetDrawer),
             ...modules,
         },
     });

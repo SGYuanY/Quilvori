@@ -394,13 +394,13 @@ function drawer(scope, id, title) {
     return content;
 }
 
-// This drawer belongs to the shell so both features can be turned back on.
+// The shell keeps the switches available even when all features are off.
 export function mountModuleSettings(runtime) {
     if (!globalThis.document) return;
     const scope = createScope();
     const content = drawer(scope, 'quilvori-module-settings', 'companionModules');
     if (!content) return;
-    for (const [id, title] of [['story', 'choices'], ['packImport', 'packImport']]) {
+    for (const [id, title] of [['story', 'choices'], ['packImport', 'packImport'], ['presetDrawer', 'presetDrawer']]) {
         const line = node('label'), check = node('input'), status = node('small');
         check.type = 'checkbox';
         check.dataset.qsModule = id;

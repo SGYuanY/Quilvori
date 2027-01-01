@@ -18,6 +18,15 @@ test('all six companion locales cover pack review, conflicts and partial imports
     else globalThis.SillyTavern = original;
   });
   const required = ['packImport','packBrowse','packClose','packApply','packDrop','packBusy','packReading','packWriting',
+    'drawerBlockedModes',
+    'presetDrawer','drawerGlobal','drawerCharacter','drawerStaging','drawerModes',
+    'drawerExclusive','drawerOther','drawerBlocks','drawerSearch','drawerExpand',
+    'drawerCollapse','drawerEmpty','drawerPending','drawerChanges','drawerDiscard',
+    'drawerReview','drawerCancel','drawerConfirm','drawerUndo','drawerGlobalHint',
+    'drawerCharacterHint','drawerOnly','drawerSaving','drawerSaved','drawerUndone',
+    'drawerApi','drawerUnavailable','drawerScopeMissing','drawerVersion','drawerInvalid',
+    'drawerMissing','drawerFixed','drawerRestricted','drawerConflict','drawerChanged',
+    'drawerBusy','drawerLarge',
     'companionModules','owner-conflict','protocol-mismatch','cross-tab-stale','moduleUnavailable',
     'packSelected','packApplied','packTrust','packMode','packMerge','packSave','packTarget','packMergeHint','packSaveHint',
     'character','expression','world','regex','quick','preset','create','update','unchanged','size','packInvalid','stale',
@@ -57,7 +66,7 @@ test('the real companion dialog reviews selections, handles only pack drops and 
   })) });
   const files = new Map();
   for (const name of ['index.js', 'runtime.js', 'story-module.js', 'rules.js', 'trace.js',
-    'importer.js', 'pack.js', 'pack-worker.js', 'pack-panel.js', 'strings.js']) {
+    'importer.js', 'pack.js', 'pack-worker.js', 'pack-panel.js', 'strings.js', 'preset-drawer.js']) {
     files.set('/' + name, await readFile(new URL('../extensions/quilvori-story/' + name, import.meta.url)));
   }
   // Serve the public module paths used by the real lazy entry, without a
@@ -605,7 +614,9 @@ async function exerciseCompanion(native) {
     addOneMessage(){}, saveChat:async()=>saves++, saveSettingsDebounced:()=>settings++, getRequestHeaders:()=>({}),
     getPresetManager:()=>({getPresetList:()=>registry,getSelectedPresetName:()=>'Current'}),
   };
-  const registry = {presets:[{prompts:[]}],preset_names:{Current:0},settings:{prompts:[]}};
+  const current = {prompts:[{ identifier:'main', name:'Main' }],
+    prompt_order:[{ character_id:100001, order:[{ identifier:'main', enabled:true }] }]};
+  const registry = {presets:[structuredClone(current)],preset_names:{Current:0},settings:current};
   window.storyEntry={uid:0,world:'Book',disable:true,extensions:{quilvori_story_enabled:true,
     quilvori_story:{version:1,speaker:'Mate',id:'gate',reveal:'Read the letter'}}};
   window.exportsCount=0;
@@ -620,13 +631,16 @@ async function exerciseCompanion(native) {
   const toggle=id=>query('[data-qs-module="'+id+'"]');
   const pack=()=>query('#quilvori-pack-file');
   await companion.ready;
-  await wait(()=>choice() && pack() && toggle('story') && toggle('packImport'));
+  const drawer=()=>query('#quilvori-preset-drawer-wand');
+  await wait(()=>choice() && pack() && toggle('story') && toggle('packImport') && toggle('presetDrawer') && drawer());
+  check(toggle('presetDrawer').checked && query('#quilvori-preset-drawer-settings'),'missing drawer controls');
   const hub=window.QuilvoriCompanionHub;
   check(hub.getHostFacts().profileId==='fixture' && hub.getHostFacts().workId==='character:Mate.png','host facts');
   check(!choice().disabled && choice().hasAttribute('data-no-translate'),'public generating flag or authored boundary');
   const duplicate=mountCompanion();
   await duplicate.ready;
-  check(duplicate.state('story').reason==='owner-conflict' && duplicate.state('packImport').reason==='owner-conflict',
+  check(duplicate.state('story').reason==='owner-conflict' && duplicate.state('packImport').reason==='owner-conflict' &&
+    duplicate.state('presetDrawer').reason==='owner-conflict' && document.querySelectorAll('#quilvori-preset-drawer-wand').length===1,
     'two active owners');
   check(document.querySelectorAll('#quilvori-module-settings').length===1 && document.querySelectorAll('[data-qs-trace]').length===1,
     'duplicate display');
@@ -644,6 +658,11 @@ async function exerciseCompanion(native) {
   }
   check(ctx.extensionSettings.quilvoriStory.modules.story && ctx.extensionSettings.quilvoriStory.other===7 && settings===22,
     'module preference or unrelated fields');
+  toggle('presetDrawer').click();
+  check(!drawer() && !query('#quilvori-preset-drawer-settings') && choice() && pack(),'drawer disposal affected siblings');
+  toggle('presetDrawer').click();
+  await wait(()=>drawer());
+  check(ctx.extensionSettings.quilvoriStory.modules.presetDrawer && settings===24,'drawer preference');
   const right={profileId:'fixture',workId:'character:Mate.png',featureId:'story',right:'write'};
   await companion.disableModule('story');
   const external=hub.acquire(right);
@@ -664,7 +683,7 @@ async function exerciseCompanion(native) {
   check(recordKeys().length===1 && JSON.parse(localStorage.getItem(recordKeys()[0])).rev===1,'story revision');
   ctx.groupId=0;
   await bus.emit('chat');
-  check(!choice() && !query('.quilvori-story-tool') && pack() && hub.getHostFacts().workId==='group:0','group routing');
+  check(!choice() && !query('.quilvori-story-tool') && pack() && drawer() && hub.getHostFacts().workId==='group:0','group routing');
   const originalFetch=window.fetch;
   window.fetch=async (url,options)=>{
     if(url==='/api/settings/get')return Response.json({openai_setting_names:[...saved.keys()],openai_settings:[...saved.values()]});
@@ -683,9 +702,26 @@ async function exerciseCompanion(native) {
   const apply=()=>query('#quilvori-pack footer button:last-child');
   await wait(()=>apply() && !apply().hidden);
   apply().click();
+  const drawerAction=name=>query('#quilvori-preset-drawer [data-action="'+name+'"]');
+  drawer().click();
+  query('#quilvori-preset-drawer [data-block="main"]').click();
+  drawerAction('review').click();
+  drawerAction('confirm').click();
+  check(query('#quilvori-preset-drawer [data-state="drawerBusy"]'),'drawer must yield to a pending import');
+  drawerAction('close').click();
   await wait(()=>query('#quilvori-pack [data-state=packApplied]'));
   check(posts===1 && recordKeys().length===2,'missing or duplicate pack write');
   query('#quilvori-pack footer button').click();
+  // The pending drawer read must block an import. Current is deliberately
+  // absent from disk, so it must never issue a write itself.
+  drawer().click();
+  drawerAction('review').click();
+  drawerAction('confirm').click();
+  check(!drop() && query('#quilvori-pack').textContent.includes(label('packBusy')), 'pack did not yield to drawer');
+  query('#quilvori-pack footer button').click();
+  await wait(()=>query('#quilvori-preset-drawer [data-state="preset-dirty"]'));
+  drawerAction('close').click();
+  check(posts===1,'unexpected drawer write');
   check(!drop(),'second review');
   await wait(()=>apply() && !apply().hidden);
   const {createOwnershipHub}=await import('/runtime.js');
@@ -707,7 +743,7 @@ async function exerciseCompanion(native) {
   await wait(()=>pack());
   check(!drop(),'re-enabled pack unavailable');
   companion.dispose();
-  check(!query('#quilvori-module-settings') && !query('#quilvori-pack') && !pack() && drop(),'shell residue');
+  check(!query('#quilvori-module-settings') && !query('#quilvori-pack') && !pack() && !drawer() && drop(),'shell residue');
   const {worldInfoCache}=await import('/world-info.js');
   let finishWorldSave,refreshes=0;
   ctx.updateWorldInfoList=()=>refreshes++;
@@ -728,12 +764,13 @@ async function exerciseCompanion(native) {
   finishWorldSave();
   await pending;
   check(worldInfoCache.size===0 && !refreshes && !query('#quilvori-pack'),'late response updated the disposed host');
-  ctx.extensionSettings.quilvoriStory.modules={story:false,packImport:false};
+  ctx.extensionSettings.quilvoriStory.modules={story:false,packImport:false,presetDrawer:false};
   const a=mountCompanion(), b=mountCompanion();
   await Promise.all([a.ready,b.ready]);
   a.dispose();
   await new Promise(resolve=>setTimeout(resolve,0));
-  check(toggle('story') && !toggle('story').checked && !toggle('packImport').checked && !pack(),'settings takeover');
+  check(toggle('story') && !toggle('story').checked && !toggle('packImport').checked && !pack() &&
+    !toggle('presetDrawer').checked && !drawer(),'settings takeover');
   b.dispose();
   check(!query('#quilvori-module-settings'),'retained settings after takeover');
   check(hub.activeLeases===0 && [...handlers.values()].every(set=>!set.size),'lease or bus residue');

@@ -91,6 +91,7 @@ test('missing optional ST modules leave the public context and companion feature
     const runtime = entry.mountCompanion({ getContext, mountSettings: null, loaders: {
         story: async () => () => { mounted.push('story'); },
         packImport: async () => () => { mounted.push('pack'); },
+        presetDrawer: async () => () => { mounted.push('drawer'); },
     } });
     await runtime.ready;
     const hub = globalThis.QuilvoriCompanionHub;
@@ -100,7 +101,7 @@ test('missing optional ST modules leave the public context and companion feature
     assert.equal(facts.isGenerating, true);
     assert.equal(facts.isChatSaving, true, 'one missing helper must not discard other exports');
     assert.deepEqual(facts.installedExtensions, ['public']);
-    assert.deepEqual(mounted.sort(), ['pack', 'story']);
+    assert.deepEqual(mounted.sort(), ['drawer', 'pack', 'story']);
 });
 
 test('scopes honor listener priority, drop delayed results and release everything despite failing cleanups', async t => {
@@ -466,7 +467,7 @@ for (const alreadyReady of [false, true]) {
         };
         if (alreadyReady) await bus.fire(eventTypes.APP_READY);
         const runtime = mountCompanion({ hub, getContext, mountSettings: null, loaders: {
-            host: async () => ({}), story: async () => () => {}, packImport,
+            host: async () => ({}), story: async () => () => {}, packImport, presetDrawer: async () => () => {},
         } });
         for (let i = 0; i < 10; i++) {
             runtime.mount();
@@ -479,10 +480,11 @@ for (const alreadyReady of [false, true]) {
             await bus.fire(eventTypes.APP_READY);
             assert.equal(nodes.size, 1);
             assert.equal(timers.size, 2);
+            assert.equal(hub.activeLeases, 6);
+            await runtime.disableModule('packImport');
+            await runtime.disableModule('packImport');
             assert.equal(hub.activeLeases, 4);
-            await runtime.disableModule('packImport');
-            await runtime.disableModule('packImport');
-            assert.equal(hub.activeLeases, 2);
+            assert.equal(runtime.state('presetDrawer').status, 'granted');
             assert.equal(nodes.size + observers.size + timers.size, 0);
             assert.equal(getEventListeners(doc, 'click').length, 0);
             assert.equal(ctx.extensionSettings.quilvoriStory.modules.packImport, false);
@@ -722,26 +724,28 @@ test('group zero and the homepage mount the importer and independent modules wit
     };
     const runtime = mountCompanion({ hub, getContext, mountSettings: null, loaders: {
         host: async () => ({}), story: async () => module('story'), packImport: async () => module('pack'),
+        presetDrawer: async () => module('drawer'),
     }, modules: { inspector: { mount: module('inspector') } } });
     await bus.fire(eventTypes.APP_READY);
     assert.equal(runtime.state('story').status, 'inactive');
-    assert.deepEqual(features, new Set(['pack', 'inspector']));
+    assert.deepEqual(features, new Set(['pack', 'drawer', 'inspector']));
+    assert.equal(hub.acquire({ ...first, workId: 'group:0', featureId: 'preset-drawer' }).reason, 'owner-conflict');
     assert.equal(hub.acquire({ ...first, workId: 'group:0', featureId: 'pack-import' }).reason, 'owner-conflict');
     ctx.groupId = '0';
     await bus.fire(eventTypes.CHAT_CHANGED);
-    assert.equal(scopes.length, 2);
+    assert.equal(scopes.length, 3);
     ctx.groupId = '00';
     await bus.fire(eventTypes.CHAT_CHANGED);
-    assert.equal(scopes.length, 4);
+    assert.equal(scopes.length, 6);
     ctx.groupId = '';
     ctx.characterId = undefined;
     await bus.fire(eventTypes.CHAT_CHANGED);
     assert.equal(workScope(ctx), 'global');
     assert.equal(hub.acquire({ ...first, workId: 'global', featureId: 'inspector' }).reason, 'owner-conflict');
-    assert.deepEqual(features, new Set(['pack', 'inspector']));
+    assert.deepEqual(features, new Set(['pack', 'drawer', 'inspector']));
     ctx.characterId = '0';
     await bus.fire(eventTypes.CHAT_CHANGED);
-    assert.deepEqual(features, new Set(['pack', 'inspector', 'story']));
+    assert.deepEqual(features, new Set(['pack', 'drawer', 'inspector', 'story']));
     ctx.profileId = 'account-B';
     await bus.fire(eventTypes.SETTINGS_LOADED);
     assert.equal(hub.acquire({ ...first, profileId: 'account-B' }).reason, 'owner-conflict');
