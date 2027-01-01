@@ -129,3 +129,16 @@ test('redaction removes full quoted values, including whitespace and privately l
   assert.equal(hits[1].line,2);assert.match(hits[1].text,/safe/);
   assert.deepEqual(report.capabilities.networkIntercept.lines,[7]);
 });
+
+test('search preserves whole emoji at both snippet boundaries and in surrounding lines',()=>{
+  const context='海'.repeat(239)+'🌊尾';
+  // The 70-unit lead-in starts on a low surrogate. The 240-unit window
+  // ends between the halves of a second emoji.
+  const middle='文'.repeat(69)+'Needle'+'🌙'+'字'.repeat(161);
+  const raw={type:'script',content:[context,'前🌊'+middle+'🌊尾',context].join('\n')};
+  const [hit]=inspector.search(raw,'needle',{contextLines:1});
+  assert.equal(hit.line,2);
+  assert.equal(hit.text,middle);
+  assert.deepEqual(hit.context,[{line:1,text:'海'.repeat(239)},{line:3,text:'海'.repeat(239)}]);
+  assert.equal(inspector.search(raw,1)[0].text,'海'.repeat(239));
+});

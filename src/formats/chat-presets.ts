@@ -143,9 +143,13 @@ namespace TAChatPresets {
       row.order.every(item=>object(item) && isId(item.identifier) && (!Object.hasOwn(item,'enabled') || flag(item.enabled)));
   }
   const unique=(values:Id[])=>new Set(values.map(String)).size===values.length;
+  // In prose, "Secret:" and "Token:" can introduce story facts or length
+  // limits. Keep the stricter structured-key checks in privateField.
+  const credentialAssignment=/\b(?:api[_ -]?key|(?:access|refresh|auth)[_ -]?token|(?:private|secret)[_ -]?key|client[_ -]?secret|passwd)["']?\s*[:=]\s*["']?\S+/i;
   export function safeLocalText(value:unknown):value is string{
     return text(value) && !/[\ud800-\udfff\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value) &&
-      !/-----BEGIN [\w ]+-----|\bBearer\s+[\w./+=~-]+|\b(?:sk-|ghp_|AIza)[\w-]{8,}|\b(?:api[_ -]?key|(?:access|refresh)[_ -]?token|private[_ -]?key|password|passwd|secret|token|authorization)["']?\s*[:=]\s*["']?\S+/i.test(value);
+      !/-----BEGIN [\w ]+-----|\bBearer\s+[\w./+=~-]+|\b(?:sk-|ghp_|AIza)[\w-]{8,}/i.test(value) &&
+      !credentialAssignment.test(value);
   }
   function linkedWorks(value:unknown){
     return object(value) && ownKeys(value,['characterIds','worldBookIds','personaIds']) &&

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import test from 'node:test';
+import vm from 'node:vm';
 import api from '../js/chat-presets.js';
 import store from '../js/store.js';
 
@@ -179,4 +181,40 @@ test('custom recipes are normalized only when configured and retain zero IDs acr
   for(const bad of [null,{},[...max,custom(200)],[custom(0),custom('0')],[custom(0,{token:'secret'})],
     [custom(0,{content:'-----BEGIN PRIVATE KEY-----'})],[custom(0,{['__proto__']:{}})]])
     assert.throws(()=>normalize(bad));
+});
+
+test('official templates cache frozen controls per language and instantiate in the current locale',()=>{
+  const app=vm.createContext({structuredClone,localStorage:{getItem:()=>null,setItem(){}},
+    document:{documentElement:{dataset:{},style:{setProperty(){}}},querySelectorAll:()=>[]}});
+  for(const script of ['i18n','chat-presets','chat-preset-ui'])
+    vm.runInContext(readFileSync(new URL('../js/'+script+'.js',import.meta.url),'utf8'),app);
+  const {TAI18n:i18n,TAChatPresetCatalog:templates,TAChatPresetUIMeta:meta}=app;
+  const id='modern_immersive',first=templates.get(id),original=i18n.prefs.lang;
+  for(const lang of ['zh','en','ja','ru','ko','th']){
+    i18n.save({lang});
+    assert.equal(i18n.prefs.lang,lang);
+    const doc=templates.get(id);
+    assert.equal(templates.get(id),doc);
+    assert.ok(Object.isFrozen(doc));
+    for(const value of [doc,templates.instantiate(id)]){
+      const {scope}=meta.read(value);
+      assert.equal(scope.groups.find(group=>group.id==='pov_mode').name,i18n.t('叙事视角'));
+      assert.equal(scope.presets.find(mode=>mode.id==='default').name,i18n.t('恢复推荐组合'));
+      assert.equal(value.prompts[0].content,first.prompts[0].content);
+    }
+  }
+  i18n.save({lang:original});
+  assert.equal(templates.get(id),first);
+});
+
+test('saving a public rule preserves ordinary token limits while credential assignments stay blocked',()=>{
+  const doc=core.createDefaultChatPreset('Limits'),prompt=doc.prompts.find(p=>p.identifier==='main');
+  prompt.content='Length limit — token: 600 words max.';
+  const recipe=recipes.fromPromptBlock(prompt,{doc,id:0,category:'layout'});
+  assert.equal(recipe.content,prompt.content);
+  assert.equal(recipes.validateCustomRecipe(recipe).content,prompt.content);
+  for(const content of ['auth_token=fixture','secret_key=fixture','client_secret=fixture']){
+    prompt.content=content;
+    assert.throws(()=>recipes.fromPromptBlock(prompt,{doc}),{code:'chatPreset.badRecipe'});
+  }
 });

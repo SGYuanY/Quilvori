@@ -77,6 +77,11 @@
       if(['writingReferences','authoringPresets','chatPresets'].includes(owner?.collection) && path.length===owner.path.length){
         add(path,names,owner,a,b);return;
       }
+      // Review the recipe as a single settings choice. Copy keeps the local
+      // row and archives the whole alternative.
+      if(path.at(-1)?.by==='id' && schema(path)==='settings.customPresetRecipes'){
+        add(path,names,owner,a,b);return;
+      }
       if(owner?.collection==='characters' && path.length===owner.path.length+1 && path.at(-1)==='statusBar' &&
           info.statusBars.has(store().idKey(owner.id))){
         add(path,names,owner,a,b);return;

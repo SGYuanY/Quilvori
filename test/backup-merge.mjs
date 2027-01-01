@@ -515,3 +515,47 @@ for(const [localId,incomingId] of [[0,'0'],['0',0]]){
     assert.throws(()=>store.merge(local,{settings:{customPresetRecipes:[recipe,row]}}));
 }
 console.log('Local template links survive backup copy and persona alias remapping. Custom recipes remain validated.');
+
+// Placement, depth and exclusivity describe one choice. Mixing fields from
+// two revisions can produce a recipe that neither library could have saved.
+{
+  const library=(...rows)=>({characters:[],settings:{customPresetRecipes:rows}});
+  const recipes=lib=>plain(store.verify(lib).settings.customPresetRecipes);
+  const ordinary={id:'r1',name:'Voice',category:'prose',content:'Use one detail.',role:'system',placement:'before_history'};
+  const depth={...ordinary,name:'Focus',content:'Stay in the scene.',placement:'at_depth',depth:0,order:100};
+  const viewpoint={...ordinary,category:'pov'};
+  const pov={...viewpoint,exclusiveGroup:'pov_mode'};
+  const review=ctx.TABackupReview;
+
+  for(const [localId,backupId] of [[0,'0'],['0',0]]){
+    const local=library({...ordinary,id:localId},{...ordinary,id:'00'});
+    const same=library({...ordinary,id:backupId});
+    assert.deepEqual(recipes(store.merge(local,same)),recipes(local));
+    assert.equal(review.plan(local,same).conflicts.length,0);
+    const updated=library({...depth,id:backupId});
+    const expected=[{...depth,id:localId},{...ordinary,id:'00'}];
+    assert.deepEqual(recipes(store.merge(local,updated)),expected);
+    const preview=review.plan(local,updated);
+    assert.equal(preview.conflicts.length,1);
+    assert.deepEqual(recipes(review.apply(preview,new Map([[preview.conflicts[0].key,'backup']]),local)),expected);
+  }
+
+  for(const [before,after] of [[ordinary,depth],[depth,ordinary],[ordinary,pov],[pov,ordinary],
+    [depth,pov],[pov,depth],[viewpoint,pov],[pov,viewpoint]]){
+    const local=library(before),backup=library(after),snapshot=plain([local,backup]);
+    assert.deepEqual(recipes(store.merge(local,backup)),[after]);
+    const preview=review.plan(local,backup);
+    assert.equal(preview.conflicts.length,1);
+    const [conflict]=preview.conflicts;
+    assert.deepEqual(plain(conflict.before),before);
+    assert.deepEqual(plain(conflict.after),after);
+    assert.deepEqual(recipes(review.apply(preview,new Map(),local)),[before]);
+    for(const choice of ['keep','backup','copy']){
+      const result=review.apply(preview,new Map([[conflict.key,choice]]),local);
+      assert.deepEqual(recipes(result),[choice==='backup'?after:before]);
+      assert.deepEqual(plain((result.backupAlternatives ?? []).map(row=>row.value)),choice==='copy'?[after]:[]);
+    }
+    assert.deepEqual(plain([local,backup]),snapshot);
+  }
+}
+console.log('Custom recipes preserve local ID types and restore optional fields as one reviewed choice.');

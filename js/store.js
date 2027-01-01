@@ -976,6 +976,7 @@
   // backup. Extension-defined records retain the identity semantics of their data.
   function mergeKeyType(path) {
     if(path==='settings.personaDefaults')return 'profile';
+    if(path==='settings.customPresetRecipes')return 'id';
     if(path==='chats.bookmarks')return 'bookmark';
     if(path==='stickerPacks.stickers')return 'name';
     if(!own(rowTypes,path))return 'extensionId';
@@ -1282,8 +1283,9 @@
         const local=old.get(id);
         if(!incoming.has(id))return structuredClone(local);
         let row;
-        if(path==='authoringPresets' || path==='chatPresets'){
-          // Presets own their optional settings and ordered blocks as one document.
+        if(path==='authoringPresets' || path==='chatPresets' || path==='settings.customPresetRecipes'){
+          // Optional fields belong to that revision. A new placement or
+          // category can remove a recipe's depth, order or exclusive group.
           row=structuredClone(incoming.get(id));
         }else if(path==='writingReferences'){
           // A saved edition owns its filename, decoder, ordered passages and metadata together.

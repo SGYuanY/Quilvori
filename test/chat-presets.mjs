@@ -1140,3 +1140,22 @@ test('template metadata rejects malformed text, credentials, reserved IDs, dupli
     assert.throws(()=>presets.exportNativePreset(value));
   }
 });
+
+test('narrative headings and token counts are text, while credential assignments and structured secret keys stay private',()=>{
+  const source=doc();
+  for(const value of ['Secret: She forged the seal.','Password: open sesame','Token: silver coin',
+    'max token: 800','建议 token: 500 以内','Authorization: the council approved the trip.']){
+    assert.equal(presets.safeLocalText(value),true,value);
+    source.meta.templateSummary=value;
+    assert.ok(presets.valid(source),value);
+  }
+  for(const value of ['-----BEGIN PRIVATE KEY-----','Bearer fixture','sk-abcdefghijk','ghp_abcdefghijk','AIzaabcdefghijk',
+    'apiKey = fixture','api_key="fixture"','access_token=fixture','refresh-token: fixture','auth_token=fixture',
+    'private_key=fixture','secret_key=fixture','"client_secret": "fixture"','passwd: fixture','x\u0001','x\udfff']){
+    assert.equal(presets.safeLocalText(value),false,value);
+    source.meta.templateSummary=value;
+    assert.equal(presets.valid(source),false,value);
+  }
+  for(const key of ['secret','password','token','authorization','apiKey','access_token','auth_token','client_secret'])
+    assert.equal(presets.hasSensitiveData({nested:{[key]:'fixture'}}),true,key);
+});

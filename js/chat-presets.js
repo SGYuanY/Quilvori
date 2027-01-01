@@ -153,9 +153,13 @@ var TAChatPresets;
             row.order.every(item => object(item) && TAChatPresets.isId(item.identifier) && (!Object.hasOwn(item, 'enabled') || flag(item.enabled)));
     }
     const unique = (values) => new Set(values.map(String)).size === values.length;
+    // In prose, "Secret:" and "Token:" can introduce story facts or length
+    // limits. Keep the stricter structured-key checks in privateField.
+    const credentialAssignment = /\b(?:api[_ -]?key|(?:access|refresh|auth)[_ -]?token|(?:private|secret)[_ -]?key|client[_ -]?secret|passwd)["']?\s*[:=]\s*["']?\S+/i;
     function safeLocalText(value) {
         return text(value) && !/[\ud800-\udfff\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value) &&
-            !/-----BEGIN [\w ]+-----|\bBearer\s+[\w./+=~-]+|\b(?:sk-|ghp_|AIza)[\w-]{8,}|\b(?:api[_ -]?key|(?:access|refresh)[_ -]?token|private[_ -]?key|password|passwd|secret|token|authorization)["']?\s*[:=]\s*["']?\S+/i.test(value);
+            !/-----BEGIN [\w ]+-----|\bBearer\s+[\w./+=~-]+|\b(?:sk-|ghp_|AIza)[\w-]{8,}/i.test(value) &&
+            !credentialAssignment.test(value);
     }
     TAChatPresets.safeLocalText = safeLocalText;
     function linkedWorks(value) {
@@ -1501,7 +1505,8 @@ var TAChatPresetAI;
             const directives = { system_prompt: clip(card.system_prompt, 2000), post_history_instructions: clip(card.post_history_instructions, 2000),
                 ...(object(depth) && text(depth.prompt) ? { depth_prompt: { prompt: clip(depth.prompt, 1200),
                         depth: typeof depth.depth === 'number' && Number.isSafeInteger(depth.depth) && depth.depth >= 0 ? depth.depth : 4,
-                        role: depth.role === 'assistant' || depth.role === 'user' ? depth.role : 'system' } } : {}) };
+                        role: depth.role === 'user' || depth.role === 1 ? 'user' :
+                            depth.role === 'assistant' || depth.role === 2 ? 'assistant' : 'system' } } : {}) };
             const fields = { tags: strings(card.tags, 12), description: clip(card.description, 2400), personality: clip(card.personality, 1200),
                 scenario: clip(card.scenario, 1400), first_mes: clip(card.first_mes, 1000) };
             if (generic)
@@ -3572,6 +3577,9 @@ var TAStScriptInspector;
             buttons: buttonsOf(raw), embeddedMedia, capabilities, externalHosts: [...externalHosts], outline };
     }
     TAStScriptInspector.inspect = inspect;
+    function snippet(text, start = 0) {
+        return text.slice(start, start + 240).replace(/^[\udc00-\udfff]|[\ud800-\udbff]$/g, '');
+    }
     function search(raw, query, options = {}) {
         const results = [];
         const limit = bounded(options.limit, 100, 20), radius = bounded(options.contextLines, 5, 0);
@@ -3584,15 +3592,16 @@ var TAStScriptInspector;
         // Redact before cropping: a snippet starting inside a key or a long
         // embedded file must not expose a suffix of the original value.
         for (const { line, text } of lines(redact(source(raw, options).text))) {
-            const context = { line, text: text.slice(0, 240) };
-            for (let i = results.length - 1; i >= 0 && line - results[i].line <= radius; i--)
-                results[i].context.push(context);
+            const context = radius ? { line, text: snippet(text) } : undefined;
+            if (context)
+                for (let i = results.length - 1; i >= 0 && line - results[i].line <= radius; i--)
+                    results[i].context.push(context);
             const at = term ? text.toLowerCase().indexOf(term) : line >= from && line <= to ? 0 : -1;
             if (at >= 0 && results.length < limit) {
                 const start = Math.max(0, at - 70);
-                results.push({ line, text: text.slice(start, start + 240), ...(radius ? { context: preceding.slice() } : {}) });
+                results.push({ line, text: snippet(text, start), ...(radius ? { context: preceding.slice() } : {}) });
             }
-            if (radius) {
+            if (context) {
                 preceding.push(context);
                 if (preceding.length > radius)
                     preceding.shift();
@@ -3868,6 +3877,7 @@ var TAChatPresetCatalog;
         return value;
     }
     const descriptions = freeze(designs.map(({ id, name, summary, tags }) => ({ id, name, summary, tags })));
+    const app = globalThis;
     const docs = new Map();
     function list() { return descriptions; }
     TAChatPresetCatalog.list = list;
@@ -3875,7 +3885,9 @@ var TAChatPresetCatalog;
         const design = designs.find(d => d.id === id);
         if (!design)
             return;
-        const cached = docs.get(id);
+        // PresetLayout resolves group and mode labels when it builds the document.
+        const key = (app.TAI18n?.prefs?.lang ?? 'zh') + ':' + id;
+        const cached = docs.get(key);
         if (cached)
             return cached;
         const { pov, pace, selected, focus, rule, summary, name, tags, limit, temperature } = design;
@@ -3888,7 +3900,7 @@ var TAChatPresetCatalog;
         doc.id = id;
         doc.meta.tags = [...tags];
         Object.assign(doc.rawParams, { temperature, top_p: .95, openai_max_tokens: limit, openai_max_context: 16384 });
-        docs.set(id, freeze(doc));
+        docs.set(key, freeze(doc));
         return doc;
     }
     TAChatPresetCatalog.get = get;

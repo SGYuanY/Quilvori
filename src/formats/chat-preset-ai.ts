@@ -394,7 +394,8 @@ namespace TAChatPresetAI {
       const directives={system_prompt:clip(card.system_prompt,2000),post_history_instructions:clip(card.post_history_instructions,2000),
         ...(object(depth) && text(depth.prompt)?{depth_prompt:{prompt:clip(depth.prompt,1200),
           depth:typeof depth.depth==='number' && Number.isSafeInteger(depth.depth) && depth.depth>=0?depth.depth:4,
-          role:depth.role==='assistant' || depth.role==='user'?depth.role:'system'}}:{})};
+          role:depth.role==='user' || depth.role===1?'user':
+            depth.role==='assistant' || depth.role===2?'assistant':'system'}}:{})};
       const fields={tags:strings(card.tags,12),description:clip(card.description,2400),personality:clip(card.personality,1200),
         scenario:clip(card.scenario,1400),first_mes:clip(card.first_mes,1000)};
       if(generic)result.card={traits:traits([fields,directives])};

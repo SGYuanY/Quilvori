@@ -32,12 +32,15 @@ namespace TAChatPresetCatalog {
     return value;
   }
   const descriptions=freeze(designs.map(({id,name,summary,tags})=>({id,name,summary,tags})));
+  const app=globalThis as typeof globalThis & {TAI18n?:{prefs?:{lang?:string}}};
   const docs=new Map<string,Document>();
   export function list(){return descriptions;}
   export function get(id:string){
     const design=designs.find(d=>d.id===id);
     if(!design)return;
-    const cached=docs.get(id);
+    // PresetLayout resolves group and mode labels when it builds the document.
+    const key=(app.TAI18n?.prefs?.lang ?? 'zh')+':'+id;
+    const cached=docs.get(key);
     if(cached)return cached;
     const {pov,pace,selected,focus,rule,summary,name,tags,limit,temperature}=design;
     const rules=TAChatPresetRecipes.listOfficial().filter(item=>
@@ -51,7 +54,7 @@ namespace TAChatPresetCatalog {
     doc.id=id;
     doc.meta.tags=[...tags];
     Object.assign(doc.rawParams,{temperature,top_p:.95,openai_max_tokens:limit,openai_max_context:16384});
-    docs.set(id,freeze(doc));
+    docs.set(key,freeze(doc));
     return doc;
   }
   export function instantiate(id:string,options:{name?:string;asTemplate?:boolean;templateSummary?:string}={}){

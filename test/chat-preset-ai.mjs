@@ -2089,3 +2089,50 @@ test('clipping a long private copy in a reference cannot bypass the edit and pre
   assert.throws(()=>ai.projectExplainBlock(doc,{identifier:0}),blocked);
   assert.equal(calls.length,0);
 });
+
+test('story fields and length instructions survive work projection and the architect brief',async t=>{
+  const {ai}=await fixture(t);
+  const card={description:'Name: Elena\nSecret: She forged the seal.',scenario:'Password: open sesame'};
+  const book={entries:[{content:'Token: silver coin'},{content:'max token: 800'}]};
+  const workContext=ai.projectWorkContext({card,book});
+  assert.equal(workContext.card.description,card.description);
+  assert.equal(workContext.card.scenario,card.scenario);
+  assert.deepEqual(plain(workContext.book.entries.map(row=>row.content)),book.entries.map(row=>row.content));
+  const freeNote='Authorization: the council approved the trip. Suggested token: 500';
+  const input=ai.projectArchitect({...brief,freeNote},{workContext});
+  assert.equal(input.brief.freeNote,freeNote);
+  assert.equal(input.workContext,workContext);
+  for(const value of ['access_token=fixture','auth_token=fixture','client_secret=fixture','secret_key=fixture']){
+    assert.throws(()=>ai.projectWorkContext({card:{description:value}}),blocked);
+    assert.throws(()=>ai.projectArchitect({...brief,freeNote:value}),{code:'chatPreset.badBrief'});
+  }
+});
+
+test('public block explanations accept narrative secrets, adjacent labels and token recommendations',async t=>{
+  const {ai,doc,model,answers,calls,checkPrivacy}=await fixture(t);
+  const project=()=>ai.projectExplainBlock(doc,{identifier:'0'});
+  doc.prompts[1].name='Secret: Plot Lock';
+  assert.equal(project().location.after[0].name,'Secret: Plot Lock');
+  doc.prompts[0].content='Secret: never reveal the mystery early.';
+  const input=project();
+  assert.equal(input.target.content,doc.prompts[0].content);
+  const response={...explanation,tips:['建议 token: 500 以内']};
+  assert.deepEqual(plain(ai.validateResponse(explainBlock,response,input)),response);
+  answers.push(chat(response));
+  assert.deepEqual(plain(await model.runTask(explainBlock,input)),response);
+  assert.equal(calls.length,1);checkPrivacy();
+  assert.throws(()=>ai.validateResponse(explainBlock,{...response,tips:['auth_token=fixture']},input),invalid);
+  doc.prompts[1].name='private_key=fixture';
+  assert.throws(project,blocked);
+});
+
+test('native depth prompt roles preserve system, user and assistant across numeric and text representations',async t=>{
+  const {ai}=await fixture(t),{card}=workFixture();
+  for(const [role,expected] of [[0,'system'],[1,'user'],[2,'assistant'],['system','system'],['user','user'],
+    ['assistant','assistant'],[99,'system']]){
+    card.stMetadata.extensions.depth_prompt.role=role;
+    const directive=ai.projectWorkContext({card}).cardDirectives.depth_prompt;
+    assert.deepEqual(plain(directive),{prompt:'Use restrained dialogue.',depth:0,role:expected});
+    assert.equal(card.stMetadata.extensions.depth_prompt.role,role);
+  }
+});

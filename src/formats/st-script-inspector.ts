@@ -127,6 +127,9 @@ namespace TAStScriptInspector {
       buttons:buttonsOf(raw as Row),embeddedMedia,capabilities,externalHosts:[...externalHosts],outline};
   }
   type Range={from:number;to:number}|{startLine:number;endLine:number};
+  function snippet(text:string,start=0){
+    return text.slice(start,start+240).replace(/^[\udc00-\udfff]|[\ud800-\udbff]$/g,'');
+  }
   export function search(raw:unknown,query:string|number|Range,options:Limits & {limit?:number;contextLines?:number}={}){
     const results:{line:number;text:string;context?:{line:number;text:string}[]}[]=[];
     const limit=bounded(options.limit,100,20),radius=bounded(options.contextLines,5,0);
@@ -138,14 +141,14 @@ namespace TAStScriptInspector {
     // Redact before cropping: a snippet starting inside a key or a long
     // embedded file must not expose a suffix of the original value.
     for(const {line,text} of lines(redact(source(raw,options).text))){
-      const context={line,text:text.slice(0,240)};
-      for(let i=results.length-1;i>=0 && line-results[i]!.line<=radius;i--)results[i]!.context!.push(context);
+      const context=radius?{line,text:snippet(text)}:undefined;
+      if(context)for(let i=results.length-1;i>=0 && line-results[i]!.line<=radius;i--)results[i]!.context!.push(context);
       const at=term?text.toLowerCase().indexOf(term):line>=from && line<=to?0:-1;
       if(at>=0 && results.length<limit){
         const start=Math.max(0,at-70);
-        results.push({line,text:text.slice(start,start+240),...(radius?{context:preceding.slice()}:{})});
+        results.push({line,text:snippet(text,start),...(radius?{context:preceding.slice()}:{})});
       }
-      if(radius){
+      if(context){
         preceding.push(context);
         if(preceding.length>radius)preceding.shift();
       }
