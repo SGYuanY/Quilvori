@@ -232,10 +232,10 @@
     })));
   }
   const drafts=new Map();
-  let library,selected,feedback,queued,recentPair,view='shelf',mode='easy',shelfQuery='',shelfFilter='all';
+  let pending,library,selected,feedback,queued,recentPair,view='shelf',mode='easy',shelfQuery='',shelfFilter='all';
   function reset(){
     if(library!==owner()){
-      library=owner();drafts.clear();selected=feedback=queued=recentPair=undefined;view='shelf';mode='easy';shelfQuery='';shelfFilter='all';
+      library=owner();drafts.clear();pending=selected=feedback=queued=recentPair=undefined;view='shelf';mode='easy';shelfQuery='';shelfFilter='all';
     }
   }
   function guard(expected,identity){
@@ -269,6 +269,116 @@
   }
   function create(name){
     return core.createDefaultChatPreset(name || t('新建预设')+' '+(lib().chatPresets.length+1));
+  }
+  const workKinds=[
+    ['character','characters','characterIds','角色卡','打开角色卡'],
+    ['book','worldBooks','worldBookIds','世界书','打开世界书'],
+    ['persona','personas','personaIds','玩家人设','打开玩家人设'],
+  ];
+  function linkedPresetsFor(kind,id){
+    const key=workKinds.find(row=>row[0]===kind)?.[2];
+    return key?lib().chatPresets.filter(doc=>doc.meta.linkedWorks?.[key]?.some(value=>root.TAStore.sameId(value,id))):[];
+  }
+  function openPreset(presetId,options={}){
+    reset();
+    if(presetId!=null && !find(lib().chatPresets,presetId))return warn(Error('chatPreset.stale'));
+    // Never put a conversation sample or a work selection in the URL or history.
+    pending={identity:library,presetId,options};
+    queued=null;
+    try{ui().openAddress('prompts.html');}
+    finally{pending=null;}
+  }
+  function mountWorkPresetControl(host,{kind,id}){
+    const identity=owner(),docs=linkedPresetsFor(kind,id);
+    const current=()=>{
+      const work=find(kind==='character'?lib().characters:lib().worldBooks,id);
+      if(!work || identity!==owner())throw Error('chatPreset.stale');
+      return work;
+    };
+    const create=action('dedicated',docs.length?'+ 新配一套专属预设':'配专属预设',()=>{
+      const work=current(),card=kind==='character'?work:null;
+      const book=card?find(lib().worldBooks,card.embeddedBookId ?? card.source?.embeddedBookId):work;
+      openPreset(null,{assistant:'architect',dedicated:true,cardId:card?.id,bookId:book?.id});
+    });
+    create.dataset.workPresetOpen='';
+    if(!docs.length){host.append(create);return;}
+    const group=el('details','cp-work-presets',el('summary','btn btn-small',t('chatPreset.dedicatedCount',{count:docs.length})));
+    group.dataset.workPresets='';
+    for(const doc of docs){
+      const edit=action('open-dedicated','打开编辑',()=>{current();openPreset(doc.id);});
+      edit.dataset.workPresetId=doc.id;
+      edit.replaceChildren(raw('span',doc.name));
+      group.append(edit);
+    }
+    group.append(create);
+    host.append(group);
+  }
+  function editLinks(ctx){
+    ctx.guard();
+    const box=modal('管理关联作品','links',ctx.doc.name),choices=[];
+    for(const [kind,bucket,key,title] of workKinds){
+      const section=el('section','cp-source',el('strong',null,t(title)));
+      const names=root.TAWorkRelations.duplicateNames(lib()[bucket]);
+      for(const item of lib()[bucket]){
+        const field=input('link-'+kind,item.id,'checkbox');
+        field.checked=has(ctx.doc.meta.linkedWorks?.[key] ?? [],item.id);
+        choices.push({field,key,bucket,id:item.id});
+        section.append(el('label','check',field,raw('span',root.TAWorkPage.itemLabel(item,names))));
+      }
+      if(lib()[bucket].length)box.body.append(section);
+    }
+    const save=box.button('save-links','保存关联',async()=>{
+      const next=structuredClone(ctx.doc),links={};
+      for(const {field,key,bucket,id} of choices)if(field.checked){
+        const work=find(lib()[bucket],id);
+        if(!work)throw Error('chatPreset.stale');
+        if((links[key] ??= []).length>=32)throw Error('每类最多关联 32 个作品。');
+        links[key].push(work.id);
+      }
+      if(Object.keys(links).length)next.meta.linkedWorks=links;
+      else delete next.meta.linkedWorks;
+      if(!sameValue(next,ctx.doc))await ctx.commit(next,'管理关联作品');
+      box.close();
+    },true);
+    box.body.append(el('div','cp-dialog-foot',save));
+  }
+  function linkedControl(ctx){
+    const {doc}=ctx,manage=action('edit-links','管理关联作品',()=>editLinks(ctx));
+    const live=[];
+    for(const [kind,bucket,key,,title] of workKinds){
+      for(const id of doc.meta.linkedWorks?.[key] ?? []){
+        const work=find(lib()[bucket],id);
+        if(work)live.push({kind,work,title});
+      }
+    }
+    if(!live.length)return manage;
+    const primary=live[0],byKind=kind=>live.find(item=>item.kind===kind)?.work;
+    const group=el('details','cp-linked',el('summary',null,el('strong',null,t('关联作品')),
+      raw('span',live.map(({work})=>work.name || work.id).join(' · '))));
+    group.dataset.cpLinkedWorks='';
+    const test=action('test-linked','去试聊检验',()=>{
+      ctx.guard();
+      return root.NIJANStudio.openPlaytest({kind:primary.kind,id:primary.work.id,bookId:byKind('book')?.id,
+        personaId:byKind('persona')?.id,presetKind:'native',presetId:doc.id,scopeId:scope(doc)?.character_id});
+    },true);
+    if(!doc.prompt_order.length){test.disabled=true;test.title=t('请先添加作用域。');}
+    group.append(row(test,manage));
+    for(const {kind,work,title} of live){
+      const line=row(raw('strong',work.name || work.id),action('open-'+kind,title,()=>
+        root.TASearch.open({kind,id:work.id,field:'name',selectOnly:true})));
+      if(kind!=='persona')line.append(action('refine-linked','去 AI 精修',()=>root.NIJANStudio.openPair(kind,work.id)));
+      group.append(line);
+    }
+    return group;
+  }
+  function removePreset(ctx){
+    ctx.guard();
+    return root.TAIntegrityPanel.remove('chatPresets',ctx.doc,'',ctx.guard);
+  }
+  function removed(id){
+    drafts.delete(String(id));
+    if(same(recentPair?.presetId,id))recentPair=null;
+    if(same(selected,id)){selected=feedback=queued=undefined;view='shelf';}
   }
   function fromFragment(fragment){
     reset();queued=fragment;view='editor';
@@ -1030,7 +1140,13 @@
       action('ai-hub','✦ AI 预设助手',()=>root.TAChatPresetAIPanel.open(ctx,'architect')),
       action('import','导入 ST JSON',()=>importJson(identity)),
       action('new','新建预设',()=>newPreset(identity)));
-    const legacy=action('convert','复制旧预设',()=>convert(identity));
+    function migration(){
+      if(!lib().promptPresets.length)return;
+      const legacy=action('legacy','查看旧提示词块',()=>ui().openAddress('prompts.html?tab=legacy'));
+      legacy.dataset.promptsLegacyLink='';
+      pane.append(el('aside','cp-migration',info('旧提示词块可复制到新预设，原文会保留。'),
+        action('convert','一键升级为原生预设',()=>convert(identity)),legacy));
+    }
     const hero=el('header','cp-hero',
       el('div','cp-hero-copy',
         el('div','cp-hero-kicker',raw('span','✦ '+t('对话预设工坊')),badge(t('酒馆兼容 · 自动剥离密钥'),'soft')),
@@ -1043,9 +1159,10 @@
     if(feedback){pane.append(report(feedback.stripped,feedback.warnings));feedback=null;}
     if(!docs.length){
       const empty=el('section','paper cp-empty',el('h3',null,t('还没有原生对话预设')),
-        info('从默认预设开始，或导入酒馆的对话补全 JSON。'),legacy);
+        info('从默认预设开始，或导入酒馆的对话补全 JSON。'));
       pane.append(empty);
       if(queued)pane.append(info('新建或导入一份目标预设后即可缝合。'));
+      migration();
       return;
     }
     const openDoc=(doc,after)=>{
@@ -1083,7 +1200,7 @@
     const filter=menu('shelf-filter',[['all',t('全部')],['work',t('工作预设')],['template',t('📌 我的母版')]],shelfFilter);
     filter.setAttribute('aria-label',t('筛选预设'));
     filter.onchange=()=>{shelfFilter=filter.value;paintCards();};
-    const shelfBar=el('div','cp-shelf-bar',filter,countLabel,el('label','cp-shelf-search',raw('span','⌕'),searchInput),legacy);
+    const shelfBar=el('div','cp-shelf-bar',filter,countLabel,el('label','cp-shelf-search',raw('span','⌕'),searchInput));
     const divider=el('div','cp-divider',el('i'),raw('span','✦'),el('i'));
     const grid=el('div','cp-shelf-grid');
     pane.append(shelfBar,divider,grid);
@@ -1121,22 +1238,41 @@
           const ctx=makeQuickCtx(doc);ctx.guard();return tools.stitch(ctx);
         });
         const expBtn=action('card-export','导出 ST JSON',()=>download(doc,()=>guard(doc,identity)));
+        const remove=action('card-delete','删除',()=>removePreset(makeQuickCtx(doc)));
+        remove.classList.add('cp-danger');
         card.append(...[topTags,raw('h3',doc.name),
           el('small','cp-card-stats',t('chatPreset.shelfMeta',stats)),
           doc.meta.isTemplate && doc.meta.templateSummary?raw('p',doc.meta.templateSummary,'cp-card-excerpt'):
             stats.excerpt?raw('p',stats.excerpt,'cp-card-excerpt'):null,
-          el('div','cp-card-foot',openBtn,stitchBtn,expBtn)].filter(Boolean));
+          el('div','cp-card-foot',openBtn,stitchBtn,expBtn,remove)].filter(Boolean));
         grid.append(card);
       });
     }
     searchInput.oninput=()=>{shelfQuery=searchInput.value;paintCards();};
     paintCards();
+    migration();
   }
   function render(pane,locateId){
     reset();
-    const identity=owner(),docs=lib().chatPresets,doc=find(docs,selected) ?? docs[0];
+    const identity=owner(),docs=lib().chatPresets;
+    const jump=pending?.identity===identity?pending:null;
+    pending=null;
+    if(jump){
+      selected=jump.presetId;
+      view=selected==null?'shelf':'editor';
+    }
+    const doc=find(docs,selected) ?? docs[0];
     selected=doc?.id;
-    if(!doc || (view==='shelf' && !queued))return renderShelf(pane,docs,doc,identity);
+    function openAssistant(current){
+      const options=jump?.options;
+      if(!options?.assistant)return;
+      try{root.TAChatPresetAIPanel.open(context(identity,current,pane),options.assistant,options);}
+      catch(error){warn(error);}
+    }
+    if(!doc || (view==='shelf' && !queued)){
+      renderShelf(pane,docs,doc,identity);
+      return openAssistant(null);
+    }
     view='editor';
     const tools=root.TAChatPresetTools;
     pane.className='cp-native stack';
@@ -1144,6 +1280,18 @@
     pane.dataset.cpMode=mode;
     const key=String(doc.id);
     let draft=drafts.get(key);
+    // A work deletion or restore changes only the links, even while the rule
+    // editor is off-screen. Preserve unsaved text without resurrecting links.
+    if(draft?.dirty && !sameValue(draft.base.meta.linkedWorks,doc.meta.linkedWorks)){
+      const meta={...draft.base.meta};
+      if(doc.meta.linkedWorks)meta.linkedWorks=doc.meta.linkedWorks;
+      else delete meta.linkedWorks;
+      if(sameValue({...draft.base,meta},doc)){
+        draft.base=structuredClone(doc);
+        if(meta.linkedWorks)draft.value.meta.linkedWorks=structuredClone(meta.linkedWorks);
+        else delete draft.value.meta.linkedWorks;
+      }
+    }
     if(!draft || !sameValue(draft.base,doc)){
       if(draft?.dirty)warn(Error('chatPreset.stale'));
       draft={base:structuredClone(doc),value:structuredClone(doc),focus:draft?.focus};
@@ -1206,15 +1354,16 @@
       ['undo','撤销上次更改','还原最近一次保存前的内容',invoke(()=>versions(ctx,true))],
       ['migrate','版本迁移','对照新旧版本保留个人修改',invoke(tools.migrate)],
       ['assets','扩展资产','查看配套正则和内嵌脚本',invoke(tools.assets)],
-      ['convert','复制旧预设','把旧提示词块复制到新预设',()=>convert(identity)],
+      ...(lib().promptPresets.length?[['convert','复制旧预设','把旧提示词块复制到新预设',()=>convert(identity)]]:[]),
       ['new','新建预设','从默认设置开始',()=>newPreset(identity)],
+      ['delete-preset','删除这套预设','移入回收站，可撤销',invoke(removePreset)],
     ]);
     const switcher=el('label','cp-switch',el('span',null,t('切换预设')+' ▾'),libraryMenu);
     const headCard=el('section','paper cp-editor-head',
       el('div','cp-editor-top',
         el('div','cp-editor-id',backBtn,name,switcher),
         el('div','cp-save-cluster',modeToggle,status,submit,discard)),
-      el('div','cp-toolbar-split',focusBar,more));
+      el('div','cp-toolbar-split',focusBar,linkedControl(ctx),more));
     if(doc.meta.isTemplate){
       const summary=input('template-summary',draft.value.meta.templateSummary ?? '');
       summary.maxLength=400;summary.setAttribute('aria-label',t('母版简介'));summary.placeholder=t('母版简介');
@@ -1243,8 +1392,9 @@
       const source=queued;queued=null;
       tools.stitch(ctx,source);
     }else if(queued)pane.append(info('请先保存或放弃编辑。'));
+    openAssistant(doc);
   }
-  root.TAChatPresetPanel={render,fromFragment,helpers:{el,raw,row,group,label,input,menu,check,info,badge,action,panel,modal,pick,report,diff,
+  root.TAChatPresetPanel={render,fromFragment,removed,linkedPresetsFor,mountWorkPresetControl,openPreset,helpers:{el,raw,row,group,label,input,menu,check,info,badge,action,panel,modal,pick,report,diff,
     t,ui,lib,owner,has,toggle,prompt,scope,find,download,protectedCopy,exportControls,sameValue,roleText,scopeLabel,docStats,markerName,triggerChoices,
     extensionSummary,scriptSummary}};
 })(globalThis);

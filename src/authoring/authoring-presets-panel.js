@@ -83,7 +83,7 @@
     const keys=edit('keys',meta.keys.join('\n'),3),secondary=edit('secondary',meta.secondaryKeys.join('\n'),3);
     host.append(node('summary',t('触发与注入设置')),
       actions(check('常驻',constant),check('启用',enabled),check('选择性',selective)),
-      grid(field('预设注入位置',pos),outletField,field('深度',depth),field('顺序',order),field('条目分类',category)),
+      grid(field('片段注入位置',pos),outletField,field('深度',depth),field('顺序',order),field('条目分类',category)),
       grid(field('主关键词（每行一个）',keys),field('次关键词（每行一个）',secondary)));
     return {host,read:()=>({...meta,constant:constant.checked,enabled:enabled.checked,selective:selective.checked,position:pos.value,
       ...(outlet.value || meta.outletName!==undefined?{outletName:outlet.value}:{}),
@@ -145,8 +145,8 @@
       }catch(error){failure(error);}
       finally{busy=false;close.disabled=body.disabled=false;}
     }
-    function saveForm(preset,expected,heading='存为预设'){
-      page(expected?'编辑预设':heading);
+    function saveForm(preset,expected,heading='存为片段'){
+      page(expected?'编辑片段':heading);
       const name=edit('name',preset.name),cat=select('category',categories,preset.category);
       const target=select('kind',kinds,preset.targetKind),targetField=fieldPicker(preset.targetField);
       const scope=field('角色卡栏位',targetField),meta=metadata(preset.entryMeta);
@@ -155,7 +155,7 @@
       name.maxLength=1024;content.maxLength=core().limits.content;notes.maxLength=65536;
       const toggle=()=>{scope.hidden=target.value!=='character_field';meta.host.hidden=!scope.hidden;};
       target.onchange=toggle;toggle();
-      const save=button('保存预设',()=>transaction(()=>{
+      const save=button('保存片段',()=>transaction(()=>{
         const row={...preset,name:name.value.trim(),category:cat.value,targetKind:target.value,
           sourceNames:names.value===preset.sourceNames.join('\n')?preset.sourceNames.slice():
             names.value.split(/[\n,，、]/).map(s=>s.trim()).filter(Boolean),content:exact(content,preset.content)};
@@ -163,15 +163,15 @@
         if(target.value==='world_entry'){row.entryMeta=meta.read();delete row.targetField;}
         else{row.targetField=targetField.value;delete row.entryMeta;}
         return core().save(row,expected);
-      },'预设已保存。'),'save','',true);
-      body.append(grid(field('预设名称',name),field('预设分类',cat),field('默认写入位置',target),scope),meta.host,
-        grid(field('原角色名与昵称（每行一个）',names),field('预设备注',notes)),field('预设正文',content),
+      },'片段已保存。'),'save','',true);
+      body.append(grid(field('片段名称',name),field('片段分类',cat),field('默认写入位置',target),scope),meta.host,
+        grid(field('原角色名与昵称（每行一个）',names),field('片段备注',notes)),field('片段正文',content),
         actions(button('取消',browse,'back'),save));
       name.focus();
     }
     function discard(preset){
-      page('删除预设');body.append(authored('strong',preset.name),node('p',t('确认删除这条本地预设？')),
-        actions(button('取消',browse,'back'),button('确认删除预设',()=>transaction(()=>core().remove(preset),'预设已删除。'),'confirm-delete')));
+      page('删除片段');body.append(authored('strong',preset.name),node('p',t('确认删除这条本地片段？')),
+        actions(button('取消',browse,'back'),button('确认删除片段',()=>transaction(()=>core().remove(preset),'片段已删除。'),'confirm-delete')));
     }
     function download(rows){
       try{
@@ -181,7 +181,7 @@
       }catch(error){failure(error);}
     }
     function chooseImport(presets){
-      page('挑选要导入的预设');
+      page('挑选要导入的片段');
       const first=presets[0],selected=presets.map(()=>true);
       const category=select('import-category',{'':'保留各自分类',...categories},
         presets.every(row=>row.category===first.category)?first.category:'');
@@ -198,7 +198,7 @@
         if(!repair.hidden && !outlet.value.trim()){
           notice(t('缺少出口名'),true);outlet.focus();return;
         }
-        return transaction(saveSelection,'已导入选中的预设。');
+        return transaction(saveSelection,'已导入选中的片段。');
       },'import-confirm','',true);
       function saveSelection(){
         const rows=presets.filter((_,i)=>selected[i]).map(source=>{
@@ -237,13 +237,13 @@
           article.append(check(row.name,box,true),details);list.append(article);
         }
         if(next<presets.length){
-          const show=button('显示更多预设',()=>{show.remove();more();},'import-more');
+          const show=button('显示更多片段',()=>{show.remove();more();},'import-more');
           list.append(show);
         }
       }
-      body.append(grid(field('预设分类',category),field('默认写入位置',target),scope,repair),
+      body.append(grid(field('片段分类',category),field('默认写入位置',target),scope,repair),
         actions(button('全选',()=>toggleAll(true),'import-all'),button('取消全选',()=>toggleAll(false),'import-none'),count),
-        list,actions(button('返回预设库',browse,'back'),confirm));
+        list,actions(button('返回片段库',browse,'back'),confirm));
       more();update();category.focus();
     }
     async function upload(event){
@@ -253,13 +253,13 @@
       try{
         const file=await ui().pickFile('.json,.txt,.md,application/json,text/plain,text/markdown',false);
         if(!file || !body.contains(opener))return;
-        if(file.size>core().limits.bytes)throw Error('预设包过大，请分批导入或导出。');
+        if(file.size>core().limits.bytes)throw Error('片段包过大，请分批导入或导出。');
         const text=await ui().readText(file);
         live();
         if(!body.contains(opener))return;
         const {kind,...result}=core().inspectImport(text,file.name,lib().authoringPresets);
-        if(kind==='package')await transaction(()=>core().importPackage(result),'预设已导入，重号项已分配新编号。');
-        else if(kind==='text')saveForm(result.preset,null,'新建预设');
+        if(kind==='package')await transaction(()=>core().importPackage(result),'片段已导入，重号项已分配新编号。');
+        else if(kind==='text')saveForm(result.preset,null,'新建片段');
         else chooseImport(result.presets);
       }catch(error){if(body.contains(opener))failure(error);}
       finally{opener.disabled=false;}
@@ -270,11 +270,11 @@
       caption.append(authored('strong',preset.name));
       header.append(caption);
       const type=preset.targetField?root.NIJANAI.CARD_FIELDS[preset.targetField]:kinds[preset.targetKind];
-      const labels=[t(builtin?'内置骨架':'本地预设'),t(categories[preset.category]),t(type)];
+      const labels=[t(builtin?'内置骨架':'本地片段'),t(categories[preset.category]),t(type)];
       header.append(authored('pre',preset.content));
       if(preset.notes)header.append(authored('p',preset.notes));
       if(preset.sourceNames.length)header.append(authored('p',preset.sourceNames.join(' · ')));
-      const tools=actions(button(options.onSelect?'选择此预设':'套用预设',()=>{
+      const tools=actions(button(options.onSelect?'选择此片段':'套用片段',()=>{
         try{
           live();
           if(!store().sameValue(preset,core().byId(lib(),preset.id)))throw Error('资料库已变化，请重新打开。');
@@ -283,41 +283,46 @@
         }catch(error){failure(error);}
       },'apply',preset.id,true));
       if(builtin)tools.append(button('克隆到本地库',()=>transaction(
-        ()=>core().save({...preset,...core().fresh()}),'预设已保存。'),'clone',preset.id));
+        ()=>core().save({...preset,...core().fresh()}),'片段已保存。'),'clone',preset.id));
       else tools.append(button('编辑',()=>saveForm(preset,preset),'edit',preset.id),
         button('删除',()=>discard(preset),'delete',preset.id));
       tools.append(button('导出 JSON',()=>download(preset),'export',preset.id));
-      if(pane && options.onSendToStitch)tools.append(button('送入积木缝合器',()=>{
-        try{live();options.onSendToStitch(preset);}catch(error){failure(error);}
+      if(!options.onSelect)tools.append(button('送入积木缝合器',()=>{
+        try{
+          live();
+          if(!store().sameValue(preset,core().byId(lib(),preset.id)))throw Error('资料库已变化，请重新打开。');
+          if(!pane)dialog.close();
+          (options.onSendToStitch ?? root.TAChatPresetPanel.fromFragment)(preset);
+        }catch(error){failure(error);}
       },'stitch',preset.id));
       article.append(header,node('small',labels.join(' · '),'preset-meta'),tools);
       return article;
     }
     function browse(){
-      page(pane?'常用创作片段':'规则与人设预设库');
+      page('写卡片段库');
       const search=edit('search',query),filter=select('filter',{'':'全部',...categories},category);
       search.type='search';
-      const list=node('div',null,'preset-list'),all=button('导出全部预设',()=>download(lib().authoringPresets),'export-all');
+      const list=node('div',null,'preset-list'),all=button('导出全部片段',()=>download(lib().authoringPresets),'export-all');
       all.disabled=!lib().authoringPresets.length;
-      const tools=actions(button('新建预设',()=>saveForm({...core().fresh(),name:'',category:category || 'other',
+      const tools=actions(button('新建片段',()=>saveForm({...core().fresh(),name:'',category:category || 'other',
         targetKind:options.targetKind ?? 'character_field',sourceNames:[],content:''}),'new','',true),
         button('导入文件',upload,'import'),all);
-      if(lastReceipt)tools.append(button('撤销上次预设操作',()=>transaction(()=>core().undo(lastReceipt),
-        pane && lastReceipt.kind!=='authoringPresets'?'已撤销上次操作。':'预设操作已撤销。'),'undo'));
-      body.append(tools,grid(field('搜索预设名称、正文或备注',search),field('预设分类',filter)),list);
+      if(lastReceipt)tools.append(button('撤销上次片段操作',()=>transaction(()=>core().undo(lastReceipt),
+        lastReceipt.kind!=='authoringPresets'?'已撤销上次操作。':'片段操作已撤销。'),'undo'));
+      body.append(tools,grid(field('搜索片段名称、正文或备注',search),field('片段分类',filter)),list);
       function render(){
         category=filter.value;query=search.value;list.replaceChildren();
         const needle=query.trim().toLocaleLowerCase();
         const rows=[...lib().authoringPresets,...core().builtins()].filter(p=>
           (!category || p.category===category) && (!needle || [p.name,p.content,p.notes,...p.sourceNames]
             .some(s=>s?.toLocaleLowerCase().includes(needle))));
-        if(!rows.length)list.append(node('p',t('没有匹配的预设。'),'help'));
+        if(!rows.length)list.append(node('p',t('没有匹配的片段。'),'help'));
         let count=0;
         function more(){
           const next=rows.slice(count,count+24);count+=next.length;
           for(const row of next)list.append(item(row,core().isBuiltin(row.id)));
           if(count<rows.length){
-            const buttonMore=button('显示更多预设',()=>{buttonMore.remove();more();},'more');
+            const buttonMore=button('显示更多片段',()=>{buttonMore.remove();more();},'more');
             list.append(buttonMore);
           }
         }
@@ -372,7 +377,7 @@
       const profile=root.TAProfilePicker.create({profileId,onChange:id=>{profileId=id;reset();}});
       const semantic=group('stack',grid(profile,field('附上参考世界书（可选）',referenceBook)),references.host,
         check('遵循目标新卡的创作共识记忆',memory),
-        field('改配批注（可选）',instructions),node('p',t('模型将收到预设正文、目标角色卡的文本和你选择的参考资料。'),'help'));
+        field('改配批注（可选）',instructions),node('p',t('模型将收到片段正文、目标角色卡的文本和你选择的参考资料。'),'help'));
       const names=node('div',null,'preset-map');
       const mappings=preset.sourceNames.map((from,i)=>{
         const next=mark(authored('input'),'to',i);next.type='text';next.maxLength=256;
@@ -410,7 +415,7 @@
       instructions.oninput=reset;
       reset();
       body.append(authored('strong',preset.name),destination,cardTools,bookTools,field('改配方式',mode),hint,names,semantic,
-        actions(button('返回预设库',browse,'back'),preview),results);
+        actions(button('返回片段库',browse,'back'),preview),results);
       function guard(){
         live();
         if(!store().sameValue(core().byId(lib(),preset.id),preset))throw Error('资料库已变化，请重新打开。');
@@ -438,7 +443,7 @@
             if(ai)references.read();
           }
           busy=true;body.disabled=true;stop.hidden=!ai;
-          notice(ai?t('正在改配预设…'):'');
+          notice(ai?t('正在改配片段…'):'');
           const result=await core().adapt(preset,{mode:mode.value,targetKind,targetField:fieldId,card:identity,book:context,
             references:referenceRows,replacements:pairs(),profileId,signal,instruction:instructions.value,followMemory:ai && memory.checked});
           if(signal.aborted)return;
@@ -467,12 +472,12 @@
             original.append(line===after[index]?line:authored('mark',line));
           });
         }
-        const comparison=group('preset-diff',group('stack',node('strong',t('预设原文')),original),field('改配结果（可手改）',input));
+        const comparison=group('preset-diff',group('stack',node('strong',t('片段原文')),original),field('改配结果（可手改）',input));
         const confirm=button('确认写入',()=>transaction(()=>{
           current();
           return core().apply(preset,read(),{targetKind:kind.value,cardId:card.value,bookId:book.value,expected,
             targetField:initial.targetField,append:write.value==='append',locked:lock.checked,replacements:pairs()});
-        },'预设已写入。'),'commit','',true);
+        },'片段已写入。'),'commit','',true);
         const isLocked=!world && root.TAWorkLocks.locked(expected,initial.targetField);
         let draft=initial;
         function read(){
@@ -534,5 +539,23 @@
     const source=readers(book.id).map(card=>card.name).filter(Boolean);
     return open({capture:core().fromEntry(entry,source),bookId:book.id,targetKind:'world_entry'});
   }
-  root.TAAuthoringPresetsPanel={open,saveCard,saveEntry,rememberReceipt,renderInline};
+  function mountOpen(host,options){
+    const control=button('写卡片段库',()=>open(options),'library');
+    control.dataset.fragmentOpen='';
+    control.setAttribute('aria-haspopup','dialog');
+    host.append(control);
+    return control;
+  }
+  function mountStudioButton(host,busy){
+    mountOpen(host,{}).disabled=!!busy;
+  }
+  function captureButton(field,capture){
+    const control=button('存为片段',()=>{
+      try{capture();}catch(error){ui().toast(t(error.message),{kind:'warning'});}
+    },'capture');
+    control.dataset.fragmentSave=field;
+    control.setAttribute('aria-haspopup','dialog');
+    return control;
+  }
+  root.TAAuthoringPresetsPanel={open,saveCard,saveEntry,rememberReceipt,renderInline,mountOpen,mountStudioButton,captureButton};
 })(globalThis);

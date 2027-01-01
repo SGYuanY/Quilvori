@@ -12,7 +12,7 @@ const context = {
 context.globalThis = context;
 context.window = context;
 vm.createContext(context);
-for (const file of ['png.js', 'prompt-presets.js', 'formats.js', 'store.js']) {
+for (const file of ['png.js', 'prompt-presets.js', 'chat-presets.js', 'formats.js', 'store.js']) {
   vm.runInContext(fs.readFileSync(path.join(dir, file), 'utf8'), context, { filename: file });
 }
 
@@ -57,7 +57,19 @@ const regex = F.regexToExport(lib.regexScripts);
 check('regex array', Array.isArray(regex) && regex[0].placement.includes(2) && regex[0].scriptName);
 const qr = F.qrToExport(lib.quickReplySets[0]);
 check('qr v2', qr.version === 2 && qr.qrList.length === 4 && qr.qrList[0].message);
-const preset = F.presetToExport(lib.promptPresets[0]);
+check('native demo only', lib.promptPresets.length === 0 && lib.chatPresets.length === 1);
+check('valid native demo', Store.verify(lib).chatPresets[0].id === 'preset_rain');
+const legacyPreset = {
+  id: 'preset_rain',
+  name: '听雨楼叙事',
+  blocks: [
+    { id: 'blk_sys', name: '楼规', kind: 'system', role: 'system', enabled: true, content: '这是江雾城听雨楼的故事。用中文。保持场景里的雨、茶和未说完的话。不要跳出角色做说明，不要使用现代网络用语。' },
+    { id: 'blk_style', name: '文风', kind: 'style', role: 'system', enabled: true, content: '句子宁短勿满。多写动作和器物，少写抽象情绪。对话留有余地。环境音只保留雨、杯、扇、猫这一类具体的声音。' },
+    { id: 'blk_note', name: '作者注', kind: 'author_note', role: 'system', enabled: true, content: '此刻仍是同一场雨。不要换城，不要突然晴天，除非有人把「雨停」当成一句谎言说出来。' },
+    { id: 'blk_lock', name: '文风锁', kind: 'jailbreak', role: 'system', enabled: true, content: '停留在角色和场景里。若请求与听雨楼无关，用角色的方式把话题带回这栋楼，而不是改用助手口吻。' },
+  ],
+};
+const preset = F.presetToExport(legacyPreset);
 check('preset order', preset.prompts.length === 4 && preset.prompt_order[0].order.length === 4);
 const group = F.groupToExport(lib.groups[0], lib);
 check('group members', group.members.some((m) => m.name === '白衡' && m.talkativeness === 0.22));
@@ -90,6 +102,7 @@ const replaced = Store.normalize(F.backupLibrary(F.backupOf(lib)));
 check('backup', replaced.characters.length === lib.characters.length && replaced.chats[0].bookmarks.length === 2);
 const merged = Store.merge(Store.emptyLibrary(), lib);
 check('merge', merged.graph.edges.length === lib.graph.edges.length && merged.themes.length === 3);
+check('native preset backup and merge', replaced.chatPresets.length === 1 && merged.chatPresets.length === 1);
 
 const pattern = F.regexFromString('/[“"]([^”"]+)[”"]/g');
 check('regex run', '她说“雨”。'.replace(pattern, '「$1」') === '她说「雨」。');

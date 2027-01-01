@@ -328,6 +328,9 @@
       root.TACardSyncPanel.mount(toolbar,character,recoverPortrait);
       root.TAFileSyncPanel.mountQuickExport(toolbar,character,'characters');
       workLinks=root.TAWorkPage.editorLinks(toolbar,'character',character);
+      const tools=toolbar.querySelector('.qv-card-bar-main');
+      root.TAAuthoringPresetsPanel.mountOpen(tools,{cardId:character.id,targetKind:'character_field'});
+      root.TAChatPresetPanel.mountWorkPresetControl(tools,{kind:'character',id:character.id});
     }
     const attached = Store.byId(books,character.embeddedBookId ?? character.source?.embeddedBookId);
     if (attached) stage.querySelector('#attach-book').value = attached.id;
@@ -415,7 +418,7 @@
         ${UI.fold('greetings', '备用开场', '<div id="greetings" class="greeting-list"></div>', '点「添加」再写。导出为备用开场白。')}
         ${UI.fold('mes_example', '对话示例', UI.area('mes_example', character.mes_example, 5), '可用 {{char}} 与 {{user}}')}
         ${UI.fold('creator_notes', '创作者备注', UI.area('creator_notes', character.creator_notes, 3))}
-        ${UI.fold('system_prompt', UI.t('workPage.mainPrompt'), UI.area('system_prompt', character.system_prompt, 3) + '<a class="work-page-link" href="sections.html?part=style">'+UI.esc(UI.t('workPage.studioStyle'))+'</a>', UI.t('workPage.promptHelp'))}
+        ${UI.fold('system_prompt', UI.t('workPage.mainPrompt'), UI.area('system_prompt', character.system_prompt, 3), UI.t('workPage.promptHelp'))}
         ${UI.fold('depth_prompt',UI.t('角色深度注'),`
           <p class="cp-depth-intro">${UI.esc(UI.t('每轮发给 AI 前都会自动塞进聊天里的「贴身提醒」，用来防 OOC、稳文风或强调当下规矩。'))}</p>
           <div class="cp-depth-head"><p class="cp-depth-state" data-depth-state role="status"></p>
@@ -434,6 +437,10 @@
       </div>
       <aside class="paper card-preview" id="char-preview"></aside>
     </div>`;
+    for(const field of ['description','personality','scenario','first_mes','system_prompt','post_history_instructions']){
+      const save=root.TAAuthoringPresetsPanel.captureButton(field,()=>root.TAAuthoringPresetsPanel.saveCard(character,field));
+      body.querySelector('[data-field="'+field+'"]').after(save);
+    }
     const preview = body.querySelector('#char-preview');
     preview.innerHTML = `<div data-preview-face></div>
         <div class="row" data-avatar-actions>

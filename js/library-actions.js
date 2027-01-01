@@ -70,11 +70,37 @@
       return bookEntries.get(key).get(store.idKey(entry));
     };
   }
-  const types = {characters:'角色卡',personas:'persona.titlePage',worldBooks:'世界书',dialogueTests:'dialogue.cases',chats:'聊天',groups:'群组',regexScripts:'正则',quickReplySets:'快捷回复',scripts:'剧本',promptPresets:'提示词',assets:'素材'};
+  const types = {characters:'角色卡',personas:'persona.titlePage',worldBooks:'世界书',dialogueTests:'dialogue.cases',chats:'聊天',groups:'群组',regexScripts:'正则',quickReplySets:'快捷回复',scripts:'剧本',promptPresets:'提示词',chatPresets:'对话预设',assets:'素材'};
+  const workKeys={characters:'characterIds',worldBooks:'worldBookIds',personas:'personaIds'};
+  const bindingKeys=['enabled','presetId','scopeId','blockIds'];
+  function linkedWorks(lib,preset) {
+    const related=[];
+    for(const [collection,key] of Object.entries(workKeys)){
+      for(const target of preset.meta.linkedWorks?.[key] || []){
+        const work=store.byId(lib[collection],target);
+        if(work)related.push({type:'linkedWork',location:[types[collection],work.name || '#'+work.id]});
+      }
+    }
+    return related;
+  }
   function dependencies(lib,collection,target) {
     const refs=[];
     function add(type,path,location,keys,active=true) {
       refs.push({type,path,location,keys,active});
+    }
+    if(collection==='chatPresets'){
+      const base=lib.settings?.authoringBasePreset,path=['settings','authoringBasePreset'];
+      if(eqId(base?.default.presetId,target))
+        add('authoringBaseDefault',[...path,'default'],['默认写卡基础预设'],bindingKeys);
+      for(const [profile,binding] of Object.entries(base?.byProfile || {})){
+        if(eqId(binding.presetId,target))
+          add('authoringBaseProfile',[...path,'byProfile',profile],['写卡基础预设',profile],bindingKeys);
+      }
+    }
+    const workKey=workKeys[collection];
+    if(workKey)for(const preset of lib.chatPresets || []){
+      if(preset.meta.linkedWorks?.[workKey]?.some(value=>eqId(value,target)))
+        add('linkedWork',['chatPresets',id(preset.id),'meta'],['对话预设',preset.name],['linkedWorks']);
     }
     if(collection==='assets') {
       for(const persona of lib.personas || []) if(eqId(persona.avatarAssetId,target))
@@ -226,7 +252,16 @@
     for(const ref of refs) {
       const {type,path,before}=ref,keys=Object.keys(before);
       location=ref.location;
-      if(type==='member') {
+      if(type==='authoringBaseDefault' || type==='authoringBaseProfile'){
+        patch(path,bindingKeys,{enabled:false,presetId:null,scopeId:null,blockIds:[]});
+      } else if(type==='linkedWork'){
+        const key=workKeys[collection],linked={...before.linkedWorks};
+        const remaining=linked[key].filter(value=>!eqId(value,work.id));
+        if(replacement && !remaining.some(value=>eqId(value,replacement.id)))remaining.push(replacement.id);
+        if(remaining.length)linked[key]=remaining;
+        else delete linked[key];
+        patch(path,['linkedWorks'],Object.keys(linked).length?{linkedWorks:linked}:{});
+      } else if(type==='member') {
         const parent=path.slice(0,-1),sel=path[path.length-1];
         if(!replacement || at(next,parent).some(row=>eqId(row.characterId,replacement.id))) drop(parent,sel);
         else {
@@ -261,6 +296,8 @@
     location=[types[collection],work.name || work.scriptName || String(work.id)];
     drop([collection],id(work.id));
     if(links.size)ops.at(-1).attachments=[...links.values()];
+    // A preset's work links are informational, never hard restore dependencies.
+    if(collection==='chatPresets')related.push(...linkedWorks(lib,work));
     const summary={id:store.uid('trash'),collection,workId:work.id,name:String(location[1]),deletedAt:Date.now()};
     return {library:next,receipt:ops,trash:{summary,receipt:ops,related}};
   }
@@ -326,7 +363,16 @@
         if(op.path.length===1 && op.path[0]==='personas' && row.some(item=>store.personaIdentity(item)===store.personaIdentity(op.value)))conflict('trash.collision');
         const after=row.findIndex(item=>eqId(item[op.selector.key],op.after)), before=row.findIndex(item=>eqId(item[op.selector.key],op.before));
         const index=after>=0?after:before>=0?before+1:Math.min(op.index,row.length);
-        row.splice(index,0,preview?op.value:copy(op.value));
+        const restored=preview?op.value:copy(op.value);
+        if(!preview && op.path[0]==='chatPresets' && restored.meta.linkedWorks){
+          const linked=restored.meta.linkedWorks;
+          for(const [bucket,key] of Object.entries(workKeys))if(linked[key]?.length){
+            linked[key]=linked[key].filter(value=>store.byId(next[bucket],value));
+            if(!linked[key].length)delete linked[key];
+          }
+          if(!Object.keys(linked).length)delete restored.meta.linkedWorks;
+        }
+        row.splice(index,0,restored);
       } else {
         if(!op.keys.every(key=>Object.hasOwn(row,key)===Object.hasOwn(op.after,key) && store.sameValue(row[key],op.after[key])))conflict();
         const selector=op.path.at(-1);
@@ -391,7 +437,7 @@
     const [kind,...where]=ref.location;
     return [translate(kind),...where].join(' › ');
   }
-  const api={dependencies,undoReferences,referenceLabel,plan,remove,undo,previewTrash,restoreTrash,types};
+  const api={dependencies,linkedWorks,undoReferences,referenceLabel,plan,remove,undo,previewTrash,restoreTrash,types};
   if(typeof module!=='undefined' && module.exports) module.exports=api;
   else root.TALibraryActions=api;
 })(globalThis);

@@ -84,6 +84,12 @@
     }
   }
 
+  function paintSectionsLink(control){
+    if(!control)return;
+    const showSections=state.route==='sections' || Object.values(state.lib?.sections || {}).some(group=>
+      group?.on===true || String(group?.custom ?? '').trim() || String(group?.text ?? '').trim());
+    control.hidden = !showSections;
+  }
   function paintChrome() {
     document.body.classList.toggle('collection-page', state.route === 'home');
     applyTheme();
@@ -95,9 +101,11 @@
     const blurb = document.getElementById('blurb');
     if (blurb) blurb.textContent = tr(meta.blurb || '');
     mountImageStudio();
+
     document.querySelectorAll('[data-nav], [data-shell-caption]').forEach((control) => {
       const route = ROUTES.find((item) => item.id === control.dataset.nav);
       if (route) control.classList.toggle('on', route.id === state.route);
+      if(route?.id==='sections')paintSectionsLink(control);
       const caption = localizedCaption(route ? route.label : control.dataset.shellCaption, undefined, control.hasAttribute('data-caption-plain'));
       const host = control.querySelector('.nav-caption');
       if (host.lang === caption.lang) return;
@@ -221,6 +229,11 @@
     const cardTool=route==='characters' && ['lore-extractor','publish-kit'].includes(tool);
     if(cardTool)state.cardView='edit';
     show(route,work);
+    if(route==='prompts' && url?.searchParams.get('tab')==='authoring'){
+      // The old fragment library link opens a dialog once, even across stage refreshes.
+      history.replaceState(history.state,'','#/prompts');
+      lastAddress=location.href;
+    }
     if(cardTool)document.querySelector('#stage [data-act="'+tool+'"]')?.click();
     const part=url?.searchParams.get('part');
     if(part)root.TAWorkPage?.focusPart(document.getElementById('stage'),part);

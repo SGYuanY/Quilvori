@@ -39,7 +39,15 @@ suite('work-page',async({open,run,click,input,wait,win})=>{
   await wait(()=>document.querySelector('[data-work-file]')?.textContent.includes('No linked file'),'file status');
   assert.ok(!await run(()=>!!document.querySelector('.studio-draft-shelf')),'work page only shows its related drafts');
   await click('[data-work-draft="draft-0"]');await wait(()=>TAUI.state.route==='studio' && !!document.querySelector('[data-plan="draft-0"]'),'specific saved draft');
-  await click('a[href="sections.html?part=style"]');
+  assert.ok(await run(()=>!!document.querySelector('[data-studio-style]') && !document.querySelector('a[href="sections.html?part=style"]')));
+  await click('[data-studio-style] [data-style-on]');
+  await click('[data-studio-style] [data-style-preset=talk]');
+  await input('[data-studio-style] [data-style-custom]','Keep it short.');
+  assert.deepEqual(await run(()=>{
+    const {on,preset,custom}=TAUI.state.lib.sections.style;
+    return [on,preset,custom,!!document.querySelector('[data-plan="draft-0"]')];
+  }),[true,'talk','Keep it short.',true]);
+  await run(()=>TAUI.openAddress('sections.html?part=style'));
   assert.ok(await run(()=>document.activeElement.matches('[data-sec=style]')));
   await run(()=>history.back());await wait(()=>TAUI.state.route==='studio' && !!document.querySelector('[data-plan="draft-0"]'),'back to the same draft');
   await back();

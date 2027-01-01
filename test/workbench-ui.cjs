@@ -319,7 +319,7 @@ async function verifyFileImportCommits() {
   for (const [page,button,bucket,field,payload] of imports) {
     const label = (Array.isArray(payload) ? payload[0] : payload)[field];
     await load(page+'.html');
-    if(page==='prompts')await run(()=>document.querySelector('[data-prompts-tab="legacy"]').click());
+    if(page==='prompts')await run(()=>TAUI.openAddress('prompts.html?tab=legacy'));
     const after = await run(async (button,bucket,field,payload,label) => {
       const pick = TAUI.pickFile;
       TAUI.pickFile = async () => {

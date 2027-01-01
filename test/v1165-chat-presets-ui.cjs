@@ -29,7 +29,11 @@ app.whenReady().then(async()=>{
   const run=(fn,...args)=>win.webContents.executeJavaScript('('+fn.toString()+')(...'+JSON.stringify(args)+')',true);
   const wait=(fn,description,...args)=>poll(()=>run(fn,...args),description,180);
   const button=key=>'[data-cp="'+key+'"]',field=key=>'[data-cp-field="'+key+'"]';
-  const tab=key=>'[data-prompts-tab="'+key+'"]';
+  const fragments=()=>run(()=>TAUI.openAddress('prompts.html?tab=authoring'));
+  const closeFragments=async()=>{
+    await click('dialog[open] [data-preset-close]');
+    await wait(()=>!document.querySelector('dialog.authoring-presets'),'closed snippet library');
+  };
   const present=q=>wait(selector=>!!document.querySelector(selector),q,q);
   const click=q=>run(selector=>{
     const node=document.querySelector(selector);
@@ -97,14 +101,14 @@ app.whenReady().then(async()=>{
   await open('legacy');await present('#blocks');
   await open();api.attach('1.3');
   await present('[data-prompts-pane=native]');
-  assert.equal(await run(()=>document.querySelectorAll('[data-prompts-tab]').length),3);
+  assert.equal(await run(()=>document.querySelectorAll('[data-prompts-tab]').length),0);
   await run(()=>TASearch.open({kind:'block',parentId:'0',id:0,field:'content'}));
   assert.deepEqual(await run(()=>[document.querySelector('[data-prompts-pane]').dataset.promptsPane,
     document.activeElement.dataset.block,document.activeElement.value]),['legacy','0','Legacy body']);
-  await click(tab('native'));
-  await click(tab('legacy'));await present('#st-sync-preset');await present('#new-preset');
-  await click(tab('authoring'));await present('[data-preset-new]');
-  await click(tab('native'));await act('new');await edit('dialog '+field('name'),'Starter');
+  await click('[data-prompts-native-link]');
+  await click('[data-prompts-legacy-link]');await present('#st-sync-preset');await present('#new-preset');
+  await fragments();await present('dialog[open] [data-preset-new]');await present('[data-prompts-pane=native]');
+  await closeFragments();await act('new');await edit('dialog '+field('name'),'Starter');
   await finish('create');
   assert.equal((await current()).name,'Starter');
   await act('convert');await finish('convert-confirm');
@@ -202,7 +206,7 @@ app.whenReady().then(async()=>{
   await wait(()=>document.querySelectorAll('dialog[open] [data-cp=restore]').length===2,'snapshot limit');
   await finish('close');
   assert.equal((await snapshots(locked.id)).length,2);
-  console.log('Verified all tabs, legacy conversion, import report, lock, privacy, atomic abort, stitch and exact undo.');
+  console.log('Verified native and legacy routes, legacy conversion, import report, lock, privacy, atomic abort, stitch and exact undo.');
 
   await run(async()=>{
     await NIJANModel.ready;
@@ -266,7 +270,7 @@ app.whenReady().then(async()=>{
       await act('structure');await present('.cp-channels');
       const view=await run(async()=>{
         await document.fonts.ready;
-        const selectors=['html','#stage','.cp-tabs','.cp-native','.cp-grid','.cp-editor','.cp-sequence','.cp-dialog',
+        const selectors=['html','#stage','[data-prompts-pane]','.cp-native','.cp-grid','.cp-editor','.cp-sequence','.cp-dialog',
           '.cp-body','.cp-lanes','.cp-node','.cp-detail','.cp-actions','.cp-tone-bar','.cp-pos-cards','.cp-flow-bar'];
         const overflow=selectors.flatMap(q=>[...document.querySelectorAll(q)]
           .filter(el=>el.clientWidth && el.scrollWidth>el.clientWidth+1).map(el=>[q,el.clientWidth,el.scrollWidth]));
@@ -294,7 +298,7 @@ app.whenReady().then(async()=>{
   console.log('Verified guarded revision, private request and log boundaries, read-only explanation, keyboard and six locales at 390/1440 px. Reduced motion',reduced);
 
   // Add, edit and send a real library fragment without opening a modal manager.
-  await click(tab('authoring'));await click('[data-preset-new]');
+  await fragments();await click('[data-preset-new]');
   await edit('[data-preset-name]','Weather');await edit('[data-preset-content]','Rain at dusk.');
   await edit('[data-preset-source-names]','Rain');
   await click('[data-preset-save]');
@@ -315,20 +319,20 @@ app.whenReady().then(async()=>{
   await click('[data-preset-back]');
   // Wait through commitLibrary's deferred stage refresh, then check the
   // mounted status and the actual work, not just the successful transaction.
-  async function inlineAction(action,message){
-    await run(()=>{window.snippetPane=document.querySelector('section.authoring-presets');});
+  async function fragmentAction(action,message){
+    await run(()=>{window.snippetPane=document.querySelector('dialog.authoring-presets');});
     await click('[data-preset-'+action+']');
     await wait(()=>TAUI.state.save==='saved' && !!document.querySelector('[data-preset-new]:enabled') &&
       !document.querySelector('[data-preset-commit]'),'snippet '+action);
     const result=await run(async message=>{
       await new Promise(resolve=>setTimeout(resolve,0));
-      const status=document.querySelector('section.authoring-presets [data-preset-status]');
-      const same=window.snippetPane===status?.closest('section.authoring-presets');
+      const status=document.querySelector('dialog.authoring-presets [data-preset-status]');
+      const same=window.snippetPane===status?.closest('dialog.authoring-presets');
       delete window.snippetPane;
       return {same,visible:!!status?.getClientRects().length,text:status?.textContent,expected:TAUI.t(message)};
     },message);
     assert.equal(result.text,result.expected,action+' status');
-    assert.ok(result.same && result.visible,action+' on original inline panel');
+    assert.ok(result.same && result.visible,action+' on original dialog');
   }
   for(const kind of ['character_field','world_entry']){
     const works=()=>run(()=>({card:TAUI.state.lib.characters[0],book:TAUI.state.lib.worldBooks[0]}));
@@ -339,7 +343,7 @@ app.whenReady().then(async()=>{
     if(kind==='world_entry')await edit('[data-preset-book]','0');
     else await edit('[data-preset-field]','description');
     await click('[data-preset-preview]');await present('[data-preset-adapted]');
-    await inlineAction('commit','预设已写入。');
+    await fragmentAction('commit','片段已写入。');
     const after=await works();
     if(kind==='world_entry'){
       assert.deepEqual(after.card,before.card);
@@ -349,7 +353,7 @@ app.whenReady().then(async()=>{
       assert.deepEqual(after.book,before.book);
       assert.equal(after.card.description,'A guide.\n\nMara at noon.');
     }
-    await inlineAction('undo','已撤销上次操作。');
+    await fragmentAction('undo','已撤销上次操作。');
     assert.deepEqual(await works(),before);
   }
   await click('[data-preset-stitch="'+sourceId+'"]');
@@ -359,9 +363,9 @@ app.whenReady().then(async()=>{
   await act('preview-stitch');await dialogIdle();await finish('apply-stitch');
   const withSnippet=await current(),snippet=withSnippet.prompts.find(p=>p.identifier===sourceId);
   assert.deepEqual([snippet.content,snippet.injection_position,snippet.injection_depth,snippet.injection_order],['Rain at noon.',1,0,32]);
-  await click(tab('authoring'));await click('[data-preset-delete="'+sourceId+'"]');
+  await fragments();await click('[data-preset-delete="'+sourceId+'"]');
   await click('[data-preset-confirm-delete]');await wait(()=>TAUI.state.lib.authoringPresets.length===0,'removed snippet');
-  await click(tab('native'));
+  await closeFragments();
   assert.deepEqual(await current(),withSnippet);
   await act('stitch');
   await setFile({prompts:[{identifier:'tmp',content:'Temporary'}],api_key:'DEVICE_TEMP'});
@@ -450,7 +454,7 @@ app.whenReady().then(async()=>{
   await act('send-block');await present('[data-cp-dialog=stitch]');
   assert.equal(await run(()=>document.querySelector('[data-cp-source]:checked').dataset.cpSource),'depth');
   await finish('close');
-  console.log('Verified inline snippet management, temporary source, offline merge, real IPC redaction, stale pull, overwrite and byte-exact rollback.');
+  console.log('Verified snippet dialog management, temporary source, offline merge, real IPC redaction, stale pull, overwrite and byte-exact rollback.');
   const script={type:'script',name:'Console <img src=x>',id:0,content:'window.sentinelScriptExecuted = 1'};
   await setFile(script);await act('import');await present('[data-cp-dialog=script]');
   assert.equal(await run(()=>document.querySelector('[data-cp-dialog=script] strong').textContent),script.name);

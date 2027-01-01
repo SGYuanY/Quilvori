@@ -9,6 +9,7 @@ export function uiRuns(args) {
   const phases={
     'v1165-p10-infra':'../scripts/ui/v1165-p10-infra-ui.cjs',
     'v1165-p10-workbench':'../scripts/ui/v1165-p10-workbench-ui.cjs',
+    'v1165-p11-ia-loop':'../scripts/ui/v1165-p11-ia-loop-ui.cjs',
     'v1165-chat-presets':'v1165-chat-presets-ui.cjs',
     'v1165-chat-preset-ai':'v1165-chat-preset-ai-ui.cjs',
     'v1165-chat-preset-ab':'v1165-chat-preset-ab-ui.cjs',

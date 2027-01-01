@@ -288,10 +288,16 @@
       book.value=find(lib().worldBooks,linked)?.id ?? '';
       book.onchange();
     };
+    const {cardId,bookId,personaId,dedicated}=box.options;
+    card.value=find(lib().characters,cardId)?.id ?? '';
+    book.value=find(lib().worldBooks,bookId)?.id ?? '';
+    persona.value=find(lib().personas,personaId)?.id ?? '';
+    if(dedicated)mode.value='dedicated';
     book.onchange();
     const node=el('details','cp-source cp-work-picker',el('summary',null,t('参考作品（可选）')),
       el('div','stack',label('参考方式',mode),description,group(label('角色卡',card),label('世界书',book)),
         rangeField,entries,label('玩家人设',persona)));
+    node.open=!!(card.value || book.value || persona.value);
     function project(query){
       const selectedCard=selected(card,lib().characters),selectedBook=selected(book,lib().worldBooks),
         selectedPersona=selected(persona,lib().personas);
@@ -427,7 +433,7 @@
         if(hint.note)settings.append(raw('p',hint.note));
         if(settings.childElementCount)view.append(settings);
       }
-      const links=refs.links(),link=check('link-works','自动记录关联作品',false,()=>{});
+      const links=refs.links(),link=check('link-works','自动记录关联作品',!!box.options.dedicated,()=>{});
       if(links)view.append(link);
       const save=asTemplate=>async()=>{
         guard();
@@ -663,7 +669,8 @@
     }
   }
   function prescribe(ctx,box){
-    const {doc}=ctx,current=scope(doc),writing=writingOptions(box);
+    const {doc}=ctx,writing=writingOptions(box);
+    const current=box.options.scopeId==null?scope(doc):root.TAChatPresetStitch.scopeOf(doc,box.options.scopeId);
     if(!current){box.body.append(info('请先添加作用域。'));return;}
     const scopeId=current.character_id,ops=root.TAChatPresetStitch;
     const symptoms=Object.entries(ai.symptoms).map(([value,title])=>{
@@ -693,8 +700,10 @@
       more.hidden=samples.length===4;
     }
     const more=action('add-sample','再加一段样本',sample);
-    sample();scan();
-    const fields=el('section','stack',info('选择症状或说明问题，确认前不会改动预设。'),
+    sample();
+    if(box.options.sample)samples[0].value=box.options.sample.slice(0,4000).replace(/[\ud800-\udbff]$/,'');
+    scan();
+    const fields=el('section','stack',badge(scopeLabel(scopeId),'soft',true),info('选择症状或说明问题，确认前不会改动预设。'),
       el('div','cp-grid cp-source',...symptoms.map(s=>s.item)),label('补充说明（可选）',instruction),
       label('触发场景',trigger),el('details','cp-source',el('summary',null,t('重点关注的规则（可选）')),
         el('div','cp-sources',...choices.map(c=>c.item))),
@@ -748,7 +757,7 @@
       const save=box.button('apply-prescribe','采纳所选处方',async()=>{
         guard();
         const {next}=ai.applyPrescribe(doc,scopeId,{proposal,indices:checked()});
-        await ctx.commit(next,'AI 症状处方');box.close();
+        await ctx.commit(next,'AI 症状处方',scopeId);box.close();
       },true);
       const update=()=>{save.disabled=!checked().length;};
       view.addEventListener('change',update);update();view.append(el('div','cp-dialog-foot',save));

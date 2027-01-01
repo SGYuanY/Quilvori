@@ -75,7 +75,7 @@ app.whenReady().then(async()=>{
     lib.chatPresets.push(doc);
     await TAUI.commitLibrary(TAStore.verify(lib),[],true);
     TAUI.renderStage();
-    document.querySelector('[data-prompts-tab=native]').click();
+    TAUI.openAddress('prompts.html');
     document.querySelector('[data-cp-open]').click();
   },origin);
   const initial=await state(),reduced=app.commandLine.hasSwitch('force-prefers-reduced-motion');

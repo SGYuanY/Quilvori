@@ -1,64 +1,50 @@
 /* Native prompt workbench — optical frosted glass, bookshelf hall & easy/pro focus workshop.
    Inherits active room palette, dark/light surface-craft tokens and imported ST themes. */
 
-/* === 1. Top Segmented Pill Navigation (matches Collection .collection-filters) === */
-.cp-tabs {
-  display: inline-flex;
+/* Work links, migration and writing shortcuts */
+.cp-migration, [data-studio-style] {
+  display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px;
-  margin-bottom: 1.15rem;
-  padding: 4px;
-  border-radius: 13px;
-  background: linear-gradient(180deg, var(--sc-well-deep, var(--control-bg)), var(--sc-well, var(--paper-2)));
-  border: 1px solid var(--qv-well-border, var(--line));
-  box-shadow: var(--sc-shadow-well, inset 0 2px 6px rgba(0, 0, 0, .24));
+  gap: .5rem;
+  padding: .65rem .8rem;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--paper-2);
+}
+.cp-migration p { margin: 0; flex: 1 1 15rem; }
+[data-studio-style] [data-style-custom] { flex: 1 1 12rem; min-width: 0; }
+body.room-theme [data-studio-style] .btn[aria-pressed="true"] {
+  border-color: var(--brass);
+  background: color-mix(in srgb, var(--brass) 14%, var(--paper));
+}
+.cp-linked, .cp-work-presets { min-width: 0; max-width: 100%; }
+.cp-linked {
+  padding: .4rem .75rem;
+  border: 1px solid var(--line);
+  border-radius: 1.25rem;
+  background: var(--paper-2);
+}
+.cp-linked summary { cursor: pointer; font-size: .88rem; }
+.cp-linked summary strong { margin-inline-end: .55rem; }
+.cp-linked[open] { flex: 1 0 100%; }
+.cp-linked .row { margin-top: .5rem; }
+.cp-work-presets[open] { display: grid; gap: .4rem; }
+.cp-work-presets[open] summary { margin-bottom: .35rem; }
+body.room-theme :is(.cp-work-presets, [data-studio-style], .work-page-group) .btn,
+body.room-theme :is([data-fragment-open], [data-fragment-save], [data-work-preset-open], [data-playtest-action="tune-preset"]) {
   max-width: 100%;
+  min-width: 0;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
-body.room-theme .cp-tabs .btn {
-  display: inline-flex;
-  align-items: center;
-  gap: .42rem;
-  padding: .42rem .92rem;
-  min-height: 2.1rem;
-  border-radius: 9px;
-  border: 1px solid transparent;
-  background: transparent;
-  background-image: none;
-  box-shadow: none;
-  color: var(--muted);
-  font-weight: 550;
-  font-size: calc(13px * var(--ui-scale, 1));
-}
-body.room-theme .cp-tabs .btn:hover:not([aria-current]) {
-  color: var(--ink);
-  background: color-mix(in srgb, var(--brass) 10%, transparent);
-  transform: none;
-  box-shadow: none;
-}
-body.room-theme .cp-tabs .btn[aria-current] {
-  color: var(--ink);
-  font-weight: 650;
-  border-color: color-mix(in srgb, var(--brass) 42%, var(--qv-glass-border, var(--line)));
-  background: linear-gradient(155deg, var(--qv-glass-a, var(--paper-2)), var(--qv-glass-b, var(--paper)));
-  box-shadow: inset 0 1px 0 var(--qv-glass-top, rgba(255, 255, 255, .18)), 0 3px 10px rgba(0, 0, 0, .24);
-  transform: none;
-}
-.cp-tab-count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 1.35rem;
-  padding: .05rem .4rem;
-  border-radius: 999px;
-  font-size: .74rem;
-  font-variant-numeric: tabular-nums;
-  background: color-mix(in srgb, var(--ink) 8%, transparent);
-  color: var(--muted);
-}
-.cp-tabs [aria-current] .cp-tab-count {
-  background: color-mix(in srgb, var(--brass) 22%, transparent);
-  color: var(--brass);
+body.room-theme .cp-card-foot .cp-danger { margin-inline-start: auto; }
+body.room-theme .cp-card-foot .cp-danger,
+body.room-theme .cp-more-menu button.btn[data-cp="delete-preset"] { color: var(--danger); }
+body.room-theme .cp-more-menu button.btn[data-cp="delete-preset"] {
+  border-top-color: var(--line);
+  box-shadow: inset 3px 0 var(--danger);
 }
 
 /* === 2. Shared Layout & Overflow Safety === */
@@ -71,7 +57,7 @@ body.room-theme .cp-tabs .btn[aria-current] {
   max-width: 100%;
   overflow-wrap: anywhere;
 }
-:is(.cp-native, .cp-dialog, .cp-tabs, section.authoring-presets) button {
+:is(.cp-native, .cp-dialog, .authoring-presets) button {
   height: auto;
   white-space: normal;
   max-width: 100%;
@@ -1426,20 +1412,18 @@ body.room-theme .cp-recipe-card:has(.cp-recipe-option input:checked) {
   .cp-dialog .cp-grid { grid-template-columns: minmax(0, 1fr); }
   .cp-channels { max-height: 45vh; overflow: auto; }
   .cp-body, .cp-dialog > header { padding: .85rem; }
-  .cp-tabs { width: 100%; }
-  .cp-tabs .btn { flex: 1 1 6rem; justify-content: center; }
   .cp-tone-summary { margin-inline-start: 0; }
   .cp-editor-id select { max-width: 100%; width: 100%; }
 }
-html[data-motion="off"] :is(.cp-native, .cp-dialog, .cp-tabs, section.authoring-presets) *,
-html[data-motion="off"] :is(.cp-native, .cp-dialog, .cp-tabs, section.authoring-presets) {
+html[data-motion="off"] :is(.cp-native, .cp-dialog, .authoring-presets) *,
+html[data-motion="off"] :is(.cp-native, .cp-dialog, .authoring-presets) {
   animation: none !important;
   transition: none !important;
   scroll-behavior: auto !important;
 }
 @media (prefers-reduced-motion: reduce) {
-  :is(.cp-native, .cp-dialog, .cp-tabs, section.authoring-presets) *,
-  :is(.cp-native, .cp-dialog, .cp-tabs, section.authoring-presets) {
+  :is(.cp-native, .cp-dialog, .authoring-presets) *,
+  :is(.cp-native, .cp-dialog, .authoring-presets) {
     animation: none !important;
     transition: none !important;
     scroll-behavior: auto !important;

@@ -273,34 +273,22 @@
   function prompts(stage) {
     const fragment=location.hash.startsWith('#/prompts')?new URLSearchParams(location.hash.split('?')[1]):null;
     const params=fragment?new URLSearchParams(fragment.get('fields') || ''):new URLSearchParams(location.search);
-    const tabs={native:'原生对话预设',legacy:'旧提示词块兼容',authoring:'常用创作片段'};
-    // Search results and section outputs link directly to legacy preset IDs.
-    // Mount their editor before TASearch.focus runs, including for ID "0".
-    const entity=fragment?fragment.get('entity'):location.hash.slice(1);
-    const current=Object.hasOwn(tabs,params.get('tab'))?params.get('tab'):entity?'legacy':'native';
-    const counts={
-      native:UI.state.lib.chatPresets?.length ?? 0,
-      legacy:UI.state.lib.promptPresets?.length ?? 0,
-      authoring:(UI.state.lib.authoringPresets?.length ?? 0)+(root.TAAuthoringPresets?.builtins?.().length ?? 0),
-    };
-    const navigation=document.createElement('nav'),pane=document.createElement('div');
-    navigation.className='cp-tabs';navigation.setAttribute('aria-label',UI.t('预设'));
-    for(const [tab,title] of Object.entries(tabs)){
-      const button=document.createElement('button'),label=document.createElement('span'),badge=document.createElement('small');
-      button.type='button';button.className='btn';button.dataset.promptsTab=tab;
-      label.textContent=UI.t(title);badge.className='cp-tab-count';badge.dataset.noTranslate='';badge.textContent=String(counts[tab]);
-      button.append(label,badge);
-      if(tab===current)button.setAttribute('aria-current','page');
-      button.onclick=()=>{if(tab!==current)UI.openAddress('prompts.html?tab='+tab);};
-      navigation.append(button);
+    const tab=params.get('tab'),entity=fragment?fragment.get('entity'):location.hash.slice(1);
+    const legacy=tab==='legacy' || (entity && tab!=='native' && tab!=='authoring');
+    const pane=document.createElement('div');
+    pane.dataset.promptsPane=legacy?'legacy':'native';
+    stage.append(pane);
+    if(legacy){
+      legacyPrompts(pane);
+      const back=document.createElement('button');
+      back.type='button';back.className='btn btn-small';back.dataset.promptsNativeLink='';
+      back.textContent=UI.t('返回对话预设');
+      back.onclick=()=>UI.openAddress('prompts.html');
+      pane.prepend(back);
+      return;
     }
-    pane.dataset.promptsPane=current;
-    stage.append(navigation,pane);
-    if(current==='legacy')return legacyPrompts(pane);
-    if(current==='authoring')return root.TAAuthoringPresetsPanel.renderInline(pane,{
-      onSendToStitch:preset=>root.TAChatPresetPanel.fromFragment(preset),
-    });
     root.TAChatPresetPanel.render(pane);
+    if(tab==='authoring')root.TAAuthoringPresetsPanel.open();
   }
   function legacyPrompts(stage) {
     const lib = UI.state.lib;

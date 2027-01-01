@@ -357,7 +357,7 @@ try {
         imported: !!(card && card.name === '测试角色'),
         hidden: results.hidden,
         kept: !!document.querySelector('.studio-request') && !!document.querySelector('#studio-more') && !!document.querySelector('#studio-progress'),
-        workshops: ['段落预设', '角色卡', '世界书', '提示词拼装', '群聊卡司', '聊天阅览', '素材库', '正则', '快捷回复', '作者注与情景时间线', '角色关系图', '群聊剧本', '人设一致性检查'].every((name) => results.textContent.includes(name)),
+        workshops: ['段落预设', '角色卡', '世界书', '对话预设', '群聊卡司', '聊天阅览', '素材库', '正则', '快捷回复', '作者注与情景时间线', '角色关系图', '群聊剧本', '人设一致性检查'].every((name) => results.textContent.includes(name)),
       });
     }, 60);
   })`);

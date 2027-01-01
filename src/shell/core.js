@@ -10,7 +10,7 @@
     { id: 'characters', mark: '04', label: '角色卡', eyebrow: 'CARD V2', title: '角色卡', englishTitle: 'Characters', search: true, placeholder: '搜角色、标签', blurb: 'blurb.characters' },
     { id: 'personas', mark: '21', label: 'persona.titlePage', eyebrow: 'PERSONAS', title: 'persona.titlePage', search: false, blurb: '' },
     { id: 'lore', mark: '05', label: '世界书', eyebrow: 'LORE', title: '世界书', englishTitle: 'World Books', search: true, placeholder: '搜条目、关键词', blurb: 'blurb.lore' },
-    { id: 'prompts', mark: '06', label: '提示词拼装', eyebrow: 'PROMPT', title: '提示词拼装', search: true, placeholder: '搜块名称', blurb: 'blurb.prompts' },
+    { id: 'prompts', mark: '06', label: 'chatPreset.pageTitle', eyebrow: 'PRESETS', title: 'chatPreset.pageTitle', englishTitle: 'Chat Presets', search: true, placeholder: '搜预设、规则块', blurb: 'blurb.prompts' },
     { id: 'groups', mark: '07', label: '群聊卡司', eyebrow: 'CAST', title: '群聊卡司', search: true, placeholder: '搜群名', blurb: 'blurb.groups' },
     { id: 'chat', mark: '08', label: '聊天阅览', eyebrow: 'READING', title: '聊天阅览', search: true, placeholder: '搜聊天标题', blurb: 'blurb.chat' },
     { id: 'assets', mark: '09', label: '素材库', eyebrow: 'ASSETS', title: '素材库', search: true, placeholder: '搜素材名', blurb: 'blurb.assets' },
@@ -322,6 +322,7 @@
     editVersion++;
     state.save = 'dirty';
     paintSave();
+    if(field==='sections')paintSectionsLink(document.querySelector('[data-nav="sections"]'));
     if(field==='worldBooks')root.dispatchEvent(new CustomEvent('quilvori-world-edited',{detail:id}));
     if(field==='characters')root.dispatchEvent(new CustomEvent('quilvori-card-edited',{detail:id}));
     clearTimeout(state.timer);

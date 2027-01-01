@@ -638,16 +638,7 @@ function installStudio(ctx) {
     openPlaytest:(work=null)=>{
       const s=data();
       s.allowClear=false;s.mode='playtest';persist();UI().go('studio');
-      if(!work)return;
-      // Use the existing pickers so pending chat, restart confirmation,
-      // manual book choices and in-flight requests follow the same policy.
-      const kind=work.kind==='character'?'card':'book';
-      const picker=document.querySelector('[data-playtest-pick="'+kind+'"]');
-      if(!picker || root.TAStore.sameId(picker.value,work.id))return;
-      if(picker.disabled){UI().toast(UI().t('已有任务正在运行，可先打开其他栏目。'),{kind:'warning'});return;}
-      if(!root.TAStore.byId(kind==='card'?lib().characters:lib().worldBooks,work.id))return;
-      picker.value=String(work.id);
-      picker.dispatchEvent(new Event('change',{bubbles:true}));
+      if(work)root.TAPlaytestPanel?.applyJump(work);
     },
     render, openFor, openPair, openDraft, recoverWork, recoverOutput, migrateSessionDrafts, refreshSavedDrafts, flushPersist, paintConnection,
     selectKit(){const s=data();if(!s.busy){s.allowClear=false;s.mode='create';s.modules=[...root.TACreationBundle.modules];persist();}},

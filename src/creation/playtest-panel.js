@@ -98,7 +98,7 @@
   async function restart(selection,card){
     const expected=session;
     try{
-      if(input.trim() || session.messages.some(m=>!m.greeting)){
+      if(editing!==null || beforeEdit.trim() || input.trim() || session.messages.some(m=>!m.greeting)){
         const answer=await ui().ask({title:t('restart'),body:t('restartConfirm'),
           actions:[{id:'cancel',label:tr('取消')},{id:'restart',label:t('restart'),kind:'btn-primary'}]});
         if(answer!=='restart' || expected!==session || job || saving){redraw();return;}
@@ -204,6 +204,36 @@
     if(job || saving)return;
     session={...session,...changes};view='next';issue='';persist();redraw();
   }
+  function applyJump(work){
+    if(!work)return;
+    if(job || saving){ui().toast(tr('已有任务正在运行，可先打开其他栏目。'),{kind:'warning'});return;}
+    const lib=library();
+    const cardId=work.cardId ?? (work.kind==='character'?work.id:work.presetKind==='native'?null:session?.cardId);
+    const bookId=work.bookId ?? (work.kind==='book'?work.id:null);
+    const personaId=work.personaId ?? (work.kind==='persona'?work.id:null);
+    const card=byId(lib.characters,cardId),persona=byId(lib.personas,personaId);
+    const preset=work.presetKind==='native'?byId(lib.chatPresets,work.presetId):null;
+    const scope=preset?.prompt_order.find(row=>root.TAStore.sameId(row.character_id,work.scopeId));
+    if((cardId!=null && !card) || (bookId!=null && !byId(lib.worldBooks,bookId)) || (personaId!=null && !persona) ||
+        (work.presetKind==='native' && (!preset?.prompt_order.length || (work.scopeId!=null && !scope))))return errorToast(Error('playtest.stale'));
+    initialize(cardId);
+    const changed=!(cardId==null && session.cardId==null) && !root.TAStore.sameId(cardId,session.cardId);
+    const manual=bookId!=null || session.manualBook;
+    const book=manual?byId(lib.worldBooks,bookId ?? session.bookId):linkedBook(card);
+    const changes={cardId:card?.id ?? null,manualBook:manual,bookId:book?.id ?? null};
+    if(!root.TAStore.sameId(session.bookId,book?.id) && (session.bookId!=null || book))Object.assign(changes,bookDefaults(book));
+    if(persona)changes.personaId=persona.id;
+    if(preset)Object.assign(changes,{presetKind:'native',presetId:preset.id,
+      scopeId:scope?.character_id ?? preset.meta.activeScopeId ?? preset.prompt_order[0]?.character_id ?? null});
+    if(changed)return restart({...session,...changes,greetingIndex:0},card);
+    updateSelection(changes);
+  }
+  function tunePreset(){
+    if(job || saving || session.presetKind!=='native' || !byId(library().chatPresets,session.presetId))return;
+    const {cardId,bookId,personaId,scopeId,messages}=session;
+    const sample=messages.findLast(message=>message.role==='assistant' && !message.greeting)?.content;
+    root.TAChatPresetPanel.openPreset(session.presetId,{assistant:'prescribe',cardId,bookId,personaId,scopeId,sample});
+  }
   function controls(lib){
     const box=el('section',null,'playtest-config assembler-pickers'),card=byId(lib.characters,session.cardId);
     const cardPick=picker('card',lib.characters,session.cardId),bookPick=picker('book',lib.worldBooks,session.bookId);
@@ -220,8 +250,14 @@
     box.append(field(tr('角色卡'),cardPick),bookGroup);
     const persona=picker('persona',lib.personas,session.personaId);
     persona.onchange=()=>updateSelection({personaId:byId(lib.personas,persona.value)?.id ?? null});
-    box.append(field(tr('assembler.persona'),persona),
-      ...root.TAContextAssemblerPanel.presetControls(lib,session,'playtest',updateSelection,!!job || saving));
+    const [preset,scopes]=root.TAContextAssemblerPanel.presetControls(lib,session,'playtest',updateSelection,!!job || saving);
+    const presetGroup=el('div',null,'assembler-book-field');
+    presetGroup.append(preset);
+    if(session.presetKind==='native' && byId(lib.chatPresets,session.presetId)){
+      const tune=action('tune-preset',tr('去改这套预设'),tunePreset);
+      tune.disabled=!!job || saving;presetGroup.append(tune);
+    }
+    box.append(field(tr('assembler.persona'),persona),presetGroup,scopes);
     const greetings=core.greetingsOf(card),g=el('select');g.dataset.playtestPick='greeting';
     if(!greetings.length)opt(g,'',tr('不选用'));
     for(const item of greetings)opt(g,item.index,item.index?tr('assembler.alternate',{n:item.index}):tr('assembler.greeting'));
@@ -748,5 +784,5 @@
   }
   root.addEventListener?.('pagehide',()=>{disposeDisplay?.();if(session)persist();});
   root.addEventListener?.('pageshow',event=>{if(event.persisted)redraw();});
-  root.TAPlaytestPanel={mount,reset,running:()=>!!job,paintConnection:()=>panel()?.paintConnection?.(),updateBadge};
+  root.TAPlaytestPanel={mount,applyJump,reset,running:()=>!!job,paintConnection:()=>panel()?.paintConnection?.(),updateBadge};
 })(globalThis);

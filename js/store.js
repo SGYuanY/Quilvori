@@ -231,21 +231,42 @@
       ],
     }];
 
+    // Keep the demo readable even in data-only consumers without the preset engine.
+    const rule = ({identifier, name, content, injection_position=0, injection_depth=0}) =>
+      ({identifier, name, role:'system', system_prompt:true, marker:false, enabled:true, content, injection_position, injection_depth});
+    const marker = (identifier, name) => ({identifier, name, system_prompt:true, marker:true});
+    const rules = [
+      { identifier: 'blk_sys', name: '楼规', content: '这是江雾城听雨楼的故事。用中文。保持场景里的雨、茶和未说完的话。不要跳出角色做说明，不要使用现代网络用语。' },
+      { identifier: 'blk_style', name: '文风', content: '句子宁短勿满。多写动作和器物，少写抽象情绪。对话留有余地。环境音只保留雨、杯、扇、猫这一类具体的声音。' },
+      { identifier: 'blk_note', name: '作者注', injection_position: 1, injection_depth: 4, content: '此刻仍是同一场雨。不要换城，不要突然晴天，除非有人把「雨停」当成一句谎言说出来。' },
+      { identifier: 'blk_lock', name: '文风锁', content: '停留在角色和场景里。若请求与听雨楼无关，用角色的方式把话题带回这栋楼，而不是改用助手口吻。' },
+    ].map(rule);
+    const prompts = [
+      rules[0], marker('worldInfoBefore','World Info (before)'), marker('personaDescription','Persona Description'),
+      marker('charDescription','Char Description'), marker('charPersonality','Char Personality'),
+      marker('scenario','Scenario'), rules[1], marker('worldInfoAfter','World Info (after)'),
+      marker('dialogueExamples','Chat Examples'), rules[2], marker('chatHistory','Chat History'), rules[3],
+    ];
+
     return {
       version: 1,
       meta: { name: '听雨楼示例库', updatedAt: stamp, seeded: true },
       characters,
       personas: [],
       worldBooks,
-      promptPresets: [{
-        id: 'preset_rain',
-        name: '听雨楼叙事',
-        blocks: [
-          { id: 'blk_sys', name: '楼规', kind: 'system', role: 'system', enabled: true, content: '这是江雾城听雨楼的故事。用中文。保持场景里的雨、茶和未说完的话。不要跳出角色做说明，不要使用现代网络用语。' },
-          { id: 'blk_style', name: '文风', kind: 'style', role: 'system', enabled: true, content: '句子宁短勿满。多写动作和器物，少写抽象情绪。对话留有余地。环境音只保留雨、杯、扇、猫这一类具体的声音。' },
-          { id: 'blk_note', name: '作者注', kind: 'author_note', role: 'system', enabled: true, content: '此刻仍是同一场雨。不要换城，不要突然晴天，除非有人把「雨停」当成一句谎言说出来。' },
-          { id: 'blk_lock', name: '文风锁', kind: 'jailbreak', role: 'system', enabled: true, content: '停留在角色和场景里。若请求与听雨楼无关，用角色的方式把话题带回这栋楼，而不是改用助手口吻。' },
-        ],
+      promptPresets: [],
+      chatPresets: [{
+        id:'preset_rain', name:'听雨楼叙事', schemaVersion:1, prompts,
+        rawParams:{
+          temperature:1,frequency_penalty:0,presence_penalty:0,top_p:1,top_k:0,top_a:0,min_p:0,repetition_penalty:1,
+          max_context_unlocked:false,openai_max_context:4095,openai_max_tokens:300,stream_openai:true,seed:-1,n:1,
+          names_behavior:0,send_if_empty:'',assistant_prefill:'',assistant_impersonation:'',use_sysprompt:false,
+          squash_system_messages:false,media_inlining:true,continue_prefill:false,
+        },
+        prompt_order:[{character_id:100001,order:prompts.map(({identifier})=>({identifier,enabled:true}))}],
+        meta:{tags:[],group:'',notes:'',lockedIdentifiers:[],noSendIdentifiers:[],derivedFrom:null,
+          activeScopeId:100001,createdAt:stamp,updatedAt:stamp,
+          linkedWorks:{characterIds:['ch_shen'],worldBookIds:['book_tingyu']}},
       }],
       groups: [{
         id: 'grp_night',

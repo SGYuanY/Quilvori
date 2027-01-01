@@ -4184,6 +4184,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       await save({...state,step:'playtest'},view.fingerprint());
       root.NIJANStudio.openPlaytest({kind:'character',id:card.id});
     });
+    root.TAChatPresetPanel?.mountWorkPresetControl?.(actions,{kind:'character',id:card.id});
     button(actions,'基于当前库稿另存新副本继续改稿','copy',view.copy).disabled=!ready || !canCopy;
     if(!canCopy){
       const note=node('p',tr(lostLocation),'help');

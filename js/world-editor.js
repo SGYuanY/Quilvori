@@ -130,6 +130,8 @@
     root.TAWorldSyncPanel.mount(toolbar,book);
     root.TAFileSyncPanel.mountQuickExport(toolbar,book,'worldBooks');
     root.TAWorkPage.editorLinks(toolbar,'book',book);
+    root.TAAuthoringPresetsPanel.mountOpen(bookActions,{bookId:book.id,targetKind:'world_entry'});
+    root.TAChatPresetPanel.mountWorkPresetControl(bookActions,{kind:'book',id:book.id});
     stage.querySelector('#lore-group-by').onchange = (event) => { UI.state.loreGroupBy = event.target.value; UI.renderStage(); };
     stage.querySelector('#book-select').onchange = (event) => root.TASearch.open({kind:'book',id:event.target.value,field:'name',selectOnly:true});
     stage.querySelector('#new-book').onclick = () => addBook();
@@ -221,6 +223,8 @@
       impact.type='button';impact.className='btn btn-small';impact.dataset.impactOpen='entry';impact.dataset.currentLibrary='';
       impact.textContent=UI.t('impact.open');impact.onclick=()=>root.TAEntryImpactPanel.open(book.id,current.id);
       editor.querySelector('.ws-editor-heading .row').prepend(impact);
+      editor.querySelector('.ws-editor-heading .row').append(
+        root.TAAuthoringPresetsPanel.captureButton('entry',()=>root.TAAuthoringPresetsPanel.saveEntry(book,current)));
       root.TALinkedReviewPanel.mount(editor.querySelector('.ws-editor-heading .row'),book,current,loreUndo);
       root.TAStoryEditor.mount(editor.querySelector('[data-story-editor]'), {
         book, entry:current,

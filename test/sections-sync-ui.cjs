@@ -18,7 +18,7 @@ async function wait(fn,label) {
 async function open(page) {
   await win.loadFile(path.join(root,page+'.html'));
   await waitForWorkbench(run,page);
-  if(page==='prompts')await click('[data-prompts-tab="legacy"]');
+  if(page==='prompts')await run(()=>TAUI.openAddress('prompts.html?tab=legacy'));
 }
 const click=q=>run(q=>{const el=document.querySelector(q);if(!el||el.disabled||!el.getClientRects().length)throw Error('Unavailable '+q);el.click();},q);
 const edit=(q,value)=>run((q,v)=>{

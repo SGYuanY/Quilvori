@@ -192,10 +192,17 @@ suite('all-pages', async ({open, run, win, click, input, wait}) => {
           layoutChecks.memoryDarkFrame = !!(frame && getComputedStyle(frame).backgroundColor !== 'rgb(255, 255, 255)');
         }
         if (id === 'prompts') {
-          stage.querySelector('[data-prompts-tab="legacy"]').click();
-          const handle = stage.querySelector('#blocks .block .handle');
-          layoutChecks.promptHead = !!stage.querySelector('#blocks .block .qv-block-head');
-          layoutChecks.promptGrip = !!(handle && handle.querySelector('svg') && getComputedStyle(handle).writingMode === 'horizontal-tb');
+          layoutChecks.nativeShelf=!!stage.querySelector('[data-prompts-pane=native]') && !stage.querySelector('[data-prompts-tab]');
+          const lib=TAUI.state.lib,original=lib.promptPresets,selected=TAUI.state.sel.preset;
+          try{
+            lib.promptPresets=[{id:0,name:'Legacy',blocks:[{id:0,name:'Rule',role:'system',kind:'system',enabled:true,content:'Test'}]}];
+            TAUI.openAddress('prompts.html?tab=legacy');
+            const handle = stage.querySelector('#blocks .block .handle');
+            layoutChecks.promptHead = !!stage.querySelector('#blocks .block .qv-block-head');
+            layoutChecks.promptGrip = !!(handle && handle.querySelector('svg') && getComputedStyle(handle).writingMode === 'horizontal-tb');
+          }finally{
+            lib.promptPresets=original;TAUI.state.sel.preset=selected;TAUI.openAddress('prompts.html');
+          }
         }
         if (id === 'assets') {
           const card = stage.querySelector('.asset-card');
@@ -221,6 +228,7 @@ suite('all-pages', async ({open, run, win, click, input, wait}) => {
     assert.equal(result.layoutChecks.timelineSummaryLocalized, true, lang + ' story journal beat summary label is localized');
     assert.equal(result.layoutChecks.memoryDarkFrame, true, lang + ' HTML memory uses dark-aware glass preview frame');
     assert.equal(result.layoutChecks.promptHead, true, lang + ' prompt block renders single-row header');
+    assert.equal(result.layoutChecks.nativeShelf,true,lang+' opens the native preset workspace without tabs');
     assert.equal(result.layoutChecks.promptGrip, true, lang + ' prompt block drag handle uses horizontal SVG grip across all locales');
     if (lang === 'zh' && result.layoutChecks.assetCard) {
       assert.ok(['头像', '表情', '背景'].includes(result.layoutChecks.assetCard.badge), 'localized asset badge ' + JSON.stringify(result.layoutChecks.assetCard));

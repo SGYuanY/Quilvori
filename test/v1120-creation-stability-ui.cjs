@@ -92,6 +92,17 @@ suite('v1120-creation-stability',async({win,open,run,wait,click,input,download})
     win.webContents.reload();await loaded;await waitForWorkbench(run,'studio');
     await run(()=>NIJANModel.ready.then(()=>true));
   }
+  async function restorePromptSession(){
+    assert.ok(await run(()=>document.querySelector('[data-module=prompt]')===null),'fresh kits do not offer legacy prompts');
+    await run(async()=>{
+      await NIJANStudio.flushPersist();
+      const key='realmweave-studio.v2',saved=JSON.parse(sessionStorage.getItem(key));
+      saved.modules.push('prompt');
+      sessionStorage.setItem(key,JSON.stringify(saved));
+    });
+    await reload();
+    assert.ok(await run(()=>document.querySelector('[data-module=prompt]')?.checked),'resume a legacy prompt task');
+  }
   const fence=String.fromCharCode(96).repeat(3);
   const friendly=value=>'好的，这里是整理好的稿件。\n'+fence+'json\n'+JSON.stringify(value,null,2)+'\n'+fence+'\n请查收。';
   const description='灯塔守夜人说：“潮水退去，才能点亮西岸的灯。”';
@@ -116,7 +127,11 @@ suite('v1120-creation-stability',async({win,open,run,wait,click,input,download})
       NIJANStudio.selectKit();TAUI.renderStage();
     },origin,secret);
     await wait(()=>!document.querySelector('[data-boot-skip]'),'workbench ready for interaction');
-    for(const kind of ['sections','prompt','memory'])await click('[data-module='+kind+']');
+    await restorePromptSession();
+    await click('[data-module=prompt]');
+    assert.equal(await run(()=>document.querySelector('[data-module=prompt]')),null,'unchecked legacy module retires');
+    await restorePromptSession();
+    for(const kind of ['sections','memory'])await click('[data-module='+kind+']');
     assert.deepEqual(await run(()=>[...document.querySelectorAll('[data-module]:checked')].map(el=>el.dataset.module)),modules);
     await input('#ai-brief','写一位雾港守夜人。让渡船、潮汐与旧航图贯穿开场，文风简洁。');
     await click('#ai-create');
@@ -277,6 +292,7 @@ suite('v1120-creation-stability',async({win,open,run,wait,click,input,download})
         NIJANStudio.selectKit();TAUI.renderStage();
         for(const box of document.querySelectorAll('[data-module]'))if(box.checked!==kinds.includes(box.dataset.module))box.click();
       },kinds,anchor);
+      if(kinds.includes('prompt'))await restorePromptSession();
       await input('#ai-brief',anchor?'按硬锚点中的信任上限创作。':'创作海港故事。');
       if(!anchor)return;
       for(const selector of ['[data-writing-references]','[data-writing-document="0"]']){

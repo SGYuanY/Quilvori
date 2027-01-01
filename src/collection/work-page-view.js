@@ -161,6 +161,7 @@
     const review=el('button',tr('pair.title'),'btn');review.type='button';review.dataset.workPairReview='';
     review.onclick=()=>root.NIJANStudio.openPair(kind,work.id);
     const actions=el('div',null,'row');actions.append(edit,review);intro.append(actions);
+    root.TAChatPresetPanel?.mountWorkPresetControl?.(actions,{kind,id});
     header.append(cover,intro);host.append(header);
     const sections=el('div',null,'work-page-grid');host.append(sections);
     const relation=group(sections,card?'card.embedded':'workPage.usedBy');
@@ -173,6 +174,16 @@
       else relation.append(el('p',tr('不附带世界书'),'help'));
       const attach=link(tr('workPage.changeBook'),editor(kind,work.id,'book'));attach.dataset.workAttach='';relation.append(attach);
     }else relation.append(readerList(data.readers,false),bookImpact(work));
+    const presets=root.TAChatPresetPanel?.linkedPresetsFor?.(kind,id) ?? [];
+    if(presets.length){
+      const list=group(sections,'专属预设');
+      for(const preset of presets){
+        const open=authored('button',preset.name,'btn btn-small');
+        open.type='button';open.dataset.workPresetId=preset.id;
+        open.onclick=()=>root.TAChatPresetPanel.openPreset(preset.id);
+        list.append(open);
+      }
+    }
     const assets=group(sections,'workPage.expressions');
     if(pack){
       const line=link(null,editor(kind,work.id,'expressions'),'work-page-item');line.dataset.workPack=pack.id;

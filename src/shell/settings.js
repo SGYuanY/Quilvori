@@ -364,8 +364,8 @@
     const icon = (name) => root.TAWorkspace ? root.TAWorkspace.icon(name) : '';
     const commandKey = /Mac|iPhone|iPad/i.test(root.navigator?.platform || '') ? '⌘' : 'Ctrl';
     const navButton = (route) => `<button type="button" class="nav-btn" data-nav="${route.id}" data-no-translate>${icon(route.id)}<span class="nav-caption"></span></button>`;
-    const primary = ['home', 'resources', 'studio', 'characters', 'personas', 'lore','themes'];
-    const writing = ['sections', 'prompts', 'graph', 'check'];
+    const primary = ['home', 'resources', 'studio', 'characters', 'personas', 'lore', 'prompts', 'themes'];
+    const writing = ['graph', 'check'];
     app.innerHTML = `<div class="shell">
       <aside class="nav">
         <div class="brand" role="img" aria-labelledby="brand-name brand-other" data-no-translate>

@@ -3,6 +3,8 @@
   'use strict';
   const UI=root.TAUI;
   const messages={
+    "sections.customStyle":["自定义文风","Custom style","文体を指定","Свой стиль","직접 지정한 문체","สำนวนที่กำหนดเอง"],
+    "sections.replaceStyle":["改用所选文风会替换自定义文字，继续吗？","Replace your custom text with this style?","指定した文体で自分の文章を置き換えますか？","Заменить свой текст выбранным стилем?","직접 작성한 내용을 선택한 문체로 바꿀까요?","ใช้สำนวนที่เลือกแทนข้อความที่กำหนดเองไหม"],
     "sections.savePreset":["存为预设","Save as preset","プリセットとして保存","Сохранить как пресет","프리셋으로 저장","บันทึกเป็นพรีเซ็ต"],
     "sections.saveAllPresets":["一键保存全部已启用段落到预设库","Save all enabled sections to the preset library","有効な段落をすべてプリセット集に保存","Сохранить все включённые разделы в библиотеку пресетов","활성화된 모든 단락을 프리셋 라이브러리에 저장","บันทึกทุกส่วนที่เปิดใช้งานลงในคลังพรีเซ็ต"],
     "sections.openPresets":["打开预设库","Open preset library","プリセット集を開く","Открыть библиотеку пресетов","프리셋 라이브러리 열기","เปิดคลังพรีเซ็ต"],
@@ -375,6 +377,52 @@
       UI.toast(root.TAStPack.message(error),{kind:error.code==='download-cancelled'?'warning':'error',transaction});
     }
   }
+  const styleOptions=[['short','短句干脆'],['long','长描写'],['talk','对话为主'],['spare','冷一点的留白']];
+  function mountStudioStyleBar(host,busy){
+    if(!host)return;
+    const style=UI.state.lib.sections.style;
+    const toggle=document.createElement('label'),check=document.createElement('input');
+    toggle.className='check';check.type='checkbox';check.dataset.styleOn='';
+    check.checked=!!style.on;check.disabled=!!busy;
+    toggle.append(check,UI.t('文风'));
+    host.replaceChildren(toggle);
+    // Older section editors also stored hand-written text in the template slot.
+    const authoredText=()=>style.text && style.text!==template('style',style)?style.text:'';
+    const value=style.custom || authoredText();
+    const custom=document.createElement(/[\r\n]/.test(value)?'textarea':'input');
+    custom.rows=1;custom.dataset.styleCustom='';custom.dataset.noTranslate='';
+    custom.placeholder=UI.t('sections.customStyle');custom.setAttribute('aria-label',custom.placeholder);
+    custom.value=value;custom.disabled=!!busy;
+    const buttons=styleOptions.map(([key,title])=>{
+      const button=document.createElement('button');
+      button.type='button';button.className='btn btn-small';button.disabled=!!busy;
+      button.dataset.stylePreset=key;button.textContent=UI.t(title);
+      button.onclick=async()=>{
+        if(busy)return;
+        if(String(style.custom || '').trim() || authoredText()){
+          const answer=await UI.ask({title:UI.t('文风'),body:UI.t('sections.replaceStyle'),
+            actions:[{id:'cancel',label:UI.t('取消')},{id:'apply',label:UI.t(title),kind:'btn-primary'}]});
+          if(answer!=='apply' || !host.isConnected || UI.state.lib.sections.style!==style)return;
+        }
+        style.preset=key;style.text='';style.custom=custom.value='';change();
+      };
+      host.append(button);
+      return button;
+    });
+    host.append(custom);
+    function paint(){
+      for(const button of buttons)button.setAttribute('aria-pressed',String(!custom.value.trim() && button.dataset.stylePreset===style.preset));
+    }
+    function change(){paint();UI.markDirty('sections');}
+    check.onchange=()=>{if(!busy){style.on=check.checked;change();}};
+    custom.oninput=()=>{
+      if(busy)return;
+      if(!style.custom && authoredText())style.text='';
+      style.custom=custom.value;
+      change();
+    };
+    paint();
+  }
   function render(stage) {
     const lib=UI.state.lib,s=lib.sections;
     const label=key=>UI.esc(UI.t(key));
@@ -391,7 +439,7 @@
       return template(key,group,languageFor(key));
     }
     const groups={
-      style:['文风','sections.styleHelp','填入的作者注',[['short','短句干脆'],['long','长描写'],['talk','对话为主'],['spare','冷一点的留白']]],
+      style:['文风','sections.styleHelp','填入的作者注',styleOptions],
       pov:['人称和视角','sections.povHelp','填入的作者注'],
       bond:['关系边界','写成一条世界书：称呼，以及不能越过的那条线。','填入的世界书',[['stranger','陌生人'],['old','旧识'],['lover','恋人'],['foe','敌对']]],
       format:['输出格式','同时写入一条正则：把中文括号里的动作改成星号。可以在正则脚本里再改。','快捷回复'],
@@ -577,5 +625,5 @@
     });
     return {savePresets};
   }
-  root.TASections={render,syncPackage};
+  root.TASections={render,syncPackage,mountStudioStyleBar};
 })(globalThis);

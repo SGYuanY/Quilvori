@@ -4,7 +4,7 @@ const suite = require('./desktop-fixture.cjs');
 
 suite('prompt-order', async ({run,open,wait,click,input,file,download}) => {
   await open('prompts');
-  await click('[data-prompts-tab="legacy"]');
+  await run(()=>TAUI.openAddress('prompts.html?tab=legacy'));
   await run(async()=>{await TAUI.commitLibrary(TAStore.emptyLibrary());TAUI.renderStage();});
   const exported = async()=>JSON.parse((await download('#export-preset')).bytes);
   async function importFile(payload, choose) {
@@ -62,7 +62,7 @@ suite('prompt-order', async ({run,open,wait,click,input,file,download}) => {
     assert.deepEqual(await run(()=>TAUI.state.lib.promptPresets),before,'failed import preserves the entire library list');
   }
   await open('prompts');
-  await click('[data-prompts-tab="legacy"]');
+  await run(()=>TAUI.openAddress('prompts.html?tab=legacy'));
   assert.deepEqual(await run(()=>TAUI.state.lib.promptPresets),before,'presets after reopening');
   console.log('Prompt editor: native and legacy round trips, scopes, filters and rejected imports without partial saves passed.');
 });

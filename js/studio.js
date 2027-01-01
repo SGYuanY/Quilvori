@@ -2911,6 +2911,8 @@ function createStudioRenderer(ctx) {
       show();row.append(label,polish,hint);
       const tools=document.createElement('div');tools.className='row qv-authoring-tools';
       root.TAWorldBlueprintPanel.mountStudio(tools,()=>creationAuthoringOptions(s),s.busy);
+      root.TAAuthoringPresetsPanel?.mountStudioButton?.(tools,s.busy);
+      root.TASections?.mountStudioStyleBar?.(stage.querySelector('[data-studio-style]'),s.busy);
       stage.querySelector('.ai-create').prepend(tools);root.TACreationAdaptive.mount(stage,s,{generateCreation,persist,cancel,refresh});
     }
     stage.querySelector('#ai-model-details').before(row);
@@ -3019,9 +3021,9 @@ function createStudioRenderer(ctx) {
       }
       ${
         s.mode === "create"
-          ? `<div class="ai-creation-grid"><section class="paper ai-create"><label class="field"><span class="field-label">想写什么？</span><textarea id="ai-brief" data-no-translate rows="5" placeholder="人物是谁，故事在哪儿发生？写几句就行，细节可以边聊边补。">${esc(s.brief)}</textarea></label><a class="work-page-link" href="sections.html?part=style">${esc(UI().t("workPage.studioStyle"))}</a><fieldset class="ai-module-choices"><legend>这次写哪些</legend>${Object.entries(
+          ? `<div class="ai-creation-grid"><section class="paper ai-create"><label class="field"><span class="field-label">想写什么？</span><textarea id="ai-brief" data-no-translate rows="5" placeholder="人物是谁，故事在哪儿发生？写几句就行，细节可以边聊边补。">${esc(s.brief)}</textarea></label><div data-studio-style></div><fieldset class="ai-module-choices"><legend>这次写哪些</legend>${Object.entries(
               AI().MODULES,
-            )
+            ).filter(([key])=>key!=='prompt' || s.modules.includes('prompt'))
               .map(
                 ([key, label]) =>
                   `<label class="check"><input type="checkbox" data-module="${key}" ${s.modules.includes(key) ? "checked" : ""}>${esc(UI().t(label))}</label>`,
@@ -3284,6 +3286,7 @@ function createStudioRenderer(ctx) {
       };
       moduleChoices.onchange=()=>{
         s.modules=[...moduleChoices.querySelectorAll('[data-module]:checked')].map(box=>box.dataset.module);
+        moduleChoices.querySelector('[data-module=prompt]:not(:checked)')?.closest('label')?.remove();
         persist();paintModules();paintReferences();
       };
       const kit=document.createElement('button');kit.type='button';kit.className='btn btn-small';
@@ -3330,7 +3333,7 @@ function createStudioRenderer(ctx) {
     bind("#ai-create-new", "click", () => {
       flushPersist();s.project=null;s.continuing=false;s.continuationMessages=[];s.annotations={};
       delete s.continuationForm;delete s.detachedReferences;
-      s.creationBatchId = "";delete s.adaptive;
+      s.creationBatchId = "";delete s.adaptive;s.modules=s.modules.filter(key=>key!=='prompt');
       s.creationHistory = [];
       s.questions=[]; s.answers=[]; s.ideas=[];
       s.writingSelections=[];
@@ -4129,16 +4132,7 @@ function installStudio(ctx) {
     openPlaytest:(work=null)=>{
       const s=data();
       s.allowClear=false;s.mode='playtest';persist();UI().go('studio');
-      if(!work)return;
-      // Use the existing pickers so pending chat, restart confirmation,
-      // manual book choices and in-flight requests follow the same policy.
-      const kind=work.kind==='character'?'card':'book';
-      const picker=document.querySelector('[data-playtest-pick="'+kind+'"]');
-      if(!picker || root.TAStore.sameId(picker.value,work.id))return;
-      if(picker.disabled){UI().toast(UI().t('已有任务正在运行，可先打开其他栏目。'),{kind:'warning'});return;}
-      if(!root.TAStore.byId(kind==='card'?lib().characters:lib().worldBooks,work.id))return;
-      picker.value=String(work.id);
-      picker.dispatchEvent(new Event('change',{bubbles:true}));
+      if(work)root.TAPlaytestPanel?.applyJump(work);
     },
     render, openFor, openPair, openDraft, recoverWork, recoverOutput, migrateSessionDrafts, refreshSavedDrafts, flushPersist, paintConnection,
     selectKit(){const s=data();if(!s.busy){s.allowClear=false;s.mode='create';s.modules=[...root.TACreationBundle.modules];persist();}},

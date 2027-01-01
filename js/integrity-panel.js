@@ -49,22 +49,33 @@
       }
     }}});
   }
-  async function remove(collection,item,body='') {
+  async function remove(collection,item,body='',guard) {
     const ops=root.TALibraryActions;
     try {
       const planned=ops.plan(ui().state.lib,collection,item.id),token=generation;
+      const preset=collection==='chatPresets',db=root.TALibraryDB,owner=db?.identity?.();
+      const check=()=>{
+        if(token!==generation || owner!==db?.identity?.())throw new Error('资料库已变化，请重新打开。');
+        guard?.();
+      };
+      const binding=preset && db?.database?.()?await db.readChatPresetSync(item.id):null;
+      check();
       const content=element('div',undefined,'integrity-content'),name=item.name || item.scriptName || String(item.id);
       let mode,who,targets;
-      if(planned.refs.length) {
+      if(binding){
+        content.append(original(element('strong',binding.file)),element('p',tr('删除将解除本机同步基线，不删除酒馆目录中的文件。'),'help'));
+      }
+      const references=preset?[...planned.refs,...ops.linkedWorks(ui().state.lib,planned.work)]:planned.refs;
+      if(references.length) {
         content.append(element('strong',tr('引用位置')));
         const list=element('ul',undefined,'integrity-references');
-        for(const ref of planned.refs) list.append(original(element('li',ops.referenceLabel(ref,tr))));
+        for(const ref of references) list.append(original(element('li',ops.referenceLabel(ref,tr))));
         content.append(list);
         if(planned.refs.some(ref=>ref.type==='dialogueCase'))content.append(element('p',tr('dialogue.deleteWithBook'),'help'));
         if(collection==='characters') {
           const offers=planned.refs.some(r=>r.type==='speaker')?[['keep',tr('解绑并保留原说话人名称')]]:[];
           offers.push(['unlink',tr('解除关联')]);
-          targets=ui().state.lib.characters.filter(c=>c.id!==item.id);
+          targets=ui().state.lib.characters.filter(c=>!root.TAStore.sameId(c.id,item.id));
           if(targets.length)offers.push(['replace',tr('替换为其他角色')]);
           mode=select(offers,tr('处理角色引用'));mode.dataset.deleteMode='';
           const label=element('label',tr('处理角色引用'),'field');label.append(mode);content.append(label);
@@ -77,9 +88,20 @@
       const answer=await ui().ask({title:tr('删除')+' · '+name,body:[body && tr(body),tr('trash.movedHelp')].filter(Boolean).join(' '),content,
         actions:[{id:'no',label:tr('取消')},{id:'yes',label:tr('删除'),kind:'btn-danger'}]});
       if(answer!=='yes')return;
-      if(token!==generation)throw new Error('资料库已变化，请重新打开。');
+      check();
+      if(preset && db?.database?.()){
+        const latest=await db.readChatPresetSync(item.id);
+        check();
+        if(!root.TAStore.sameValue(binding,latest))throw new Error('资料库已变化，请重新打开。');
+      }
       const result=ops.remove(ui().state.lib,planned,mode?.value || 'keep',who && targets[Number(who.value)]?.id);
       await ui().commitLibrary(result.library,[],false,null,{trash:{add:result.trash}});
+      if(preset){
+        if(token!==generation || owner!==db?.identity?.())return;
+        root.TAChatPresetPanel?.removed?.(item.id);
+        if(binding)try{await db.clearChatPresetSync(item.id);}
+        catch{ui().toast(tr('同步基线清理失败，请检查本机同步设置。'),{kind:'warning'});}
+      }
       if(collection==='assets' && ui().state.sel.asset===item.id)ui().state.sel.asset=null;
       ui().renderStage();
       offerUndo(result.trash.summary,token,tr('已删除')+' · '+name,'success');
@@ -203,7 +225,12 @@
       const image=element('img',undefined,'trash-image');image.alt=work.name || tr('素材');image.src=work.dataUrl;
       return image;
     }
-    const first=work.entries?.[0],value=work.description || work.first_mes || work.dialogue || work.scenario ||
+    const stitch=root.TAChatPresetStitch;
+    const first=work.entries?.[0],value=collection==='chatPresets'
+      ? work.meta?.templateSummary?.trim() || work.prompts?.find(block=>
+          stitch && !stitch.isMarker(block) && !stitch.isSeparator(block) && block.content?.trim() &&
+          !work.meta.noSendIdentifiers.some(id=>root.TAStore.sameId(id,block.identifier)))?.content
+      : work.description || work.first_mes || work.dialogue || work.scenario ||
       first?.content || work.messages?.[0]?.mes || work.replies?.[0]?.message || work.beats?.[0]?.line || work.blocks?.[0]?.content || work.findRegex;
     if(typeof value!=='string' || !value.trim())return null;
     return original(element('p',value.length>480 ? value.slice(0,480).replace(/[\uD800-\uDBFF]$/u,'')+'…' : value,'trash-excerpt'));
@@ -554,6 +581,6 @@
     }
     stage.append(panel);
   }
-  root.TAIntegrityPanel={remove,review,alternatives,detachedCases,resetUndo,displayName,difference,openTrash,restoreTrash,
+  root.TAIntegrityPanel={remove,review,alternatives,detachedCases,resetUndo,displayName,difference,openTrash,trashExcerpt,restoreTrash,
     findDuplicateWorks,duplicateWorks};
 })(globalThis);
