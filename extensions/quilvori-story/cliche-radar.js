@@ -83,10 +83,19 @@ export function createChatRadar({ getContext, scope, host = {} }, changed = () =
     const tracker = createTracker(), prefs = preferences(), { data } = prefs;
     const whitelist = () => Object.values(data.whitelistByLang).flat();
     let messages = [], report = tracker.snapshot(), generation;
+    function observeIgnored(busy, ready = false) {
+        if (!generation?.ignored) return;
+        if (busy) generation.seenBusy = true;
+        else if (generation.seenBusy || ready) generation = undefined;
+    }
     function sync() {
         const ctx = getContext(), branchId = branch(ctx);
         const busy = isHostGenerating(ctx, host.legacy);
         if (generation?.branchId !== branchId || (generation?.ended && !busy)) generation = undefined;
+        // Neither a preview nor impersonation appends an assistant reply.
+        // A new floor can arrive before the idle flag was observed.
+        if (generation?.ignored && ctx.chat?.length > generation.floors) generation = undefined;
+        observeIgnored(busy);
         const generating = generation ? !generation.ignored : busy;
         messages = projectChat(ctx, generating, branchId);
         report = tracker.sync(messages, { branchId, customTerms: data.customTerms, ignoreQuotes: data.ignoreQuotes,
@@ -102,8 +111,21 @@ export function createChatRadar({ getContext, scope, host = {} }, changed = () =
     function start(type, _options, dryRun) {
         const ignored = type === 'impersonate' || dryRun === true;
         if (ignored && generation && !generation.ignored) return;
-        generation = { branchId: branch(getContext()), ignored };
+        const ctx = getContext();
+        if (dryRun === true && !isHostGenerating(ctx, host.legacy)) {
+            observeIgnored(false);
+            return;
+        }
+        const current = { branchId: branch(ctx), type, ignored, floors: ctx.chat?.length ?? 0 };
+        generation = current;
         sync();
+        // ST may never emit GENERATION_ENDED for these operations. Watch
+        // the host flag alone, including when it rises after the start event.
+        if (ignored) scope.setTimeout(function check() {
+            if (generation !== current) return;
+            observeIgnored(isHostGenerating(getContext(), host.legacy));
+            if (generation === current) scope.setTimeout(check, 50);
+        }, 0);
     }
     function finish() {
         // ST can clear its generating flag just after dispatching the event.
@@ -123,6 +145,9 @@ export function createChatRadar({ getContext, scope, host = {} }, changed = () =
         'MESSAGE_UPDATED', 'MESSAGE_DELETED', 'MESSAGE_SWIPED', 'MESSAGE_SWIPE_DELETED', 'MORE_MESSAGES_LOADED',
         'SETTINGS_LOADED']) scope.onBus(bus, events[name], () => { sync(); });
     scope.onBus(bus, events.GENERATION_STARTED, start);
+    scope.onBus(bus, events.IMPERSONATE_READY, () => {
+        if (generation?.type === 'impersonate') observeIgnored(isHostGenerating(getContext(), host.legacy), true);
+    });
     scope.onBus(bus, events.GENERATION_ENDED, finish);
     scope.onBus(bus, events.GENERATION_STOPPED, finish);
     scope.trackCleanup(() => {

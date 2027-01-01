@@ -19,7 +19,7 @@ const languages = ['zh', 'en', 'ja', 'ru', 'ko', 'th'];
 const eventTypes = Object.fromEntries([
     'CHAT_CHANGED', 'CHARACTER_MESSAGE_RENDERED', 'MESSAGE_RECEIVED', 'MESSAGE_EDITED', 'MESSAGE_UPDATED',
     'MESSAGE_DELETED', 'MESSAGE_SWIPED', 'MESSAGE_SWIPE_DELETED', 'MORE_MESSAGES_LOADED', 'GENERATION_STARTED',
-    'GENERATION_ENDED', 'GENERATION_STOPPED', 'SETTINGS_LOADED', 'STREAM_TOKEN_RECEIVED',
+    'GENERATION_ENDED', 'GENERATION_STOPPED', 'IMPERSONATE_READY', 'SETTINGS_LOADED', 'STREAM_TOKEN_RECEIVED',
 ].map(name => [name, name.toLowerCase()]));
 const ai = (mes, extra = {}) => ({ mes, ...extra });
 const word = '瞳孔骤缩';
@@ -168,6 +168,133 @@ test('incremental sync equals a full pass after each edit, branch, swipe, reroll
     scope.dispose();
     assert.deepEqual(bus.eventNames(), []);
     assert.deepEqual(session.report, radar.recompute([]));
+});
+
+function deferredChecks(t) {
+    const timers = new Set();
+    t.mock.method(globalThis, 'setTimeout', fn => { timers.add(fn); return fn; });
+    t.mock.method(globalThis, 'clearTimeout', fn => timers.delete(fn));
+    return { timers, tick() { for (const fn of [...timers]) if (timers.delete(fn)) fn(); } };
+}
+
+test('an idle dry run without an end event leaves the next host-only stream excluded', t => {
+    const { timers } = deferredChecks(t);
+    const { ctx, session, emit } = fixture(t, [ai(word), ai('心头一紧')]);
+    ctx.isGenerating = false;
+    assert.equal(session.sync().total, 2);
+    emit('GENERATION_STARTED', 'normal', {}, true);
+    assert.equal(session.report.total, 2);
+    assert.equal(timers.size, 0);
+    ctx.isGenerating = true;
+    ctx.chat.push(ai('就在这时'));
+    emit('CHARACTER_MESSAGE_RENDERED');
+    assert.equal(session.report.total, 2);
+    ctx.isGenerating = false;
+    assert.equal(session.sync().total, 3);
+});
+
+for (const type of ['impersonate', 'dry run']) {
+    test(type + ' clears on idle without an end or chat event, with no extra scans', t => {
+        const { timers, tick } = deferredChecks(t);
+        const { ctx, host, session, emit } = fixture(t, [ai(word), ai('心头一紧')]);
+        const scans = t.mock.method(globalThis.TATextSpans, 'scan').mock;
+        session.sync();
+        scans.resetCalls();
+        ctx.isGenerating = true;
+        emit('GENERATION_STARTED', type === 'impersonate' ? type : 'normal', {}, type === 'dry run');
+        tick();
+        emit('MESSAGE_UPDATED');
+        assert.equal(session.report.total, 2, 'both completed replies stay visible while busy');
+        const previous = session.report;
+        ctx.isGenerating = false;
+        tick();
+        assert.equal(timers.size, 0);
+        assert.equal(session.report, previous, 'flag checks must not refresh the report');
+        host.legacy.is_send_press = true;
+        assert.equal(session.sync().total, 1, 'a new flag-only continuation must hide the last floor');
+        ctx.chat.push(ai('就在这时'));
+        emit('CHARACTER_MESSAGE_RENDERED');
+        assert.equal(session.report.total, 2);
+        assert.equal(scans.callCount(), 0);
+        host.legacy.is_send_press = false;
+        assert.equal(session.sync().total, 3);
+        assert.equal(scans.callCount(), 1);
+    });
+}
+
+test('impersonation can end with only IMPERSONATE_READY before the flag was observed', t => {
+    const { timers, tick } = deferredChecks(t);
+    const { ctx, session, emit } = fixture(t, [ai(word), ai('心头一紧')]);
+    ctx.isGenerating = false;
+    emit('GENERATION_STARTED', 'impersonate', {}, false);
+    assert.equal(session.report.total, 2);
+    emit('IMPERSONATE_READY');
+    tick();
+    assert.equal(timers.size, 0);
+    ctx.isGenerating = true;
+    assert.equal(session.sync().total, 1);
+});
+
+test('an idle sync clears impersonation after a late host flag, before the next timer fires', t => {
+    const { timers, tick } = deferredChecks(t);
+    const { session, emit } = fixture(t, [ai(word), ai('心头一紧')]);
+    let generating = false;
+    install(t, 'document', { value: { body: { hasAttribute: name => name === 'data-generating' && generating } } });
+    emit('GENERATION_STARTED', 'impersonate', {}, false);
+    generating = true;
+    tick();
+    assert.equal(session.report.total, 2);
+    generating = false;
+    assert.equal(session.sync().total, 2);
+    generating = true;
+    assert.equal(session.sync().total, 1);
+    tick();
+    assert.equal(timers.size, 0);
+});
+
+test('a new assistant floor is excluded even when generation resumes between flag checks', t => {
+    const { timers, tick } = deferredChecks(t);
+    const { ctx, host, session, emit } = fixture(t, [ai(word), ai('心头一紧')]);
+    ctx.isGenerating = true;
+    emit('GENERATION_STARTED', 'impersonate', {}, false);
+    assert.equal(session.report.total, 2);
+    ctx.isGenerating = false;
+    host.legacy.is_send_press = true;
+    ctx.chat.push(ai('就在这时'));
+    emit('CHARACTER_MESSAGE_RENDERED');
+    assert.equal(session.report.total, 2);
+    tick();
+    assert.equal(timers.size, 0);
+});
+
+test('concurrent previews cannot override a regular generation and disposal cancels pending flag checks', t => {
+    const { timers, tick } = deferredChecks(t);
+    const { session, ctx, emit, scope, bus } = fixture(t, [ai(word), ai('心头一紧')]);
+    session.sync();
+    ctx.isGenerating = true;
+    emit('GENERATION_STARTED', 'impersonate', {}, false);
+    emit('GENERATION_STARTED', 'continue', {}, false);
+    emit('GENERATION_STARTED', 'normal', {}, true);
+    emit('GENERATION_STARTED', 'impersonate', {}, false);
+    emit('IMPERSONATE_READY');
+    ctx.isGenerating = false;
+    tick();
+    assert.equal(session.sync().total, 1, 'a stale check must not end the continuation');
+    ctx.isGenerating = true;
+    emit('GENERATION_ENDED');
+    tick();
+    assert.equal(session.report.total, 1);
+    ctx.isGenerating = false;
+    tick();
+    assert.equal(session.report.total, 2);
+    assert.equal(timers.size, 0);
+    ctx.isGenerating = true;
+    emit('GENERATION_STARTED', 'impersonate', {}, false);
+    tick();
+    assert.equal(timers.size, 1);
+    scope.dispose();
+    assert.equal(timers.size, 0);
+    assert.deepEqual(bus.eventNames(), []);
 });
 
 test('generation ignores half replies and token events, waits for the host flag, and keeps dry runs and impersonation intact', async t => {
@@ -646,7 +773,7 @@ async function stressRadar(key) {
 async function restartRadar(key) {
     const { runtime, ctx, hub, baseCount, check, dialog, action, settings, wand, total, label } = window;
     const active = ctx.eventSource.count();
-    check(active === baseCount + 13, 'event subscriptions');
+    check(active === baseCount + 14, 'event subscriptions');
     localStorage.setItem(key, '{');
     for (let i = 0; i < 10; i++) {
         window.detached.push(wand(), settings(), dialog(), dialog().querySelector('input'), dialog().querySelector('textarea'));
