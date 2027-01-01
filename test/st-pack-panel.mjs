@@ -18,6 +18,7 @@ test('all six companion locales cover pack review, conflicts and partial imports
     else globalThis.SillyTavern = original;
   });
   const required = ['packImport','packBrowse','packClose','packApply','packDrop','packBusy','packReading','packWriting',
+    'companionModules','owner-conflict','protocol-mismatch','cross-tab-stale','moduleUnavailable',
     'packSelected','packApplied','packTrust','packMode','packMerge','packSave','packTarget','packMergeHint','packSaveHint',
     'character','expression','world','regex','quick','preset','create','update','unchanged','size','packInvalid','stale',
     'unavailable','quick-unavailable','quick-disabled','invalid-preset','duplicate','request-failed','refresh-failed',
@@ -55,11 +56,21 @@ test('the real companion dialog reviews selections, handles only pack drops and 
     name, blocks: [{ id: 'voice-id', content: name, enabled: true }],
   })) });
   const files = new Map();
-  for (const name of ['importer.js', 'pack.js', 'pack-worker.js', 'pack-panel.js', 'strings.js']) {
+  for (const name of ['index.js', 'runtime.js', 'story-module.js', 'rules.js', 'trace.js',
+    'importer.js', 'pack.js', 'pack-worker.js', 'pack-panel.js', 'strings.js']) {
     files.set('/' + name, await readFile(new URL('../extensions/quilvori-story/' + name, import.meta.url)));
   }
+  // Serve the public module paths used by the real lazy entry, without a
+  // running ST server, credentials or access to a user profile.
+  files.set('/script.js', 'export const isGenerating=()=>true, isChatSaving=false;');
+  files.set('/user.js', 'export const getCurrentUserHandle=()=>"fixture";');
+  files.set('/extensions.js', 'export const extensionNames=["regex"];');
+  files.set('/world-info.js', 'export const worldInfoCache=new Map(),getSortedEntries=async()=>[globalThis.storyEntry];');
+  files.set('/chats.js', 'export const hasPendingFileAttachment=()=>false;');
+  files.set('/utils.js', 'export const download=()=>globalThis.exportsCount++;');
+  for (const name of ['openai', 'bookmarks', 'regex/engine']) files.set('/' + name + '.js', 'export {};');
   const server = createServer((req, res) => {
-    if (req.url === '/') res.end('<!doctype html><html lang="en"><body><div id="extensions_settings"></div></body></html>');
+    if (req.url === '/') res.end('<!doctype html><html lang="en"><body><div id="extensions_settings"></div><div id="extensionsMenu"></div></body></html>');
     else if (files.has(req.url)) res.writeHead(200, { 'Content-Type': 'text/javascript' }).end(files.get(req.url));
     else res.writeHead(404).end();
   });
@@ -93,6 +104,7 @@ test('the real companion dialog reviews selections, handles only pack drops and 
         regex_scripts:[{scriptName:'Wind',findRegex:'/wind/',disabled:true}]},globalRegexRefs:['regex_scripts:0'],
     }))});
     assert.equal(await tab.evaluate(exercisePanel, pack, characterFixtures(require('../js/st-pack')), native), true);
+    assert.equal(await tab.evaluate(exerciseCompanion, native), true);
     assert.deepEqual(tab.exceptions, []);
   } finally {
     if (tab) {
@@ -157,7 +169,7 @@ async function exercisePanel(content, fixtures, native) {
         backup: { filename: 'joy.jpg', bytes: new Uint8Array([9, 7]) } },
     ] };
   };
-  mountPackPanel(importer, () => false);
+  let disposePanel = mountPackPanel(importer, () => false);
   const picker = document.querySelector('#quilvori-pack-file');
   const transfer = names => {
     const data = new DataTransfer();
@@ -542,6 +554,192 @@ async function exercisePanel(content, fixtures, native) {
     'copy activation used the wrong receipt or repeated the POST');
   privateState();
   close();
+  importer.preview = originalPreview;
+  const injected = '#quilvori-pack-file,#quilvori-pack-settings,#quilvori-pack-wand,#quilvori-pack';
+  for (let i=0;i<10;i++) {
+    check(document.querySelectorAll(injected).length===3,'missing or duplicated controls');
+    const before=started;
+    await review(file);
+    check(started===before+1 && terminated===before,'one worker per preview');
+    const dialog=document.getElementById('quilvori-pack');
+    disposePanel();
+    disposePanel();
+    check(!dialog.open && !document.querySelector(injected) && started===terminated,'dispose leaked a worker or node');
+    check(!drop([filename]) && started===before+1,'dispose leaked the capture drop handler');
+    if(i!==9) disposePanel=mountPackPanel(importer,()=>false);
+  }
+  disposePanel=mountPackPanel(importer,()=>false);
+  check(drop([filename]),'drop before worker opens');
+  disposePanel();
+  await new Promise(resolve=>setTimeout(resolve,30));
+  check(started===terminated && !document.querySelector(injected),'late worker revived the disposed panel');
   window.fetch = original;
+  return true;
+}
+
+// Exercise the shipped entry and both default loaders together. The old
+// internal generating flag deliberately disagrees with the public context.
+async function exerciseCompanion(native) {
+  const check = (ok, why) => { if (!ok) throw Error(why); };
+  const wait = async test => {
+    for (let i=0;i<200;i++) {
+      if (test()) return;
+      await new Promise(resolve=>setTimeout(resolve,10));
+    }
+    throw Error('Companion did not settle: '+document.body.innerText);
+  };
+  const events = { APP_READY:'ready', CHAT_CHANGED:'chat', GENERATION_STARTED:'start', MESSAGE_RECEIVED:'receive',
+    USER_MESSAGE_RENDERED:'render', WORLDINFO_ENTRIES_LOADED:'lore', MESSAGE_SENT:'sent' };
+  const handlers = new Map();
+  const bus = {
+    autoFireLastArgs:new Map([['ready',[]]]),
+    on(key,fn){ if(!handlers.has(key)) handlers.set(key,new Set()); handlers.get(key).add(fn); },
+    removeListener(key,fn){ handlers.get(key)?.delete(fn); },
+    async emit(key,...args){ for (const fn of [...(handlers.get(key) ?? [])]) await fn(...args); },
+  };
+  let saves=0, settings=0, posts=0;
+  const saved=new Map();
+  const ctx = { eventTypes:events, eventSource:bus, isGenerating:()=>false, getCurrentChatId:()=>0,
+    characters:[{avatar:'Mate.png',name:'Mate'}], characterId:'0', chat:[{name:'Mate',mes:'Private chat'}],
+    chatMetadata:{}, name1:'Me', onlineStatus:'no_connection', extensionSettings:{quilvoriStory:{other:7}},
+    addOneMessage(){}, saveChat:async()=>saves++, saveSettingsDebounced:()=>settings++, getRequestHeaders:()=>({}),
+    getPresetManager:()=>({getPresetList:()=>registry,getSelectedPresetName:()=>'Current'}),
+  };
+  const registry = {presets:[{prompts:[]}],preset_names:{Current:0},settings:{prompts:[]}};
+  window.storyEntry={uid:0,world:'Book',disable:true,extensions:{quilvori_story_enabled:true,
+    quilvori_story:{version:1,speaker:'Mate',id:'gate',reveal:'Read the letter'}}};
+  window.exportsCount=0;
+  window.SillyTavern={getContext:()=>ctx};
+  const host=document.createElement('div');
+  host.innerHTML='<div id="send_form"></div><div id="chat"><div class="mes" mesid="0"><div class="extraMesButtons"></div></div></div>';
+  document.body.append(host);
+  const {companion,mountCompanion}=await import('/index.js');
+  const {label}=await import('/strings.js');
+  const query = selector=>document.querySelector(selector);
+  const choice=()=>query('[data-qs-choice]');
+  const toggle=id=>query('[data-qs-module="'+id+'"]');
+  const pack=()=>query('#quilvori-pack-file');
+  await companion.ready;
+  await wait(()=>choice() && pack() && toggle('story') && toggle('packImport'));
+  const hub=window.QuilvoriCompanionHub;
+  check(hub.getHostFacts().profileId==='fixture' && hub.getHostFacts().workId==='character:Mate.png','host facts');
+  check(!choice().disabled && choice().hasAttribute('data-no-translate'),'public generating flag or authored boundary');
+  const duplicate=mountCompanion();
+  await duplicate.ready;
+  check(duplicate.state('story').reason==='owner-conflict' && duplicate.state('packImport').reason==='owner-conflict',
+    'two active owners');
+  check(document.querySelectorAll('#quilvori-module-settings').length===1 && document.querySelectorAll('[data-qs-trace]').length===1,
+    'duplicate display');
+  toggle('story').click();
+  await new Promise(resolve=>setTimeout(resolve,0));
+  check(!choice() && !duplicate.state('story').enabled,'duplicate took over a disabled feature');
+  toggle('story').click();
+  await wait(()=>choice());
+  duplicate.dispose();
+  for (let i=0;i<10;i++) {
+    toggle('story').click();
+    check(!choice() && !query('.quilvori-story-tool') && !query('#quilvori-story-actions') && pack(),'story disposal');
+    toggle('story').click();
+    await wait(()=>choice());
+  }
+  check(ctx.extensionSettings.quilvoriStory.modules.story && ctx.extensionSettings.quilvoriStory.other===7 && settings===22,
+    'module preference or unrelated fields');
+  const right={profileId:'fixture',workId:'character:Mate.png',featureId:'story',right:'write'};
+  await companion.disableModule('story');
+  const external=hub.acquire(right);
+  await companion.enableModule('story');
+  check(choice()?.disabled && query('[data-qs-replay]').disabled && !query('[data-qs-trace]').disabled &&
+    query('#quilvori-module-settings').textContent.includes(label('owner-conflict')), 'missing read-only indication');
+  query('[data-qs-trace]').click();
+  await wait(()=>window.exportsCount===1);
+  check(!saves,'viewing a trace must not save');
+  hub.release(external);
+  await wait(()=>choice() && !choice().disabled);
+  choice().click();
+  await wait(()=>saves===1);
+  check(ctx.chat.length===2 && ctx.chat[1].extra.quilvori_story_event.ruleId==='gate','single story choice');
+  await bus.emit('lore',{globalLore:[window.storyEntry]});
+  check(!window.storyEntry.disable,'story gate did not open');
+  const recordKeys = ()=>Object.keys(localStorage).filter(k=>k.startsWith('quilvori.companion.rev.'));
+  check(recordKeys().length===1 && JSON.parse(localStorage.getItem(recordKeys()[0])).rev===1,'story revision');
+  ctx.groupId=0;
+  await bus.emit('chat');
+  check(!choice() && !query('.quilvori-story-tool') && pack() && hub.getHostFacts().workId==='group:0','group routing');
+  const originalFetch=window.fetch;
+  window.fetch=async (url,options)=>{
+    if(url==='/api/settings/get')return Response.json({openai_setting_names:[...saved.keys()],openai_settings:[...saved.values()]});
+    check(url==='/api/presets/save','unexpected network action');
+    posts++;
+    const {name,preset}=JSON.parse(options.body);
+    saved.set(name,preset);
+    return Response.json({name});
+  };
+  const first=JSON.parse(native);
+  first.chatPresets=first.chatPresets.slice(0,1);
+  const data=new DataTransfer();
+  data.items.add(new File([JSON.stringify(first)],'Fixture.quilvori-st.json'));
+  const drop=()=>document.body.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:data}));
+  check(!drop(),'pack unavailable in a group');
+  const apply=()=>query('#quilvori-pack footer button:last-child');
+  await wait(()=>apply() && !apply().hidden);
+  apply().click();
+  await wait(()=>query('#quilvori-pack [data-state=packApplied]'));
+  check(posts===1 && recordKeys().length===2,'missing or duplicate pack write');
+  query('#quilvori-pack footer button').click();
+  check(!drop(),'second review');
+  await wait(()=>apply() && !apply().hidden);
+  const {createOwnershipHub}=await import('/runtime.js');
+  const other=createOwnershipHub({window:null});
+  const remote=other.acquire({...right,workId:'group:0',featureId:'pack-import'});
+  other.commitWriteVersion(remote);
+  apply().click(); // The storage event has not yet arrived.
+  check(posts===1 && !pack() && !query('#quilvori-pack') && companion.state('packImport').reason==='cross-tab-stale',
+    'stale pack write or residual UI');
+  check(query('#quilvori-module-settings').textContent.includes(label('cross-tab-stale')),'stale warning');
+  other.dispose();
+  toggle('packImport').click();
+  check(!pack() && drop(),'drop retained by disabled module');
+  companion.dispose();
+  companion.mount();
+  await companion.ready;
+  check(!toggle('packImport').checked && !pack(),'persisted module switch ignored');
+  toggle('packImport').click();
+  await wait(()=>pack());
+  check(!drop(),'re-enabled pack unavailable');
+  companion.dispose();
+  check(!query('#quilvori-module-settings') && !query('#quilvori-pack') && !pack() && drop(),'shell residue');
+  const {worldInfoCache}=await import('/world-info.js');
+  let finishWorldSave,refreshes=0;
+  ctx.updateWorldInfoList=()=>refreshes++;
+  window.fetch=async url=>{
+    if(url==='/api/worldinfo/list')return Response.json([]);
+    check(url==='/api/worldinfo/edit','unexpected world request');
+    return new Promise(resolve=>{finishWorldSave=()=>resolve(Response.json({ok:true}));});
+  };
+  const world={format:TAStPack.format,worldBooks:[{name:'Harbor',data:{entries:{0:{uid:0,content:'test'}}}}]};
+  data.items.clear();
+  data.items.add(new File([JSON.stringify(world)],'World.quilvori-st.json'));
+  await companion.mount();
+  check(!drop(),'world review');
+  await wait(()=>apply() && !apply().hidden);
+  const pending=apply().onclick();
+  await wait(()=>finishWorldSave);
+  companion.dispose();
+  finishWorldSave();
+  await pending;
+  check(worldInfoCache.size===0 && !refreshes && !query('#quilvori-pack'),'late response updated the disposed host');
+  ctx.extensionSettings.quilvoriStory.modules={story:false,packImport:false};
+  const a=mountCompanion(), b=mountCompanion();
+  await Promise.all([a.ready,b.ready]);
+  a.dispose();
+  await new Promise(resolve=>setTimeout(resolve,0));
+  check(toggle('story') && !toggle('story').checked && !toggle('packImport').checked && !pack(),'settings takeover');
+  b.dispose();
+  check(!query('#quilvori-module-settings'),'retained settings after takeover');
+  check(hub.activeLeases===0 && [...handlers.values()].every(set=>!set.size),'lease or bus residue');
+  for(const key of recordKeys())check(!/Private chat|Mate.png|Read the letter|PRIVATE_BODY/.test(key+localStorage.getItem(key)),
+    'unexpected private data in a revision');
+  window.fetch=originalFetch;
+  host.remove();
   return true;
 }

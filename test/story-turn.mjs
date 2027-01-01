@@ -71,9 +71,10 @@ test('offline extension download contains the exact companion source, shared rul
   let zip;
   TAStoryKit.download({downloadBlob:(name,blob)=>{assert.equal(name,'Quilvori-ST-story.zip');zip=blob;},showExport(){},t:key=>key});
   const contents=unzipSync(new Uint8Array(await zip.arrayBuffer()));
-  const names=['manifest.json','index.js','trace.js','strings.js','pack.js','pack-worker.js','importer.js','pack-panel.js','style.css','rules.js','text-analysis.js','LICENSE'];
+  const names=['manifest.json','index.js','runtime.js','story-module.js','trace.js','strings.js','pack.js','pack-worker.js','importer.js','pack-panel.js','style.css','rules.js','text-analysis.js','LICENSE'];
   const manifest=JSON.parse(new TextDecoder().decode(contents['quilvori-story/manifest.json']));
   assert.equal(manifest.version,QUILVORI_VERSION);
+  assert.equal(manifest.js,'index.js');
   assert.deepEqual(Object.keys(contents).sort(),names.map(file=>'quilvori-story/'+file).sort());
   for(const file of names){
     const url=new URL(file==='LICENSE'?'../LICENSE':'../extensions/quilvori-story/'+file,import.meta.url);

@@ -38,7 +38,15 @@
   outline-offset: 2px;
 }
 
-#quilvori-pack-settings, #quilvori-pack-wand, #quilvori-pack {
+#quilvori-module-settings label {
+  display: flex;
+  gap: .5em;
+  align-items: center;
+  padding-block: .35em;
+  cursor: pointer;
+}
+#quilvori-module-settings small { color: var(--SmartThemeQuoteColor); }
+#quilvori-module-settings, #quilvori-pack-settings, #quilvori-pack-wand, #quilvori-pack {
   overflow-wrap: anywhere;
 }
 #quilvori-pack-wand { max-width: min(22em, 88vw); }

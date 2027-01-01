@@ -1,4 +1,5 @@
 import { label } from './strings.js';
+import { createScope } from './runtime.js';
 
 function node(tag, text, className) {
     const el = document.createElement(tag);
@@ -63,12 +64,13 @@ function button(key, handler) {
     el.onclick = handler;
     return el;
 }
-function downloadOriginal({ filename, bytes }) {
+function downloadOriginal({ filename, bytes }, scope) {
     const file = node('a');
     file.href = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
     file.download = filename;
     file.click();
-    setTimeout(() => URL.revokeObjectURL(file.href), 1000);
+    const revoke = scope.trackCleanup(() => URL.revokeObjectURL(file.href));
+    scope.setTimeout(revoke, 1000);
 }
 
 function issue(error) {
@@ -85,7 +87,7 @@ function warning(item) {
     return item.warning === 'quick-unavailable' ? 'quick-disabled' : item.warning;
 }
 
-async function showPack(file, importer, isBusy) {
+async function showPack(file, importer, isBusy, { scope, canWrite, commitWrite }) {
     const existing = document.getElementById('quilvori-pack');
     if (existing?.open) return;
     existing?.remove();
@@ -105,12 +107,14 @@ async function showPack(file, importer, isBusy) {
         if (ticket) importer.dispose(ticket);
         ticket = null;
     }
-    function dismiss() {
+    const open = () => !lifetime.signal.aborted && dialog.open;
+    const dismiss = scope.trackCleanup(() => {
         lifetime.abort();
         release();
+        if (dialog.open) dialog.close();
         dialog.remove();
-    }
-    const close = button('packClose', () => { dialog.close(); dismiss(); });
+    });
+    const close = button('packClose', dismiss);
     const apply = button('packApply', applySelected);
     apply.hidden = true;
     footer.append(close, apply);
@@ -125,8 +129,9 @@ async function showPack(file, importer, isBusy) {
         if (isBusy()) { status.textContent = label('packBusy'); return; }
         if (file.size > globalThis.TAStPack.maxBytes) { status.textContent = label('size'); return; }
         ticket = await importer.open(file, lifetime.signal);
-        if (!dialog.open) { release(); return; }
+        if (!open()) { release(); return; }
     } catch (error) {
+        if (!open()) return;
         status.textContent = label(['size', 'duplicate', 'upgrade-required'].includes(error.code) ? error.code : 'packInvalid');
         return;
     }
@@ -211,6 +216,7 @@ async function showPack(file, importer, isBusy) {
     }
 
     async function preview() {
+        if (!open()) return;
         apply.hidden = true;
         controls.disabled = true;
         mode.disabled = target.disabled = false;
@@ -225,8 +231,9 @@ async function showPack(file, importer, isBusy) {
             // A retry always reopens the immutable File after the previous
             // worker was terminated. Never resume a partially consumed ticket.
             ticket ??= await importer.open(file, lifetime.signal);
+            if (!open()) { release(); return; }
             plan = await importer.preview(ticket, { mode: mode.value || 'standalone', target: target.value });
-            if (!dialog.open) return;
+            if (!open()) return;
             for (const item of plan.items) {
                 const native = item.type === 'chatPreset' && !item.error;
                 const row = node(native ? 'div' : 'label', undefined, 'qs-pack-row');
@@ -260,9 +267,9 @@ async function showPack(file, importer, isBusy) {
             count();
         } catch (error) {
             release();
-            status.replaceChildren(issue(error));
+            if (open()) status.replaceChildren(issue(error));
         } finally {
-            controls.disabled = false;
+            if (open()) controls.disabled = false;
         }
     }
 
@@ -270,22 +277,26 @@ async function showPack(file, importer, isBusy) {
         const feedback = node('div');
         feedback.setAttribute('aria-live', 'polite');
         const activate = button('packActivate', async () => {
-            if (activate.disabled || controls.disabled || plan !== savedPlan) return;
+            if (!open() || activate.disabled || controls.disabled || plan !== savedPlan || !canWrite()) return;
             const retry = status.querySelector('button');
             if (retry) retry.disabled = true;
             controls.disabled = close.disabled = activate.disabled = true;
             feedback.textContent = label('packActivating');
             try {
                 await importer.activatePreset(savedPlan, key);
+                if (!open() || !commitWrite()) return;
                 state.dataset.state = 'packActivated';
                 state.textContent = label('packActivated');
                 feedback.textContent = '';
             } catch (error) {
+                if (!open()) return;
                 feedback.replaceChildren(issue({ code: error.code }));
                 activate.disabled = ['stale', 'activate-unverified'].includes(error.code);
             } finally {
-                controls.disabled = close.disabled = false;
-                if (retry) retry.disabled = false;
+                if (open()) {
+                    controls.disabled = close.disabled = false;
+                    if (retry) retry.disabled = false;
+                }
             }
         });
         detail.append(activate, feedback);
@@ -316,23 +327,26 @@ async function showPack(file, importer, isBusy) {
     }
 
     async function applySelected() {
-        if (apply.disabled || apply.hidden || !selected.size) return;
+        if (!open() || apply.disabled || apply.hidden || !selected.size || !canWrite()) return;
         if (isBusy()) { status.textContent = label('busy-skipped') + ' · ' + selected.size; return; }
         close.disabled = controls.disabled = apply.disabled = true;
         status.textContent = label('packWriting');
         let refreshSprites, quickEnabled;
         try {
             const result = await importer.apply(plan, new Set(selected), ({ applied, pending, name }) => {
+                if (!open()) return;
                 status.replaceChildren(label('packApplied') + ' · ' + applied,
                     issue({ name, code: 'packPending', message: String(pending) }));
             }, (rows, flags) => {
+                if (!open()) return;
                 ({ refreshSprites, quickEnabled } = flags);
                 showResults(rows);
             });
+            if (!open() || (result.applied && !commitWrite())) return;
             status.replaceChildren(label('packApplied') + ' · ' + result.applied, ...result.errors.map(issue));
             for (const { backup, name } of result.errors) {
                 if (!backup) continue;
-                const save = button('packDownload', () => downloadOriginal(backup));
+                const save = button('packDownload', () => { if (open()) downloadOriginal(backup, scope); });
                 save.append(' · ', authored(backup.filename));
                 const recovery = node('div', undefined, 'qs-pack-issue');
                 recovery.append(authored(name), save);
@@ -350,63 +364,98 @@ async function showPack(file, importer, isBusy) {
             }
             for (const code of notices) status.append(issue({ code }));
         } catch (error) {
-            status.replaceChildren(issue(error));
+            if (open()) status.replaceChildren(issue(error));
         } finally {
             // A partial write invalidates the preview. Keep warnings in view and
             // never submit the old selection again, even on a delayed double tap.
             release();
-            apply.hidden = true;
-            close.disabled = false;
-            status.scrollIntoView({ block: 'nearest' });
-            close.focus();
+            if (open()) {
+                apply.hidden = true;
+                close.disabled = false;
+                status.scrollIntoView({ block: 'nearest' });
+                close.focus();
+            }
         }
     }
 }
 
-export function mountPackPanel(importer, isBusy) {
-    if (document.getElementById('quilvori-pack-file')) return;
-    const picker = node('input');
+function drawer(scope, id, title) {
+    const settings = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
+    if (!settings || document.getElementById(id)) return;
+    const container = scope.trackNode(node('div', undefined, 'inline-drawer'));
+    container.id = id;
+    const header = node('div', undefined, 'inline-drawer-toggle inline-drawer-header');
+    const icon = node('div', undefined, 'inline-drawer-icon fa-solid fa-circle-chevron-down down');
+    icon.setAttribute('aria-label', label(title));
+    header.append(node('b', label(title)), icon);
+    const content = node('div', undefined, 'inline-drawer-content');
+    container.append(header, content);
+    settings.append(container);
+    return content;
+}
+
+// This drawer belongs to the shell so both features can be turned back on.
+export function mountModuleSettings(runtime) {
+    if (!globalThis.document) return;
+    const scope = createScope();
+    const content = drawer(scope, 'quilvori-module-settings', 'companionModules');
+    if (!content) return;
+    for (const [id, title] of [['story', 'choices'], ['packImport', 'packImport']]) {
+        const line = node('label'), check = node('input'), status = node('small');
+        check.type = 'checkbox';
+        check.dataset.qsModule = id;
+        status.setAttribute('role', 'status');
+        const update = () => {
+            const { enabled, reason } = runtime.state(id);
+            check.checked = enabled;
+            status.textContent = reason ? label(reason) : '';
+            status.hidden = !reason;
+        };
+        scope.onDom(check, 'change', () => runtime.toggleModule(id, check.checked));
+        scope.trackCleanup(runtime.subscribe(update));
+        line.append(check, label(title));
+        content.append(line, status);
+        update();
+    }
+    return scope.dispose;
+}
+
+export function mountPackPanel(importer, isBusy, { scope = createScope(), canWrite = () => true, commitWrite = () => true } = {}) {
+    if (!scope.isActive() || document.getElementById('quilvori-pack-file')) return () => {};
+    const picker = scope.trackNode(node('input'));
     picker.id = 'quilvori-pack-file';
     picker.hidden = true;
     picker.type = 'file';
     picker.accept = '.quilvori-st.json,application/json';
     document.body.append(picker);
-    picker.onchange = () => {
+    const show = file => showPack(file, importer, isBusy, { scope, canWrite, commitWrite });
+    scope.onDom(picker, 'change', () => {
         const file = picker.files[0];
         picker.value = '';
-        if (file) showPack(file, importer, isBusy);
-    };
+        if (file && canWrite()) return show(file);
+    });
     // ST normally treats dropped JSON files as characters. Intercept only a
     // single Quilvori pack and leave its other drop targets alone.
-    document.addEventListener('drop', event => {
+    scope.onDom(document, 'drop', event => {
         const files = event.dataTransfer?.files;
         if (files?.length !== 1 || !files[0].name.toLowerCase().endsWith('.quilvori-st.json')) return;
         event.preventDefault();
         event.stopPropagation();
         document.body.classList.remove('dragover');
-        showPack(files[0], importer, isBusy);
+        if (canWrite()) return show(files[0]);
     }, true);
 
-    const settings = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
-    if (settings) {
-        const drawer = node('div', undefined, 'inline-drawer');
-        drawer.id = 'quilvori-pack-settings';
-        const header = node('div', undefined, 'inline-drawer-toggle inline-drawer-header');
-        const icon = node('div', undefined, 'inline-drawer-icon fa-solid fa-circle-chevron-down down');
-        icon.setAttribute('aria-label', label('packImport'));
-        header.append(node('b', label('packImport')), icon);
-        const content = node('div', undefined, 'inline-drawer-content');
-        content.append(node('p', label('packDrop')), button('packBrowse', () => picker.click()));
-        drawer.append(header, content);
-        settings.append(drawer);
-    }
+    const content = drawer(scope, 'quilvori-pack-settings', 'packImport');
+    const browse = scope.guard(() => { if (canWrite()) picker.click(); });
+    content?.append(node('p', label('packDrop')), button('packBrowse', browse));
     const menu = document.getElementById('extensionsMenu');
     if (menu) {
-        const entry = node('div', undefined, 'list-group-item flex-container flexGap5');
+        const entry = scope.trackNode(node('div', undefined, 'list-group-item flex-container flexGap5'));
         entry.id = 'quilvori-pack-wand';
         entry.setAttribute('role', 'button');
         entry.append(node('i', undefined, 'fa-solid fa-file-import extensionsMenuExtensionButton'), node('span', label('packImport')));
-        entry.onclick = () => picker.click();
+        scope.onDom(entry, 'click', browse);
         menu.append(entry);
     }
+    return scope.dispose;
 }
