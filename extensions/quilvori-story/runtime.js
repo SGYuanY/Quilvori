@@ -173,13 +173,16 @@ export function createOwnershipHub(options = {}) {
             const raw = storage?.getItem(key);
             if (raw == null) return { rev: 0, protocolVersion: 0 };
             const record = JSON.parse(raw);
-            if (Number.isSafeInteger(record?.rev) && record.rev >= 0 && Number.isSafeInteger(record.protocolVersion)) return record;
+            if (Number.isSafeInteger(record?.rev) && record.rev >= 1 &&
+                Number.isSafeInteger(record.protocolVersion) && record.protocolVersion >= 1 &&
+                typeof record.tabId === 'string' && record.tabId.length > 0) return record;
         } catch { /* Do not overwrite an unreadable revision. */ }
         return null;
     }
     function check(slot, record) {
         if (record?.protocolVersion > slot.lease.protocolVersion) return 'protocol-mismatch';
-        if (!record || record.rev > slot.rev || (record.rev === slot.rev && record.tabId !== slot.tabId)) return 'cross-tab-stale';
+        // Clearing storage can restart the sequence below our last revision.
+        if (!record || record.rev !== slot.rev || record.tabId !== slot.tabId) return 'cross-tab-stale';
         return 'granted';
     }
     function invalidate(slot, reason) {
@@ -246,7 +249,7 @@ export function createOwnershipHub(options = {}) {
         slot.tabId = tabId;
         return 'granted';
     }
-    return Object.freeze({
+    const hub = Object.freeze({
         protocolVersion, acquire, release, verifyWriteVersion, commitWriteVersion,
         getHostFacts: () => hostFacts(getContext(), options),
         get activeLeases() { return leases.size; },
@@ -254,10 +257,13 @@ export function createOwnershipHub(options = {}) {
         dispose() {
             closed = true;
             watch?.dispose();
+            watch = null;
             leases.clear();
             subscribers.clear();
+            if (globalThis.QuilvoriCompanionHub === hub) delete globalThis.QuilvoriCompanionHub;
         },
     });
+    return hub;
 }
 
 export function sharedHub(options) {
@@ -281,10 +287,16 @@ export function createRuntime(options = {}) {
     function publish() {
         for (const fn of listeners) fn();
     }
-    function stop(id) {
-        const slot = slots.get(id);
+    function trackReady(task) {
+        ready = Promise.all([ready, task]).then(noop);
+    }
+    function schedule(fn) {
+        // Include renegotiations in ready even before their microtask runs.
+        trackReady(Promise.resolve().then(root.guard(fn)));
+    }
+    function stop(id, slot = slots.get(id)) {
         if (!slot) return;
-        slots.delete(id);
+        if (slots.get(id) === slot) slots.delete(id);
         slot.scope.dispose();
         hub.release(slot.write);
         hub.release(slot.display);
@@ -293,13 +305,19 @@ export function createRuntime(options = {}) {
         const next = identity(getContext(), host);
         return current?.profileId === next.profileId && current?.workId === next.workId;
     }
-    async function start(id) {
+    function start(id) {
         const definition = modules[id];
         if (!root?.isActive() || !current || !enabled(id) || slots.has(id) || definition.supports?.(current) === false) return;
-        const claim = { ...current, ownerId, protocolVersion, featureId: definition.featureId ?? id };
         const scope = createScope();
+        // An import cannot be aborted. A stopped generation must not hold up
+        // readiness of its replacement while the old import is still pending.
+        const cancelled = new Promise(resolve => scope.trackCleanup(resolve));
+        return Promise.race([mountFeature(id, definition, scope), cancelled]);
+    }
+    async function mountFeature(id, definition, scope) {
+        const claim = { ...current, ownerId, protocolVersion, featureId: definition.featureId ?? id };
         const display = hub.acquire({ ...claim, right: 'display' });
-        const slot = { scope, display, claim, status: 'loading' };
+        const slot = { scope, display, status: 'loading' };
         slots.set(id, slot);
         if (display.status !== 'granted') {
             slot.status = 'read-only';
@@ -313,13 +331,21 @@ export function createRuntime(options = {}) {
         const active = () => scope.isActive() && sameWork();
         const canWrite = () => active() && !readOnly && hub.verifyWriteVersion(write) === 'granted';
         const commitWrite = () => active() && !readOnly && hub.commitWriteVersion(write) === 'granted';
+        function keepMount() {
+            if (!scope.isActive()) return false;
+            if (sameWork()) return true;
+            // ST may have changed the context before dispatching CHAT_CHANGED.
+            stop(id, slot);
+            publish();
+            return false;
+        }
         try {
             const mount = definition.load ? await definition.load(host) : definition.mount;
-            if (!active()) return;
+            if (!keepMount()) return;
             const mounted = mount({ scope, getContext, host, hub, readOnly, canWrite, commitWrite, active });
             const cleanup = mounted?.then ? await mounted : mounted;
             if (typeof cleanup === 'function') scope.trackCleanup(cleanup);
-            if (!active()) return;
+            if (!keepMount()) return;
             slot.status = readOnly ? 'read-only' : 'granted';
         } catch {
             if (!scope.isActive()) return;
@@ -335,7 +361,7 @@ export function createRuntime(options = {}) {
         if (sameWork()) {
             // ST can reload extension settings without a change of work.
             for (const id of [...slots.keys()]) if (!enabled(id)) stop(id);
-            ready = Promise.all(Object.keys(modules).map(start));
+            trackReady(Promise.all(Object.keys(modules).map(start)));
             publish();
             return ready;
         }
@@ -353,25 +379,29 @@ export function createRuntime(options = {}) {
     }
     function onChange(change) {
         if (change.profileId !== current?.profileId) return;
-        if (change.featureId === 'companion-settings' && change.reason === 'released' && !drawer) {
-            queueMicrotask(root.guard(() => {
+        if (change.featureId === 'companion-settings' && change.reason === 'released' && !drawer && options.mountSettings) {
+            schedule(() => {
                 mountSettings();
-                if (drawer) ready = Promise.all(Object.keys(modules).map(start));
-            }));
+                if (drawer) return Promise.all(Object.keys(modules).map(start));
+            });
         }
         if (change.workId !== current.workId) return;
-        for (const [id, slot] of slots) {
-            if (change.featureId !== slot.claim.featureId || slot.status === 'unavailable') continue;
+        const work = current;
+        for (const [id, definition] of Object.entries(modules)) {
+            if (change.featureId !== (definition.featureId ?? id)) continue;
+            const slot = slots.get(id);
             if (change.reason === 'released') {
-                // Only the blocked right needs renegotiation. Wait for the
-                // outgoing owner to finish releasing both rights and its UI.
-                if (slot[change.right]?.status !== 'read-only') continue;
-                queueMicrotask(root.guard(() => {
-                    if (slots.get(id) !== slot) return;
-                    stop(id);
-                    ready = start(id);
-                }));
-            } else if (change.right === 'write' && slot.write?.status === 'granted') {
+                // A shared setting may have been switched off and back on by
+                // another installation, leaving this standby without a slot.
+                if (slot) {
+                    if (slot.status === 'unavailable' || slot[change.right]?.status !== 'read-only') continue;
+                } else if (!enabled(id) || definition.supports?.(work) === false) continue;
+                schedule(() => {
+                    if (current !== work || slots.get(id) !== slot || !sameWork()) return;
+                    if (slot) stop(id);
+                    return start(id);
+                });
+            } else if (change.right === 'write' && slot?.write?.status === 'granted') {
                 // Keep this stale lease until an explicit re-enable or work
                 // change. Re-acquiring here would silently accept a new rev.
                 slot.status = 'read-only';
@@ -431,7 +461,7 @@ export function createRuntime(options = {}) {
             settings = config.modules ??= {};
         }
         settings[id] = value;
-        if (value) ready = start(id);
+        if (value) trackReady(start(id));
         else stop(id);
         publish();
         if (options.saveModuleSettings) options.saveModuleSettings(settings);

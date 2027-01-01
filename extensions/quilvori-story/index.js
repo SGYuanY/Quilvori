@@ -3,7 +3,9 @@ import { mountModuleSettings, mountPackPanel } from './pack-panel.js';
 
 async function loadHost() {
     const [legacy, user, extensions] = await Promise.all([
-        import('../../../../script.js'), import('../../../user.js'), import('../../../extensions.js'),
+        import('../../../../script.js').catch(() => ({})),
+        import('../../../user.js').catch(() => ({})),
+        import('../../../extensions.js').catch(() => ({})),
     ]);
     return { legacy, getProfileId: () => user.getCurrentUserHandle?.(), getExtensionNames: () => extensions.extensionNames };
 }

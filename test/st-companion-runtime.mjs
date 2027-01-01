@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter, getEventListeners } from 'node:events';
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { companion, mountCompanion } from '../extensions/quilvori-story/index.js';
 import { createOwnershipHub, createRuntime, createScope, isHostGenerating, isHostSaving, PROTOCOL_VERSION,
     sharedHub, whenAppReady, workScope } from '../extensions/quilvori-story/runtime.js';
@@ -61,6 +65,42 @@ test('the single entry point can be imported outside ST without starting anythin
     assert.equal(companion, null);
     assert.equal(globalThis.QuilvoriCompanionHub, undefined);
     assert.equal(PROTOCOL_VERSION, 1);
+});
+
+test('missing optional ST modules leave the public context and companion features available', async t => {
+    const { bus, ctx, storage, getContext } = fixture(t);
+    install(t, 'QuilvoriCompanionHub', undefined);
+    install(t, 'localStorage', storage);
+    // Keep the entry's relative ST imports inside an isolated mock installation.
+    const root = await mkdtemp(path.join(tmpdir(), 'quilvori-host-'));
+    t.after(() => {
+        assert.equal(path.dirname(path.resolve(root)), path.resolve(tmpdir()));
+        assert.match(path.basename(root), /^quilvori-host-/);
+        return rm(root, { recursive: true, force: true, maxRetries: 4 });
+    });
+    const dir = path.join(root, 'scripts', 'extensions', 'third-party', 'quilvori-story');
+    await mkdir(dir, { recursive: true });
+    for (const file of ['index.js', 'runtime.js', 'pack-panel.js', 'strings.js']) {
+        await copyFile(new URL('../extensions/quilvori-story/' + file, import.meta.url), path.join(dir, file));
+    }
+    await writeFile(path.join(root, 'script.js'), 'export const isChatSaving = true;');
+    const entry = await import(pathToFileURL(path.join(dir, 'index.js')));
+    await bus.fire(eventTypes.APP_READY);
+    Object.assign(ctx, { isGenerating: true, extensionNames: ['public'] });
+    const mounted = [];
+    const runtime = entry.mountCompanion({ getContext, mountSettings: null, loaders: {
+        story: async () => () => { mounted.push('story'); },
+        packImport: async () => () => { mounted.push('pack'); },
+    } });
+    await runtime.ready;
+    const hub = globalThis.QuilvoriCompanionHub;
+    t.after(() => { runtime.dispose(); hub.dispose(); });
+    const facts = hub.getHostFacts();
+    assert.equal(facts.profileId, ctx.profileId);
+    assert.equal(facts.isGenerating, true);
+    assert.equal(facts.isChatSaving, true, 'one missing helper must not discard other exports');
+    assert.deepEqual(facts.installedExtensions, ['public']);
+    assert.deepEqual(mounted.sort(), ['pack', 'story']);
 });
 
 test('scopes honor listener priority, drop delayed results and release everything despite failing cleanups', async t => {
@@ -205,6 +245,75 @@ test('two tabs verify before each commit, block stale and incompatible leases an
     a.dispose();
     b.dispose();
     assert.equal(getEventListeners(target, 'storage').length + getEventListeners(bWindow, 'storage').length, 0);
+});
+
+for (const change of ['clear', 'same-tab rollback', 'restart', 'same revision from another tab']) {
+    test('a writer cannot overwrite storage after ' + change, t => {
+        const { hub, storage, target } = fixture(t);
+        const lease = hub.acquire(first);
+        assert.equal(hub.commitWriteVersion(lease), 'granted');
+        const [[key, original]] = storage;
+        assert.equal(hub.commitWriteVersion(lease), 'granted');
+        storage.clear();
+        if (change === 'clear') {
+            const reasons = [];
+            hub.subscribe(event => reasons.push(event.reason));
+            storage.notify(target, null);
+            assert.deepEqual(reasons, ['cross-tab-stale']);
+        } else if (change === 'same-tab rollback') storage.setItem(key, original);
+        else {
+            // No storage event arrived before the original tab tries to write.
+            const other = createOwnershipHub({ storage, window: null, tabId: 'tab-b' });
+            const fresh = other.acquire(first);
+            assert.equal(other.commitWriteVersion(fresh), 'granted');
+            if (change !== 'restart') assert.equal(other.commitWriteVersion(fresh), 'granted');
+            other.dispose();
+        }
+        const before = storage.getItem(key);
+        assert.equal(hub.verifyWriteVersion(lease), 'cross-tab-stale');
+        assert.equal(hub.commitWriteVersion(lease), 'cross-tab-stale');
+        assert.equal(storage.getItem(key), before);
+        hub.dispose();
+    });
+}
+
+test('only a missing record can initialize a revision and a newer protocol takes precedence over rollback', t => {
+    const { storage, hub } = fixture(t);
+    const lease = hub.acquire(first);
+    hub.commitWriteVersion(lease);
+    hub.commitWriteVersion(lease);
+    const [key] = storage.keys();
+    const record = { rev: 1, protocolVersion: 1, tabId: 'tab-b' };
+    storage.setItem(key, JSON.stringify({ ...record, protocolVersion: 2 }));
+    assert.equal(hub.verifyWriteVersion(lease), 'protocol-mismatch');
+    hub.release(lease);
+    for (const fields of [{ rev: 0 }, { rev: -1 }, { rev: 1.5 }, { protocolVersion: 0 }, { protocolVersion: -1 },
+        { protocolVersion: 1.5 }, { tabId: undefined }, { tabId: '' }, { tabId: 0 }]) {
+        const raw = JSON.stringify({ ...record, ...fields });
+        storage.setItem(key, raw);
+        assert.deepEqual(hub.acquire(first), { status: 'read-only', reason: 'cross-tab-stale' }, raw);
+        assert.equal(storage.getItem(key), raw);
+    }
+    assert.equal(hub.activeLeases, 0);
+});
+
+test('disposing the shared hub detaches its watcher and allows a new hub to take over', t => {
+    const { storage, target } = fixture(t);
+    install(t, 'QuilvoriCompanionHub', undefined);
+    const old = sharedHub({ storage });
+    assert.equal(old.acquire(first).status, 'granted');
+    assert.equal(getEventListeners(target, 'storage').length, 1);
+    old.dispose();
+    assert.equal(getEventListeners(target, 'storage').length, 0);
+    assert.equal(old.activeLeases, 0);
+    const next = sharedHub({ storage });
+    assert.notEqual(next, old);
+    old.dispose();
+    assert.equal(sharedHub(), next);
+    assert.equal(next.acquire(first).status, 'granted');
+    assert.equal(getEventListeners(target, 'storage').length, 1);
+    next.dispose();
+    assert.equal(getEventListeners(target, 'storage').length, 0);
 });
 
 test('the shared inspector reads fresh immutable host facts without owning story or pack rights', t => {
@@ -380,6 +489,47 @@ test('disposal before readiness or during a lazy import cannot revive a replaced
     assert.equal(bus.count() + hub.activeLeases, 0);
 });
 
+for (const phase of ['load', 'mount']) {
+    test('work changes during async ' + phase + ' release the old scope before CHAT_CHANGED', async t => {
+        const { bus, hub, getContext, ctx, target } = fixture(t);
+        await bus.fire(eventTypes.APP_READY);
+        const late = Promise.withResolvers();
+        let scope, calls = 0, removed = 0, cleanups = 0;
+        function mount(context) {
+            scope = context.scope;
+            scope.onBus(bus, eventTypes.MESSAGE_SENT, () => calls++);
+            scope.trackNode({ remove: () => removed++ });
+            return late.promise;
+        }
+        const story = phase === 'load' ? { load: () => late.promise } : { mount };
+        const runtime = createRuntime({ hub, getContext, modules: { story } });
+        const states = [];
+        runtime.subscribe(() => states.push(runtime.state('story').status));
+        const pending = runtime.mount();
+        assert.equal(runtime.state('story').status, 'loading');
+        assert.equal(hub.activeLeases, 2);
+        ctx.characterId = undefined;
+        late.resolve(phase === 'load' ? mount : () => cleanups++);
+        await pending;
+        await turn();
+        assert.equal(runtime.state('story').status, 'inactive');
+        assert.equal(states.at(-1), 'inactive');
+        assert.equal(hub.activeLeases, 0);
+        assert.equal(getEventListeners(target, 'storage').length, 0);
+        assert.equal(bus.listenerCount(eventTypes.MESSAGE_SENT), 0);
+        await bus.fire(eventTypes.MESSAGE_SENT);
+        assert.equal(calls, 0);
+        if (phase === 'load') assert.equal(scope, undefined);
+        else {
+            assert.equal(scope.signal.aborted, true);
+            assert.equal(removed, 1);
+            assert.equal(cleanups, 1);
+        }
+        runtime.dispose();
+        assert.equal(bus.count(), 0);
+    });
+}
+
 test('a late host load after remount cannot change the effective profile or install more listeners', async t => {
     const { bus, hub, getContext } = fixture(t);
     await bus.fire(eventTypes.APP_READY);
@@ -430,6 +580,65 @@ test('two runtimes yield contested display, keep read-only on write conflict and
     b.dispose();
     assert.equal(reads.size + writes.size + hub.activeLeases + bus.count(), 0);
 });
+
+test('a standby without a settings drawer can take over after a disable and re-enable cycle', async t => {
+    const { bus, hub, getContext } = fixture(t);
+    await bus.fire(eventTypes.APP_READY);
+    const owners = new Set();
+    const create = ownerId => createRuntime({ hub, getContext, ownerId, mountSettings: null, modules: {
+        story: { mount({ scope }) {
+            owners.add(ownerId);
+            scope.trackCleanup(() => owners.delete(ownerId));
+        } },
+    } });
+    const a = create('a'), b = create('b');
+    await a.mount();
+    await b.mount();
+    assert.equal(b.state('story').reason, 'owner-conflict');
+    await a.disableModule('story');
+    await turn();
+    assert.equal(b.state('story').status, 'disabled');
+    assert.equal(owners.size + hub.activeLeases, 0);
+    await a.enableModule('story');
+    assert.deepEqual([...owners], ['a']);
+    a.dispose();
+    await turn();
+    assert.equal(b.state('story').status, 'granted');
+    assert.deepEqual([...owners], ['b']);
+    assert.equal(hub.activeLeases, 2);
+    b.dispose();
+    assert.equal(owners.size + hub.activeLeases + bus.count(), 0);
+});
+
+for (const mode of ['enable', 'release']) {
+    test('runtime.ready waits for both concurrent starts on ' + mode, async t => {
+        const { bus, hub, getContext } = fixture(t);
+        await bus.fire(eventTypes.APP_READY);
+        const late = Promise.withResolvers();
+        const modules = { story: { load: () => late.promise }, packImport: { featureId: 'pack-import', mount() {} } };
+        const moduleSettings = { story: mode === 'release', packImport: mode === 'release' };
+        const held = mode === 'release' ? ['story', 'pack-import'].map(featureId =>
+            hub.acquire({ ...first, featureId, right: 'display' })) : [];
+        const runtime = createRuntime({ hub, getContext, modules, moduleSettings });
+        await runtime.mount();
+        if (mode === 'release') held.forEach(hub.release);
+        else {
+            runtime.enableModule('story');
+            runtime.enableModule('packImport');
+        }
+        let done = false;
+        const ready = runtime.ready.then(() => { done = true; });
+        await turn();
+        assert.equal(runtime.state('packImport').status, 'granted');
+        assert.equal(runtime.state('story').status, 'loading');
+        assert.equal(done, false);
+        late.resolve(() => {});
+        await ready;
+        assert.equal(runtime.state('story').status, 'granted');
+        runtime.dispose();
+        assert.equal(hub.activeLeases, 0);
+    });
+}
 
 test('cross-tab stale is sticky until a deliberate re-enable, and does not affect an independent module', async t => {
     const { ctx, bus, hub, storage, getContext, target } = fixture(t);
