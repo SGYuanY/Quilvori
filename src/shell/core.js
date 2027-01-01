@@ -451,7 +451,7 @@
       const fileBinding=options.fileBinding ?? options.worldSync;
       if((transfer || options.session || options.importSnapshots?.length || fileBinding?.id!=null) && !root.TALibraryDB?.database())throw new Error('完整工作状态需要 IndexedDB');
       if((transfer || (replacement && !clearVersions)) &&
-          (root.NIJANStudio?.running() || root.TATaskActivity?.pending() || root.NIJANOrganizePanel?.running())) {
+          (root.NIJANStudio?.running() || root.TATaskActivity?.pending() || root.NIJANOrganizePanel?.running() || root.TABgTaskTray?.running())) {
         throw new Error('请先结束正在运行的任务，再恢复工作状态。');
       }
       const unbound=(options.forbidBoundDeletion ?? []).map(({kind,id})=>({kind,id}));
@@ -476,6 +476,7 @@
         state.replyReference=null;state.loreUndo?.clear();
         state.regexExamples=null;state.journalScope=null;state.journalJump=null;state.lab='';
         root.TATaskActivity?.clear();root.NIJANOrganizePanel?.clear();root.TALinkedReviewPanel?.clear();
+        root.TABgTaskTray?.clear();
         root.TAStatusBuilderPanel?.clear?.();root.TACanonLintPanel?.clear?.();
         root.TAImageStudioPanel?.close?.();
         root.TAImageExpressionPanel?.close?.();

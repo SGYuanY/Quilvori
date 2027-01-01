@@ -14,6 +14,7 @@
     "src/model/registry.ts",
     "src/model/adapters.ts",
     "src/model/request-budget.ts",
+    "src/model/authoring-preset.ts",
     "src/image/registry.ts",
     "src/image/zip.ts",
     "src/image/adapters.ts",

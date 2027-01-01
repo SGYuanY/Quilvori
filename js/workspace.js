@@ -837,7 +837,8 @@
       const p = panels.model;
       const profileRow = fieldOf(p, '#profile-name');
       if (profileRow) profileRow.classList.add('qv-inline-grow');
-      wrapCard(p, [fieldOf(p, '#connection-profiles'), profileRow]);
+      wrapCard(p, [fieldOf(p, '#connection-profiles'), profileRow, fieldOf(p, '#rename-profile'),
+        fieldOf(p, '#model-fast-profile'), p.querySelector('#model-fast-profile-help')]);
       const prov = p.querySelector('#model-provider-label')?.closest('.field');
       if (prov) prov.classList.add('qv-provider-group');
       wrapCard(p, [
@@ -873,6 +874,8 @@
     // Group Writing panel into clean cards
     {
       const p = panels.writing;
+      const basePreset = p.querySelector('#authoring-base-preset-panel');
+      if (basePreset) p.prepend(basePreset);
       const lenField = fieldOf(p, '#set-length'), charsField = fieldOf(p, '#set-chars');
       if (lenField && charsField) {
         const pair = document.createElement('div'); pair.className = 'qv-settings-grid';

@@ -253,7 +253,10 @@
   function show(id,work=null) {
     saveShelfPosition();
     if (state.route === 'studio' && id !== 'studio') root.NIJANStudio?.flushPersist?.();
-    if (state.route !== id) root.NIJANOrganizePanel?.hideForNavigation();
+    if (state.route !== id) {
+      root.NIJANOrganizePanel?.hideForNavigation();
+      root.TABgTaskTray?.hideForNavigation();
+    }
     state.route = ROUTES.some((route) => route.id === id) ? id : 'home';
     const tools = document.querySelector('.nav-tools');
     if (tools?.querySelector(`[data-nav="${state.route}"]`)) tools.open = true;

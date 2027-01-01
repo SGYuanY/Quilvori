@@ -663,6 +663,7 @@ function createStudioRenderer(ctx) {
     workbench.addEventListener('change',flushPersist);
     workbench.addEventListener('click',event=>{if(event.target.closest('button'))flushPersist();});
     mountSessionHistory(stage,s);
+    root.TAAuthoringPresetPanel?.mountBadge?.(stage,s);
     if (root.TAWorkspace) root.TAWorkspace.enhance(stage);
     const newTargets=stage.querySelector('.ai-editor-grid .ai-target-list');
     if(oldTargets && newTargets && oldTargets.dataset.scope===newTargets.dataset.scope){

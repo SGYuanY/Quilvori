@@ -96,6 +96,7 @@
       <label class="check"><input id="set-teach" type="checkbox"> ${tr('显示逐步说明和导入解读')}</label>
       <label class="check"><input id="set-json" type="checkbox"> 书写时用 JSON 互转（默认关闭）</label>
       ${root.TAModelSettingsPanel.markup()}
+      <section class="qv-settings-card" id="authoring-base-preset-panel" tabindex="-1"></section>
       <label class="field"><span class="field-label">回复篇幅</span><select id="set-length"><option value="short">短，约 200 字</option><option value="medium">中，约 600 字</option><option value="long">长，约 1500 字</option><option value="custom">自定义字数</option></select></label>
       <label class="field"><span class="field-label">自定义字数</span><input id="set-chars" type="number" min="50" max="8000" step="50"></label>
       <p class="help">篇幅与文风用于新建创作。逻辑检查按原文证据输出，不套用创作篇幅。</p>
@@ -282,11 +283,13 @@
     host.flushSettings = guardedFlush;
     host.onclick = (event) => { if (event.target === host) close(); };
     if (root.TAWorkspace) root.TAWorkspace.prepareSettings(host);
+    root.TAAuthoringPresetPanel?.mount(host.querySelector('#authoring-base-preset-panel'),options.profileId);
     if (root.TAI18n) root.TAI18n.localize(host);
     connection.finish();
     if (typeof options.focus === 'string') {
       const id = options.focus.startsWith('#') ? options.focus.slice(1) : options.focus;
       const target = id ? host.querySelector('#' + (root.CSS?.escape ? root.CSS.escape(id) : id)) : null;
+      if (target?.closest('#settings-writing-panel')) host.querySelector('#settings-writing-tab')?.click();
       if (target) { target.scrollIntoView?.({block:'center'}); target.focus?.(); }
     }
   }
@@ -461,7 +464,7 @@
       document.getElementById('modal-root')?.flushSettings?.();
       const keys=root.NIJANModel?.credentialStatus();
       let blocked=!!((keys?.pending && !keys.issue) || root.TAThemeWorkshop?.unsaved() || root.TATaskActivity?.pending() ||
-        root.NIJANStudio?.running() || root.NIJANOrganizePanel?.running());
+        root.NIJANStudio?.running() || root.NIJANOrganizePanel?.running() || root.TABgTaskTray?.running());
       const unsavedCase=root.TAContextPanel?.guardCaseUnload?.() || root.TAStoryEditor?.guardUnload?.();
       if(state.save!=='saved'){
         if(TAStore.backend!=='indexedDB' && !TAStore.hasLegacyLocks() && !replacing){

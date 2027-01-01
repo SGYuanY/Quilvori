@@ -590,6 +590,34 @@
       for (const expectation of test.expectations) expectation.id = ids.get(idKey(expectation.id)) ?? expectation.id;
     }
   }
+  // Bindings contain references only. Never accept prompt bodies, connection
+  // settings or extension-defined keys in this outgoing-message preference.
+  function authoringBasePreset(config) {
+    const fail=()=>invalid('settings.authoringBasePreset');
+    const reserved=new Set(['__proto__','constructor','prototype']);
+    const id=value=>validId(value) && !reserved.has(value);
+    const shape=(value,keys)=>isRecord(value) && Reflect.ownKeys(value).every(key=>keys.includes(key));
+    function binding(value){
+      if(!shape(value,['enabled','presetId','scopeId','blockMode','blockIds','includePresetTasks']) ||
+          typeof value.enabled!=='boolean' || !(value.presetId===null || id(value.presetId)) ||
+          !(value.scopeId===null || id(value.scopeId)) || !['selected','all_enabled'].includes(value.blockMode) ||
+          !Array.isArray(value.blockIds) || (own(value,'includePresetTasks') && typeof value.includePresetTasks!=='boolean'))fail();
+      const ids=new Map();
+      for(const item of value.blockIds){
+        if(!id(item))fail();
+        if(!ids.has(idKey(item)))ids.set(idKey(item),item);
+      }
+      return {...value,blockIds:[...ids.values()]};
+    }
+    if(!shape(config,['version','default','byProfile']) || config.version!==1 || !isRecord(config.byProfile))fail();
+    const byProfile={};
+    for(const key of Reflect.ownKeys(config.byProfile)){
+      if(!id(key))fail();
+      byProfile[key]=binding(config.byProfile[key]);
+    }
+    return {version:1,default:binding(config.default),byProfile};
+  }
+
   function normalize(input = {}) {
     if (!isRecord(input)) invalid('library');
     const base = emptyLibrary();
@@ -598,6 +626,7 @@
     lib.memoryHtml ??= '';
     lib.meta = { ...base.meta, ...objectField(input,'meta') };
     lib.settings = { ...base.settings, ...objectField(input,'settings') };
+    if(own(lib.settings,'authoringBasePreset'))lib.settings.authoringBasePreset=authoringBasePreset(lib.settings.authoringBasePreset);
     if(isRecord(lib.settings.linkedReviewExceptions))lib.settings.linkedReviewExceptions=normalizeLinkedMarkers(lib.settings.linkedReviewExceptions);
     if (own(lib.settings,'folderImports')) lib.settings.folderImports = objectField(lib.settings,'folderImports','settings.folderImports');
     for (const field of topRows) lib[field] = checkedRows(input,field);
@@ -1121,6 +1150,13 @@
     for(const kind of ['notes','beats'])for(const note of result.timeline[kind])link(note,record(original.timeline[kind],note.id),'chatId','chats');
     for(const theme of result.themes)link(theme,record(original.themes,theme.id),'backgroundAssetId','assets');
     link(result.settings,original.settings,'chatBackgroundAssetId','assets');link(result,original,'activeThemeId','themes');
+    const basePreset=result.settings.authoringBasePreset,priorPreset=original.settings?.authoringBasePreset;
+    if(basePreset){
+      link(basePreset.default,priorPreset?.default,'presetId','chatPresets');
+      for(const [id,binding] of Object.entries(basePreset.byProfile)){
+        link(binding,priorPreset?.byProfile[id],'presetId','chatPresets');
+      }
+    }
     const folderCollections={cards:'characters',worlds:'worldBooks',chats:'chats'};
     for(const [key,source] of Object.entries(result.settings.folderImports || {})){
       if(own(folderCollections,source?.kind))link(source,original.settings.folderImports?.[key],'id',folderCollections[source.kind]);

@@ -15,8 +15,16 @@
       .map(provider => `<option value="${provider.id}" data-no-translate>${esc(providers.providerLabel(provider))}</option>`).join('')}</optgroup>`).join('');
     return `<p class="field-label" data-model-heading>${label('模型接入')}</p>
       <label class="field"><span class="field-label">${label('模型配置')}</span><select id="connection-profiles" data-no-translate></select></label>
-      <div class="row"><input id="profile-name" type="text" placeholder="${label('配置名称')}" data-no-translate>
+      <div class="row"><input id="profile-name" type="text" aria-label="${label('配置名称')}" placeholder="${label('配置名称')}" data-no-translate>
         <button class="btn" id="add-profile" type="button">${label('新建配置')}</button></div>
+      <div class="row qv-profile-actions">
+        <button class="btn btn-small" id="rename-profile" type="button">${label('重命名')}</button>
+        <button class="btn btn-small" id="duplicate-profile" type="button">${label('复制配置')}</button>
+        <button class="btn btn-small" id="delete-profile" type="button">${label('删除配置')}</button>
+      </div>
+      <label class="field"><span class="field-label">${label('轻量任务快模型')}</span>
+        <select id="model-fast-profile" aria-describedby="model-fast-profile-help" data-no-translate></select></label>
+      <small class="help" id="model-fast-profile-help">${label('用于整理、提问、灵感和预设解读等轻量任务。手动指定的模型优先。')}</small>
       <div class="field" role="group" aria-labelledby="model-provider-label">
         <label for="set-provider" class="field-label" id="model-provider-label">${label('模型提供方')}</label>
         <select id="set-provider" aria-describedby="model-profile-hint" data-no-translate>${menu}</select>
@@ -140,6 +148,20 @@
       targetNote.textContent=editingTarget && targetRow ? tr('model.editingTargetProfile',{name:targetRow.name}) : '';
     }
     const choices=field('connection-profiles'), modelId=field('model-id'), windowInput=field('model-window');
+    const nameInput=field('profile-name'),fast=field('model-fast-profile'),removeProfile=field('delete-profile');
+    function paintFastProfile(){
+      const rows=api.listProfiles(),selected=api.fastProfileId();
+      const add=(id,label,disabled=false)=>{
+        const option=document.createElement('option');
+        option.value=id;option.textContent=label;option.disabled=disabled;
+        fast.append(option);
+      };
+      fast.replaceChildren();
+      add('',tr('跟随全局主模型'));
+      for(const row of rows)add(row.id,[row.name,row.model,!row.ready && tr('未就绪')].filter(Boolean).join(' · '),!row.ready);
+      if(selected && !rows.some(row=>row.id===selected))add(selected,tr('未就绪'),true);
+      fast.value=selected;
+    }
     const outputInput=field('model-max-output');
     const provider=field('set-provider'), protocol=field('set-protocol'), base=field('set-base');
     const mode=field('vertex-auth-mode'), proxy=field('use-desktop-proxy'), allowEmpty=field('model-allow-empty-key');
@@ -199,6 +221,8 @@
       review.hidden=reviewedToken==null;
       keyRebuild.setAttribute('aria-expanded',String(!review.hidden));
       const locked=status.opening || status.locked;
+      removeProfile.disabled=locked || api.profiles().length<=1;
+      paintFastProfile();
       for(const el of host.querySelectorAll('#settings-model-panel input,#settings-model-panel select,#settings-model-panel button')){
         if([keyRetry,keyRebuild,confirmRebuild,cancelRebuild].includes(el))continue;
         if(locked)el.disabled=true;
@@ -250,9 +274,66 @@
       try { flushSettings(); reopen(false, keepProfile); }
       catch (error) { restoreSetting(error); }
     }
-    const changeProfile = fn => guardSetting(() => { if (!flushSettings()) {choices.value=profileId; return;} resetRequests(); fn(); reopen(); root.NIJANStudio?.paintConnection?.(); });
+    const changeProfile = fn => guardSetting(() => {
+      if (!flushSettings()) {choices.value=profileId; return;}
+      resetRequests();fn();reopen();
+      root.NIJANStudio?.paintConnection?.();
+      root.TAAuthoringPresetPanel?.refreshBadge();
+    });
     choices.onchange = changeProfile(()=>api.selectProfile(choices.value));
     host.querySelector('#add-profile').onclick = changeProfile(()=>api.newProfile(host.querySelector('#profile-name').value));
+    field('rename-profile').onclick=guardSetting(()=>{
+      if(!nameInput.value.trim()){
+        nameInput.value=allProfiles.find(row=>row.id===profileId).name;
+        nameInput.focus();nameInput.select();
+        return;
+      }
+      if(!flushSettings())return;
+      resetRequests();
+      api.renameProfile(profileId,nameInput.value);
+      reopen(false,targeted);
+      root.NIJANStudio?.paintConnection?.();
+    });
+    field('duplicate-profile').onclick=changeProfile(()=>api.duplicateProfile(profileId,nameInput.value));
+    fast.onchange=guardSetting(()=>{
+      const selected=fast.value;
+      if(!flushSettings()){paintFastProfile();return;}
+      api.setFastProfile(selected);
+    });
+    removeProfile.onclick=async()=>{
+      const ui=root.TAUI,lib=ui.state.lib;
+      try{
+        if(!flushSettings())return;
+        await api.flushCredentials();
+        if(!connected() || api.credentialStatus().generation!==modelGeneration)return;
+        const overrides=lib.settings.authoringBasePreset?.byProfile;
+        const bound=overrides && Object.hasOwn(overrides,profileId);
+        const body=document.createElement('p');
+        body.dataset.noTranslate='';
+        const name=allProfiles.find(row=>row.id===profileId).name;
+        body.textContent=[tr('model.confirmDelete',{name}),
+          api.fastProfileId()===profileId && tr('轻量任务将改为跟随全局主模型。'),
+          bound && tr('此配置的底层创作预设绑定也会移除。')].filter(Boolean).join(' ');
+        // ask() reuses the modal root. Retire this form before replacing it.
+        detach();
+        host.flushSettings=null;
+        const answer=await ui.ask({title:tr('删除配置'),body,actions:[
+          {id:'cancel',label:tr('取消')},{id:'delete',label:tr('删除配置'),kind:'btn-danger'}]});
+        if(answer==='delete'){
+          if(ui.state.lib!==lib || api.credentialStatus().generation!==modelGeneration ||
+              lib.settings.authoringBasePreset?.byProfile!==overrides)throw Error(tr('另一窗口已修改模型配置。请重新打开工作台再编辑。'));
+          api.deleteProfile(profileId);
+          if(bound){delete overrides[profileId];ui.markDirty('settings');}
+          await api.flushCredentials();
+        }
+        reopen(false,answer!=='delete' && targeted);
+        root.NIJANStudio?.paintConnection?.();
+        root.TAAuthoringPresetPanel?.refreshBadge();
+      }catch(error){
+        if(!connected() && !host.classList.contains('show'))reopen(false,false);
+        toast(tr(error.message),{kind:'error'});
+      }
+    };
     function saveModel(patch) {
       const rows = api.profiles();
       if (api.credentialStatus().generation !== modelGeneration ||
@@ -484,6 +565,7 @@
         paintProvider();
         paintKeyStatus();
         paintInfo();
+        field('authoring-base-preset-panel')?.refreshPreview?.();
         root.NIJANStudio?.paintConnection?.();
       }
       return !!customHeaders && !(provider.value==='vertexai' && mode.value==='full' && accountError);

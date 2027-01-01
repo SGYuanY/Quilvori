@@ -381,17 +381,18 @@ namespace TAModelProviders {
       return {...message,content};
     });
   }
-  // Native APIs have a single, leading system field. In a playtest, never
-  // hoist an in-history @D insertion or a post-history instruction past a turn.
-  export function geminiInput(messages:Message[],playtest=false,prefix?:Prefix) {
+  // Native APIs have a single, leading system field. Never hoist an
+  // in-history insertion or a post-history instruction past a turn.
+  export const protectedTail='为兼容当前协议，已在助手预填后补入一条简短的用户消息。';
+  export function geminiInput(messages:Message[],preserveOrder=false,prefix?:Prefix,payloadIndex=1,record?:Task) {
     const instructions:string[]=[], contents:{role:string; parts:Dict[]}[]=[];
     for (const [i,message] of messages.entries()) {
-      if (message.role==='system' && (!playtest || !contents.length)) {
+      if (message.role==='system' && (!preserveOrder || !contents.length)) {
         const text=piece(message.content);
         if (text) instructions.push(text);
         continue;
       }
-      const parts:Dict[]=i===1 && prefix ? [prefix.staticPart,prefix.dynamicPart].filter(Boolean).map(text=>({text})) :
+      const parts:Dict[]=i===payloadIndex && prefix ? [prefix.staticPart,prefix.dynamicPart].filter(Boolean).map(text=>({text})) :
         Array.isArray(message.content) ? message.content.map(part=>part.type==='image'
         ? {inlineData:{mimeType:part.mimeType,data:part.data}} : {text:part.text}) : [{text:piece(message.content)}];
       if (!parts.some(part=>part.text || part.inlineData)) continue;
@@ -399,14 +400,18 @@ namespace TAModelProviders {
       if (previous?.role===role) previous.parts.push(...parts);
       else contents.push({role,parts});
     }
+    if(preserveOrder && contents.at(-1)?.role==='model'){
+      contents.push({role:'user',parts:[{text:'.'}]});
+      if(record)record.transportNote=protectedTail;
+    }
     return {...(instructions.length ? {systemInstruction:{parts:[{text:instructions.join('\n\n')}]}} : {}),contents};
   }
   function cachePlan(messages:Message[],protocol:WireProtocol,config:Config,
-                     record:Pick<Task,'task'|'cacheMetadata'>,prefix?:Prefix,continuation=false) {
+                     record:Pick<Task,'task'|'cacheMetadata'>,prefix?:Prefix,continuation=false,payloadIndex=1) {
     const scene=continuation ? 'continuation' : record.task;
     const reusable=['playtest','pair-review','pair-review:plan','edit','discuss','continuation','world-blueprint','world-blueprint:entry-continue'].includes(scene) ||
       record.task.startsWith('create:') || record.task.startsWith('copilot:');
-    let anchor=prefix ? 1 : -1, text=prefix?.staticPart || '';
+    let anchor=prefix ? payloadIndex : -1, text=prefix?.staticPart || '';
     if (scene==='playtest') {
       let end=messages.length-1;
       while (end>=0 && messages[end]!.role!=='user') end--;
@@ -426,7 +431,7 @@ namespace TAModelProviders {
     if (!enabled || !reusable || protocol!=='anthropic' || estimatedPrefixTokens<1024 || anchor<0) return;
     return {anchor,info,prefix};
   }
-  export function anthropicInput(messages:Message[],playtest=false,plan?:{anchor:number;prefix?:Prefix;info?:CacheInfo}) {
+  export function anthropicInput(messages:Message[],preserveOrder=false,plan?:{anchor:number;prefix?:Prefix;info?:CacheInfo}) {
     const system:string[]=[], turns:{role:string;content:string|Dict[]}[]=[];
     const blocks=(content:string | Dict[])=>typeof content==='string'?[{type:'text',text:content}]:content;
     const mark=(text:string) => {
@@ -435,7 +440,7 @@ namespace TAModelProviders {
       return {type:'text',text,cache_control:{type:'ephemeral'}};
     };
     for (const [i,message] of messages.entries()) {
-      const role=playtest && turns.length && message.role==='system' ? 'user' : message.role;
+      const role=preserveOrder && turns.length && message.role==='system' ? 'user' : message.role;
       const text=piece(message.content);
       const mixed=Array.isArray(message.content) && message.content.some(part=>part.type==='image');
       if (!mixed && !text.trim()) continue;
@@ -455,14 +460,14 @@ namespace TAModelProviders {
     const instruction=system.join('\n\n');
     return {...(instruction ? {system:plan ? [mark(instruction)] : instruction} : {}),messages:turns};
   }
-  export function countBody(messages:Message[], config:Config, preserveOrder=false) {
+  export function countBody(messages:Message[], config:Config, preserveOrder=false,payloadIndex=1,prefix?:Prefix) {
     if (config.protocol==='anthropic') {
       // Keep the same text block boundaries for a long playtest prefix.
       // Only generation gets cache metadata and emits cache_control.
-      const plan=preserveOrder ? cachePlan(messages,'anthropic',config,{task:'playtest'}) : undefined;
-      return {model:config.model,...anthropicInput(messages,preserveOrder,plan && {anchor:plan.anchor})};
+      const plan=preserveOrder ? cachePlan(messages,'anthropic',config,{task:prefix?'edit':'playtest'},prefix,false,payloadIndex) : undefined;
+      return {model:config.model,...anthropicInput(messages,preserveOrder,plan && {anchor:plan.anchor,prefix:plan.prefix})};
     }
-    const id=geminiModelId(config.model), input=geminiInput(messages,preserveOrder);
+    const id=geminiModelId(config.model), input=geminiInput(messages,preserveOrder,prefix,payloadIndex);
     if (!id) throw fail('no-model');
     if (config.providerId==='vertexai') {
       if (!input.contents.length && !input.systemInstruction) return null;
@@ -564,18 +569,18 @@ namespace TAModelProviders {
   }
   export function transportBody(protocol:WireProtocol, messages:Message[], config:Config,
                                 record:Task, creative=false, outputLimit=0, json=false, prefix?:Prefix, continuation=false,
-                                windowSize=config.contextWindow || 0,sampling?:Dict):Dict {
+                                windowSize=config.contextWindow || 0,sampling?:Dict,
+                                preserveOrder=record.task==='playtest',payloadIndex=1):Dict {
     const effort=record.reasoningEffort, long=isLongTask(record.task);
     const limit=structuredFloor(record.task,effort,outputLimit,windowSize,protocol);
     const maxField=outputLimitField(protocol,config);
-    const playtest=record.task==='playtest';
     const sample=sampleOptions(protocol,config,record,sampling);
-    const plan=cachePlan(messages,protocol,config,record,prefix,continuation);
+    const plan=cachePlan(messages,protocol,config,record,prefix,continuation,payloadIndex);
     if (protocol==='gemini') {
       if (effort==='max') throw new Error(tr(unsupportedEffort));
       const thinkingConfig:Dict=effort==='none' ? {thinkingBudget:0} : {includeThoughts:true};
       if (effort!=='auto' && effort!=='none') thinkingConfig.thinkingLevel=effort.toUpperCase();
-      return {...geminiInput(messages,playtest,prefix),
+      return {...geminiInput(messages,preserveOrder,prefix,payloadIndex,record),
         ...(record.task && record.task!=='test' ? {safetySettings:geminiLiterarySafety(config)} : {}),
         generationConfig:{thinkingConfig,...(creative?{temperature:config.temperature}:{}),...sample,
         ...(limit?{[maxField]:limit}:{}),...(json?{responseMimeType:'application/json'}:{})}};
@@ -586,11 +591,17 @@ namespace TAModelProviders {
       const maxTokens=record.task==='pair-review:plan' ? limit :
         Number.isSafeInteger(outputLimit) && outputLimit>0 ? Math.min(long ? 65536 : target,outputLimit) :
         implicitLimit(target,windowSize);
-      const body:Dict={model:config.model,...anthropicInput(messages,playtest,plan),[maxField]:maxTokens,stream:true};
+      const input=anthropicInput(messages,preserveOrder,plan);
+      const body:Dict={model:config.model,...input,[maxField]:maxTokens,stream:true};
       // Reserve at least 75% of a long Claude completion for the structured response.
       const tokens=claudeThinking(record.task,effort,maxTokens);
-      if (tokens) body.thinking={type:'enabled',budget_tokens:tokens};
-      else {
+      if (tokens) {
+        body.thinking={type:'enabled',budget_tokens:tokens};
+        if(preserveOrder && input.messages.at(-1)?.role==='assistant'){
+          input.messages.push({role:'user',content:'.'});
+          record.transportNote=protectedTail;
+        }
+      } else {
         body.temperature=claudeTemperature(config);
         Object.assign(body,sample);
         if (budget) record.transportNote=thinkingFallback;

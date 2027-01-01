@@ -47,7 +47,7 @@
   }
   function defaultRegistry(raw={}) {
     const active={id:'default',name:'Default',config:configOf(raw),models:[]};
-    return {profiles:[active],active};
+    return {profiles:[active],active,fastProfileId:''};
   }
   const codec = root.TAModelKeyCodec;
   const credentialError = '密钥存储不可用。请解锁系统凭据或检查浏览器存储后重试。';
@@ -125,6 +125,7 @@
       throw new Error(recognizable?unknownFormat:damagedConfig);
     }
     if(raw.format===2 && raw.storageRevision!=null && (typeof raw.storageRevision!=='string' || !raw.storageRevision.trim()))throw new Error(damagedConfig);
+    if(raw.fastProfileId!=null && (typeof raw.fastProfileId!=='string' || privateMaterial.test(raw.fastProfileId)))throw new Error(damagedConfig);
     checkConfig(raw);
     if(!Object.hasOwn(raw,'profiles')){
       if(raw.format===2 || (Object.keys(raw).some(k=>k!=='format') && !Object.keys(defaults).some(k=>Object.hasOwn(raw,k))))throw new Error(damagedConfig);
@@ -154,7 +155,7 @@
     });
     const active=profiles.find(row=>row.id===raw.active);
     if((raw.format===2 || raw.active!=null) && !active)throw new Error(damagedConfig);
-    return {raw,reg:{profiles,active:active || profiles[0]}};
+    return {raw,reg:{profiles,active:active || profiles[0],fastProfileId:ids.has(raw.fastProfileId)?raw.fastProfileId:''}};
   }
   let secured=defaultRegistry(),persisted,transient,damage=null,generation=0;
   let unlocking = false, credentialDirty = false, credentialIssue = '', catalogWarning = '', saveQueue = Promise.resolve();
@@ -229,7 +230,8 @@
     const publish = async ({rows,warning}) => {
       if (cancel?.()) return;
       const revision=root.crypto.randomUUID();
-      const data=JSON.stringify({...settings,format:2,storageRevision:revision,active:reg.active.id,profiles:rows});
+      const data=JSON.stringify({...settings,format:2,storageRevision:revision,active:reg.active.id,profiles:rows,
+        fastProfileId:reg.fastProfileId || undefined});
       const validateLegacy=()=>{
         assertCurrent(expected);
         if(newSlot){
@@ -380,7 +382,7 @@
     const {config:settings}=splitConfig(reg.active.config);
     for (const {rows,warning} of registryWrites(profiles,reg.active.id)) {
       try {
-        localStorage.setItem(KEY,JSON.stringify({...settings,active:reg.active.id,profiles:rows}));
+        localStorage.setItem(KEY,JSON.stringify({...settings,active:reg.active.id,profiles:rows,fastProfileId:reg.fastProfileId || undefined}));
         catalogWarning=warning;
         break;
       } catch (error) {
@@ -526,15 +528,83 @@
     catalogRevision++;
     reg.active = row; persist(reg);
   }
-  function newProfile(name) {
-    if (!name?.trim()) throw new Error('请输入配置名称');
+  function profileName(name) {
+    if (typeof name!=='string' || !name.trim()) throw new Error(tr('请输入配置名称'));
     if (privateMaterial.test(name)) throw providers.fail('invalid-service-account');
-    const reg = registry();
-    if (reg.locked || unlocking) throw new Error(credentialIssue || credentialError);
+    return name.trim();
+  }
+  function editableProfiles() {
+    const reg=registry();
+    if(reg.locked || unlocking)throw new Error(tr(credentialIssue || credentialError));
+    return reg;
+  }
+  function addProfile(reg,name,config,models) {
+    const row={id:root.crypto.randomUUID(),name:profileName(name),config,models};
+    if(reg.profiles.some(p=>p.id===row.id))throw new Error(tr(credentialConflict));
     catalogRevision++;
     connectionRevision++;
-    reg.active = {id:root.crypto.randomUUID(),name:name.trim(),config:configOf(),models:[]};
-    reg.profiles.push(reg.active); persist(reg);
+    reg.profiles.push(row);
+    reg.active=row;
+    persist(reg);
+    return row.id;
+  }
+  function newProfile(name) {
+    addProfile(editableProfiles(),name,configOf(),[]);
+  }
+  function editableRow(reg,id){
+    if(followsActive(id))throw missingProfile();
+    return requireProfile(reg,id);
+  }
+  function renameProfile(id,name) {
+    const reg=editableProfiles(),row=editableRow(reg,id);
+    row.name=profileName(name);
+    persist(reg);
+  }
+  function duplicateProfile(id,name) {
+    const reg=editableProfiles(),row=editableRow(reg,id);
+    if(name==null || (typeof name==='string' && !name.trim())){
+      const base=row.name+' ('+tr('副本')+')';
+      let suffix=2;
+      name=base;
+      while(reg.profiles.some(p=>p.name===name))name=base+' '+suffix++;
+    }
+    // Never copy sealed fields. The new UUID binds every secret to a new slot.
+    return addProfile(reg,name,configOf(row.config),structuredClone(row.models || []));
+  }
+  function deleteProfile(id) {
+    const reg=editableProfiles(),row=editableRow(reg,id);
+    if(reg.profiles.length<=1)throw new Error(tr('至少保留一个模型配置，无法删除最后一个配置。'));
+    const clearedFastProfile=reg.fastProfileId===id;
+    reg.profiles=reg.profiles.filter(p=>p!==row);
+    if(clearedFastProfile)reg.fastProfileId='';
+    if(reg.active===row){
+      reg.active=reg.profiles[0];
+      catalogRevision++;
+      connectionRevision++;
+    }
+    observedOutputCaps.delete(id);
+    catalogs.delete(row);
+    persist(reg);
+    return {deletedId:id,activeId:reg.active.id,clearedFastProfile};
+  }
+  const fastProfileId=()=>registry().fastProfileId;
+  function setFastProfile(id){
+    const reg=editableProfiles();
+    if(!followsActive(id) && (typeof id!=='string' || privateMaterial.test(id)))throw missingProfile();
+    reg.fastProfileId=followsActive(id)?'':requireProfile(reg,id).id;
+    persist(reg);
+  }
+  const lightTasks=new Set(['chat-preset:diagnose','chat-preset:explain','chat-preset:explain_block',
+    'organize','organize:character','organize:world','copilot:clarify','questions','ideas']);
+  function isFastTask(task,mode){
+    return lightTasks.has(task) || (task==='chat-preset:reconcile' && mode==='organize_ui');
+  }
+  function effectiveProfileId(task,options={}){
+    if(!followsActive(options.profileId))return options.profileId;
+    const reg=registry();
+    if(options.expectedConnection===undefined && options.useFastProfile!==false && isFastTask(task,options.mode) && reg.fastProfileId)
+      return reg.fastProfileId;
+    return reg.active.id;
   }
   function capabilities(profileId) {
     const row=profileRow(registry(),profileId);
@@ -617,6 +687,25 @@
   const firstCardTask=task=>['first-card:brief','first-card:draft','first-card:revise'].includes(task);
   const creativeTask=task=>task.startsWith('create:') || ['first-card:draft','first-card:revise','world-blueprint:entry','world-blueprint:entry-continue'].includes(task);
   const chatPresetTask=task=>root.TAChatPresetAI?.hasTask(task)===true;
+  // Projections intentionally omit their local document ID. Remember it at
+  // creation time without changing the projection or its validation receipt.
+  const projectionOwners=new WeakMap();
+  for(const name of ['projectLegacy','projectDiagnose','projectOrganizeUI','projectRevise','projectPrescribe','projectStitchAdvisor']){
+    const ai=root.TAChatPresetAI,project=ai?.[name];
+    if(typeof project!=='function' || Object.isFrozen(ai))continue;
+    ai[name]=function(doc,...args){
+      const input=project(doc,...args);
+      projectionOwners.set(input,doc.id);
+      return input;
+    };
+  }
+  const baseMissing='底层创作预设或作用域已失效，请到创作偏好重新选择或关闭。';
+  function resolveBase(task,input,profileId){
+    return root.TAAuthoringPreset.resolve(root.TAUI?.state?.lib,task,{profileId,presetId:projectionOwners.get(input)});
+  }
+  function routing(task,input,options={}){
+    return effectiveProfileId(task,{...options,mode:chatPresetTask(task)?input?.mode:options.mode});
+  }
   function checkedPreset(task,input,options){
     if(!task?.startsWith('chat-preset:'))return false;
     if(!chatPresetTask(task) || options?.images?.length ||
@@ -877,16 +966,18 @@
     if(chatPresetTask(task))return root.TAChatPresetAI.outputBudget(task,input);
     if(task==='preset:adapt')return 16384;
   }
-  function requestBody(protocol,turns,config,record,creative,limit,json,prefix,continuation,budget,windowSize,sampling) {
+  function requestBody(protocol,turns,config,record,creative,limit,json,prefix,continuation,budget,windowSize,sampling,order={}) {
+    const {preserveOrder,payloadIndex}=order;
     if(!budget)
       return transportBody(protocol,turns,config,record,creative,limit,json,prefix,continuation,windowSize,
-        record.task==='playtest'?sampling:undefined);
+        record.task==='playtest'?sampling:undefined,preserveOrder,payloadIndex);
     if(record.task.startsWith('create:'))
-      return transportBody(protocol,turns,config,record,creative,Math.min(limit || budget,budget),json,prefix,continuation,windowSize);
+      return transportBody(protocol,turns,config,record,creative,Math.min(limit || budget,budget),json,prefix,continuation,windowSize,
+        undefined,preserveOrder,payloadIndex);
     const scene={task:record.task==='world-blueprint:entry-continue'?record.task:blueprintTask(record.task)?'world-blueprint':'edit',
       reasoningEffort:record.reasoningEffort};
     const cap=Math.min(limit || budget,budget);
-    const body=transportBody(protocol,turns,config,scene,creative,cap,json,prefix,continuation);
+    const body=transportBody(protocol,turns,config,scene,creative,cap,json,prefix,continuation,undefined,undefined,preserveOrder,payloadIndex);
     record.cacheMetadata=scene.cacheMetadata;
     if(scene.transportNote)record.transportNote=scene.transportNote;
     // The generic provider treats world-blueprint as a short task. Set the
@@ -896,11 +987,13 @@
     if(protocol==='anthropic')providers.limitClaudeThinking(body,cap,config,record);
     return body;
   }
-  function editEnvelopeSize(context, task='edit', profileId) {
+  function editEnvelopeSize(context, task='edit', profileId,options={}) {
+    profileId=routing(task,context,{...options,profileId});
     const config=profileRow(registry(),profileId)?.config ?? defaults;
     const protocols=config.protocol==='auto' ? ['responses','chat'] : [config.protocol];
     const input=outgoingInput(task,editHistory(task,context),{profileId}), {content,prefix}=taskSegments(input,task);
-    const messages = [{role:'system',content:systemPrompt(root.NIJANAI.prompt(task,input),task,profileId)}, {role:'user',content}];
+    const order=root.TAAuthoringPreset.assemble(resolveBase(task,input,profileId),
+      [{role:'system',content:systemPrompt(root.NIJANAI.prompt(task,input),task,profileId)}, {role:'user',content}]);
     // Legacy choices must not interrupt rendering. Only estimate with a supported
     // effort here. Sending still validates the original setting and reports it.
     let effort = config.reasoningEffort || 'auto';
@@ -909,9 +1002,9 @@
     const info=budgetInfo(profileId,task);
     // Callers add the escaped length of their unsegmented source. Include the
     // exact protocol overhead of native blocks and optional cache breakpoints.
-    return Math.max(...protocols.map(protocol => JSON.stringify(requestBody(protocol, messages, config,
+    return Math.max(...protocols.map(protocol => JSON.stringify(requestBody(protocol, order.messages, config,
       {task,reasoningEffort:effort},creativeTask(task),
-      info.maxTokens,true,prefix,false,authoringBudget(task,input),info.manual || info.context)).length))
+      info.maxTokens,true,prefix,false,authoringBudget(task,input),info.manual || info.context,undefined,order)).length))
       - (JSON.stringify(JSON.stringify(context)).length-2);
   }
   const tr = (text,vars) => root.TAI18n ? root.TAI18n.t(text,vars) : text;
@@ -931,21 +1024,26 @@
       reasoningEffort:record.reasoningEffort,measuredInputTokens,previousOutputCap,presetMode});
   }
   function inspectRequestBudget(task,context,options={}){
-    if(checkedPreset(task,context,options))options={profileId:options.profileId};
-    const row=profileRow(registry(),options.profileId);
+    const profileId=routing(task,context,options);
+    options=checkedPreset(task,context,options)?{profileId}:{...options,profileId};
+    const row=profileRow(registry(),profileId);
     if(!row)return; // Missing profiles are rejected by requestProfile before dispatch.
     const config=configOf(row.config),info=budgetInfo(row.id,task);
     const input=outgoingInput(task,editHistory(task,context),options),{content,prefix}=taskSegments(input,task);
-    const messages=[{role:'system',content:systemPrompt(root.NIJANAI.prompt(task,input),task,row.id)},{role:'user',content}];
+    const base=resolveBase(task,input,row.id);
+    const order=root.TAAuthoringPreset.assemble(base,
+      [{role:'system',content:systemPrompt(root.NIJANAI.prompt(task,input),task,row.id)},{role:'user',content}],options);
     const protocol=config.protocol==='auto'?'responses':config.protocol;
     const record={task,reasoningEffort:config.reasoningEffort || 'auto'};
-    const body=requestBody(protocol,messages,config,record,creativeTask(task),info.maxTokens,
-      options.json ?? true,prefix,false,authoringBudget(task,input,options),info.manual || info.context);
+    const body=requestBody(protocol,order.messages,config,record,creativeTask(task),info.maxTokens,
+      options.json ?? true,prefix,false,authoringBudget(task,input,options),info.manual || info.context,undefined,order);
     const payload=JSON.stringify(body);
-    const report=wireBudget(body,payload,protocol,config,record,info,options.measuredInputTokens,undefined,input?.mode);
+    const report=wireBudget(body,payload,protocol,config,record,info,base.active?undefined:options.measuredInputTokens,undefined,input?.mode);
     if(usesStudioBudget(task) && payload.length>requestLimit(info.context))
       Object.assign(report,{fits:false,status:'pause',reason:'本次请求超过字符上限，请减少参考内容或分批处理。'});
-    return {...report,model:listProfiles().find(p=>p.id===row.id)?.model,scope:describeScope(task,options.label,input),input};
+    if(base.missing)Object.assign(report,{fits:false,status:'pause',reason:tr(baseMissing),code:'authoring-preset-missing'});
+    return {...report,model:listProfiles().find(p=>p.id===row.id)?.model,
+      scope:describeScope(task,options.label,input,[],order.basePresetMeta,config),input};
   }
 
   function usageLabel(value) {
@@ -1058,10 +1156,10 @@
   // Keep the original system and user turns intact. Only when the whole fragment
   // would exceed the wire limit, send its largest fitting suffix as the anchor.
   // Stitch against the entire local response regardless of the transmitted length.
-  function continuationBody(build,messages,limit,record) {
+  function continuationBody(build,messages,limit,record,anchorIndex=2) {
     const body=build(messages), excess=JSON.stringify(body).length-limit;
     if(excess<=0)return body;
-    const anchor=messages[2].content, size=text=>JSON.stringify(text).length-2;
+    const anchor=messages[anchorIndex].content, size=text=>JSON.stringify(text).length-2;
     const room=size(anchor)-excess;
     if(room<128)throw tooLarge(record.task);
     let lo=Math.max(0,anchor.length-room), hi=anchor.length;
@@ -1074,7 +1172,7 @@
     const tail=anchor.slice(lo);
     if(tail.length<128)throw tooLarge(record.task);
     record.transportNote='为保留原请求，本轮仅重发已有正文的末段。';
-    return build(messages.map((turn,i)=>i===2?{...turn,content:tail}:turn));
+    return build(messages.map((turn,i)=>i===anchorIndex?{...turn,content:tail}:turn));
   }
 
   const headerEcho='回复包含自定义请求头的值，已隔离本次回复。请核对连接设置后重试。';
@@ -1228,8 +1326,8 @@
         record.protocol = protocol;
         const url = providers.requestUrl(config,protocol);
         const build = turns => requestBody(protocol,turns,config,record,opts.creative,outputLimit,
-          opts.json ?? isLongTask(record.task),images.length ? undefined : opts.prefix,!!opts.continuation,opts.authoringBudget,windowSize,opts.sampling);
-        const body = opts.continuation && !opts.semantic ? continuationBody(build,messages,wireLimit,record) : build(messages);
+          opts.json ?? isLongTask(record.task),images.length ? undefined : opts.prefix,!!opts.continuation,opts.authoringBudget,windowSize,opts.sampling,opts);
+        const body = opts.continuation && !opts.semantic ? continuationBody(build,messages,wireLimit,record,opts.anchorIndex) : build(messages);
         let previousOutputCap;
         const request = async () => {
           // A rejected option or endpoint can change the wire budget, but
@@ -1260,6 +1358,8 @@
           // A compatibility retry may remove the cap from the final payload.
           lastRequestedCap=budget.outputCap;
           if(preset)root.TAChatPresetAI.checkInput(record.task,presetInput);
+          if(!profileRow(registry(),profile.id))throw missingProfile();
+          opts.checkBasePreset?.();
           const response=await providers.request(config,url,{
             method:'POST',signal:activity.signal,body:payload,
             headers:{'Content-Type':'application/json', Accept:'text/event-stream, application/json'},
@@ -1429,14 +1529,15 @@
   function retainRequest(record, messages, options, filter) {
     if (!['edit','pair-review'].includes(record.task) && !record.task.startsWith('create:') && !blueprintTask(record.task)) return;
     if (!['invalid-output','incomplete-output'].includes(record.errorCode) || !record.output.trim()) return;
-    if (messages[0]?.role!=='system' || messages[1]?.role!=='user' ||
+    const sysIdx=options.coreInstructionIndex ?? 0,userIdx=options.payloadIndex ?? 1;
+    if (messages[sysIdx]?.role!=='system' || messages[userIdx]?.role!=='user' ||
         messages.some(message=>typeof message.content!=='string')) return;
     try {
-      const context=JSON.parse(options.localContext ?? messages[1].content);
+      const context=JSON.parse(options.localContext ?? messages[userIdx].content);
       if (!object(context)) return;
       // A partial pass cannot be delivered as a standalone card or book.
       if(context.characterPass || context.worldOutline)return;
-      const data={instruction:messages[0].content,context,creationInput:options.creationInput,profileId:options.profileId,
+      const data={instruction:messages[sysIdx].content,context,creationInput:options.creationInput,profileId:options.profileId,
         // A direct caller may not have attached the Studio's creationInput.
         // Preserve its local selections so resumed requests mask the same text.
         ...(!options.creationInput?.writingSelections && options.writingSelections?.some(item=>
@@ -1595,7 +1696,16 @@
     return !title || labels.includes(title) ? tr(title || labels[0] || '模型请求') : title;
   }
   function isStatusTask(task){return task==='status:design' || task==='create:status';}
-  function describeScope(task,label,input,images=[]){
+  function describeScope(task,label,input,images,base,config){
+    const summary=inputScope(task,label,input,images);
+    if(base.selfReference)return summary+'\n'+tr('已跳过底层创作预设，避免引用正在编辑的预设。');
+    if(!base.active)return summary;
+    const name=outputProtection(config).strict(base.name);
+    const note=root.TAI18n?.t('model.baseSummary',{name,count:base.count,tokens:base.tokens}) ??
+      `底层创作预设 · ${name}（已挂载 ${base.count} 块 · 约 ${base.tokens} Token）`;
+    return summary+'\n'+note;
+  }
+  function inputScope(task,label,input,images=[]){
     const ai=root.NIJANAI, lines=[taskLabel(task,label,input?.mode)];
     if(chatPresetTask(task))return lines[0]+' · '+root.TAChatPresetAI.describeScope(task,input,tr);
     const add=(name,value)=>lines.push(tr(name)+' · '+value);
@@ -1687,11 +1797,12 @@
     if(input.reference?.sourceBook) addBook('参考世界书',input.reference.sourceBook);
     return lines.join('\n');
   }
-  async function runTask(task, context, options) {
+  async function runTask(task, context, options={}) {
     if(checkedPreset(task,context,options)){
       // Only a fresh projection is eligible. In particular, a continuation
       // or an image must never become an unreviewed second input channel.
-      options={signal:options?.signal,profileId:options?.profileId};
+      options={signal:options.signal,profileId:options.profileId,expectedConnection:options.expectedConnection,
+        useFastProfile:options.useFastProfile};
     }
     const images = options?.images ?? [];
     if (!Array.isArray(images)) throw new Error(tr(invalidImage));
@@ -1729,7 +1840,10 @@
       if (limited) throw tooLarge(task,tr('ref.limit', {count:limited.scope.fitEntries}));
     }
     if (unlocking) await ready;
-    const selectedProfile=requestProfile(options?.profileId);
+    const profileId=routing(task,input,options),base=resolveBase(task,input,profileId);
+    if(base.missing)throw Object.assign(Error(tr(baseMissing)),{code:'authoring-preset-missing'});
+    const selectedProfile=requestProfile(profileId);
+    options={...options,profileId};
     if(task==='world-blueprint:entry-continue'){
       const report=inspectRequestBudget(task,input,options);
       const limit=report && providers.smallerEntryLimit(report);
@@ -1766,10 +1880,18 @@
     const {content,prefix}=blocks.length ? {content:[...blocks,{type:'text',text:serialized}]} : taskSegments(input,task);
     options={...options,profileId:selectedProfile.id,localContext:semantic?.original ? JSON.stringify(semantic.original) : localContext,
       prefix,authoringBudget:authoringBudget(task,input,options)};
-    const messages=[{role:'system',content:instruction},{role:'user',content}];
-    if (semantic?.prompt) messages.push({role:'user',content:semantic.prompt});
-    else if (resume && !semantic) messages.push({role:'assistant',content:resume.output},
+    const core=[{role:'system',content:instruction},{role:'user',content}];
+    if (semantic?.prompt) core.push({role:'user',content:semantic.prompt});
+    else if (resume && !semantic) core.push({role:'assistant',content:resume.output},
       {role:'user',content:'【虚构故事手稿续写】上一条虚构文学与互动角色卡编辑任务的 JSON 输出被截断。请继续完成同一手稿编辑任务，紧接最后一个字符，只写剩余片段，完成原请求的同一个 JSON。不要重复前文、重新开始或添加说明。'});
+    const {messages,basePresetMeta,...order}=root.TAAuthoringPreset.assemble(base,core,{json:options.json,fragment:!!resume && !semantic});
+    options={...options,...order,measuredInputTokens:base.active?undefined:options.measuredInputTokens};
+    // A credential flush or quota reservation can yield to edits before POST.
+    if(base.active)options.checkBasePreset=()=>{
+      const live=resolveBase(task,input,profileId);
+      if(!live.active || !sameJsonValue(base.pre,live.pre) || !sameJsonValue(base.post,live.post))
+        throw Object.assign(Error(tr('底层创作预设已变化，请重新确认后再发送。')),{code:'authoring-preset-changed'});
+    };
     const partialTask=task==='create:character' && input.characterPass || task==='create:world' && input.worldOutline;
     const response = await requestResult(messages,
       Object.assign({}, options, {
@@ -1786,7 +1908,7 @@
           : {kind:'character',id:input.reference.card.id,name:input.reference.card.name}} : task === 'edit' && input.targets?.length ? {work:input.targets[0].target === 'entry'
           ? {kind:'book', id:input.bookId, name:input.reference?.book?.name}
           : {kind:'character', id:input.targets[0].id, name:input.targets[0].name}} : null,
-        scopeSummary:describeScope(task,options?.label,input,images),
+        scopeSummary:describeScope(task,options?.label,input,images,basePresetMeta,selectedProfile.config),
       }),
       chatPresetTask(task)?input:undefined,
     );
@@ -1962,7 +2084,7 @@
     return {providerId,provider:providers.providerLabel(providers.getProvider(providerId)),protocol,models,
       selectedModel:protocol==='gemini'?geminiModelId(model):model};
   }
-  async function countTokens(messages, {signal,preserveOrder=false} = {}) {
+  async function countTokens(messages, {signal,preserveOrder=false,payloadIndex=1,prefix} = {}) {
     const available = tokenCountAvailability();
     if (!available.ok) return available;
     const config = load(), controller = new AbortController();
@@ -1976,7 +2098,7 @@
       messages=checkedMessages(messages);
       images=messages.flatMap(message=>Array.isArray(message.content)?message.content.filter(part=>part.type==='image'):[]);
       providers.validateConnection(config);
-      const url=providers.requestUrl(config,config.protocol,'count'), body=providers.countBody(messages,config,preserveOrder);
+      const url=providers.requestUrl(config,config.protocol,'count'), body=providers.countBody(messages,config,preserveOrder,payloadIndex,prefix);
       if (!body) return {ok:true,tokens:0};
       const response=await providers.request(config,url,{method:'POST',signal:controller.signal,
         headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -2078,6 +2200,7 @@
     chat,
     semanticFindings,
     profiles, listProfiles, selectProfile, newProfile, capabilities, nextReasoningEffort, lowerReasoningEffort, reasoningAdvice,
+    renameProfile, duplicateProfile, deleteProfile, fastProfileId, setFastProfile, isFastTask, effectiveProfileId,
     rememberedModels: ({current=false, profileId}={}) => {
       const row=profileRow(registry(),profileId);
       if (!row) return [];
