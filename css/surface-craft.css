@@ -3057,3 +3057,71 @@ body.has-bg-tasks .toasts .toast-action { color: var(--ink); }
 @media (prefers-reduced-motion: reduce) {
   .qv-bg-tray *, .qv-base-badge { animation: none !important; transition: none !important; }
 }
+
+/* Shared floating surfaces. Theme colors remain the fallback for imported
+   SillyTavern skins which do not supply the room's optical tokens. */
+body.room-theme {
+  --qv-panel-tint: color-mix(in srgb, var(--paper) 92%, white);
+  --qv-panel-rim: color-mix(in srgb, var(--qv-edge-cool, var(--brass)) 34%, var(--line));
+  --qv-panel-shadow: 0 24px 62px -14px rgba(6, 5, 24, .5);
+  --qv-panel-frost: blur(var(--qv-glass-blur, 18px)) saturate(var(--qv-glass-sat, 145%));
+  --qv-panel-layers:
+    var(--qv-frost-grain, none),
+    linear-gradient(135deg, var(--qv-glass-sheen, transparent), var(--qv-glass-sheen-mid, transparent) 34%, transparent 65%),
+    radial-gradient(28rem circle at 4% 0%, color-mix(in srgb, var(--qv-edge-cool, var(--brass)) 16%, transparent), transparent 68%),
+    radial-gradient(22rem circle at 99% 100%, color-mix(in srgb, var(--qv-edge-warm, var(--brass)) 12%, transparent), transparent 65%),
+    linear-gradient(164deg, var(--qv-glass-a, var(--paper)), var(--qv-glass-b, var(--paper-2)) 52%, var(--qv-glass-c, var(--paper)));
+}
+body.room-theme[data-page-scheme="light"] {
+  --qv-panel-tint: color-mix(in srgb, var(--paper) 75%, white);
+  --qv-panel-shadow: 0 22px 65px -16px rgba(51, 37, 92, .32);
+}
+body.room-theme.st-imported-theme { --qv-panel-tint: var(--paper); }
+body.room-theme .qv-glass-panel,
+body.room-theme dialog.cp-dialog.qv-glass-panel {
+  color: var(--ink);
+  border: 1px solid var(--qv-panel-rim);
+  background-color: var(--qv-panel-tint);
+  background-image: var(--qv-panel-layers);
+  background-size: 128px 128px, 100% 100%, 100% 100%, 100% 100%, 100% 100%;
+  backdrop-filter: var(--qv-panel-frost);
+  box-shadow: inset 0 1px var(--qv-glass-top, transparent), inset 1px 0 var(--qv-glass-left, transparent),
+    inset 0 -1px var(--qv-glass-bot, transparent), var(--qv-panel-shadow);
+}
+body.room-theme .qv-glass-panel > .cp-header {
+  background: color-mix(in srgb, var(--qv-panel-tint) 88%, transparent);
+  backdrop-filter: var(--qv-panel-frost);
+}
+body.room-theme[data-page-scheme] :is(.qv-glass-panel, .cp-native) button.btn.btn-primary:disabled,
+body.room-theme :is(.qv-glass-panel, .cp-native) :is(button.btn, input, textarea, select):disabled {
+  opacity: 1;
+  filter: none;
+  color: color-mix(in srgb, var(--ink) 72%, var(--paper));
+  background: color-mix(in srgb, var(--ink) 6%, var(--qv-panel-tint));
+  border: 1px dashed color-mix(in srgb, var(--ink) 36%, var(--paper));
+  box-shadow: none;
+  text-shadow: none;
+  cursor: not-allowed;
+}
+body.room-theme :is(.qv-glass-panel, .cp-native) input[type="checkbox"]:disabled {
+  outline: 1px dashed currentColor;
+  outline-offset: 2px;
+  accent-color: var(--ink-soft);
+}
+body.room-theme .qv-glass-panel label:has(> input:disabled) {
+  color: color-mix(in srgb, var(--ink) 76%, var(--paper));
+  opacity: 1;
+}
+html[data-motion="off"] .qv-glass-panel,
+html[data-motion="off"] .qv-glass-panel * {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .qv-glass-panel, .qv-glass-panel * {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

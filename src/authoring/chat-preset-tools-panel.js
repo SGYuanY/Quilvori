@@ -31,7 +31,7 @@
   }
 
   function stitch(ctx,initial){
-    const {doc}=ctx,box=modal('积木缝合器','stitch',doc.name);
+    const {doc}=ctx,box=modal('跨预设借块','stitch',doc.name);
     if(!doc.prompt_order.length){box.body.append(info('请先添加作用域。'));return;}
     const sources=el('div','cp-sources stack'),query=input('filter','','search');
     const preview=el('section','stack'),chosen=new Set(),blocks=[];
@@ -87,7 +87,7 @@
         controls.set(block,control);
         const g=membership.get(block);
         if(g)item.append(badge(g.name,'soft',true));
-        if(block.noSend)item.append(badge(t('不送模'),'danger'));
+        if(block.noSend)item.append(badge(t('仅本地保留'),'danger'));
         if(block.locked)item.append(badge(t('已锁定'),'warn'));
         control.onchange=()=>{if(control.checked)chosen.add(block);else chosen.delete(block);if(g)updateGroup(g);invalidate();};
         if(select){control.checked=true;chosen.add(block);}
@@ -163,7 +163,7 @@
       for(const change of plan.crossScopeImpacts)preview.append(impact(change.name+' · '+change.id,change.scopeIds));
       const reviewed=reviewReferences(plan.next,preview);
       const accept=box.button('apply-stitch','确认缝合',async()=>{
-        await ctx.commit(reviewed(ops.applyStitch(doc,plan)),'积木缝合器',scopes.value);box.close();
+        await ctx.commit(reviewed(ops.applyStitch(doc,plan)),'跨预设借块',scopes.value);box.close();
       },true);
       preview.append(el('div','cp-dialog-foot',accept));
       preview.scrollIntoView({block:'nearest'});
@@ -177,7 +177,7 @@
       el('div','cp-dialog-foot',amount,box.button('advisor','AI 建议落位',()=>{
         ctx.guard();invalidate();
         const blocks=[...chosen];
-        if(blocks.some(b=>b.noSend))throw Error('请先取消勾选不送模的源块。');
+        if(blocks.some(b=>b.noSend))throw Error('请先取消勾选仅本地保留的源块。');
         if(!blocks.length || blocks.length>24)throw Error('请选择 1 至 24 个源块。');
         const checked={...ctx,guard(){
           ctx.guard();
@@ -323,7 +323,7 @@
     const picker=root.TAProfilePicker.create({onChange:id=>{profileId=id;}});
     return {picker,options:signal=>({signal,profileId})};
   }
-  function revise(ctx){return root.TAChatPresetAIPanel.revise(ctx);}
+  function revise(ctx){return root.TAChatPresetAIPanel.open(ctx,'revise');}
   function connector(){
     const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');
     svg.setAttribute('viewBox','0 0 20 28');svg.setAttribute('aria-hidden','true');
@@ -365,48 +365,78 @@
     }
     return report;
   }
-  function previewDiagnosis(ctx,box,model,trigger,host){
-    ctx.guard();
-    const api=root.NIJANModel,task='chat-preset:diagnose',options=model.options(box.signal);
-    const input=root.TAChatPresetAI.projectDiagnose(ctx.doc,{scopeId:scope(ctx.doc).character_id,trigger:trigger.value});
-    const budget=api.inspectRequestBudget(task,input,options);
-    if(!budget)throw Error('模型配置已失效');
-    const preview=el('section','cp-source stack',raw('strong',budget.scope),
-      info('只读诊断仅发送有效块正文和其他可见块的目录。'),
-      info('chatPreset.diagnosticBudget',{input:budget.inputTokens,reply:budget.reservedTokens,
-        margin:budget.safetyTokens,window:budget.windowTokens}),info(budget.reason));
-    preview.dataset.cpBudget=budget.status;
-    if(input.prompts.some(p=>p.truncated))preview.append(info('长块已截断，摘录仅作线索。'));
-    if(budget.uncertainWindow && budget.fits)preview.append(info('可在模型设置中填写上下文窗口，或先缩小范围。'));
-    const ready=api.configured(options.profileId),initial=api.connectionIdentity();
-    if(!ready)preview.append(info('请先在设置里连接模型并解锁密钥。'));
-    // A one-off profile can change without changing the active connection.
-    let changed=false;
-    root.addEventListener('quilvori-credential-status',()=>{changed=true;},{once:true,signal:box.signal});
-    function guard(){
-      ctx.guard();box.signal.throwIfAborted();
-      if(changed || !preview.isConnected || trigger.value!==input.trigger ||
-        options.profileId!==model.options().profileId || initial!==api.connectionIdentity())throw Error('chatPreset.stale');
+  function inspectScript(json){
+    const inspector=root.TAStScriptInspector,report=inspector.inspect(json);
+    const box=modal('酒馆助手脚本 · 只读透视','script');
+    box.dialog.classList.add('cp-script-inspector');
+    const state=enabled=>badge(t(enabled?'启用':'禁用'),enabled?'ok':'soft');
+    const head=el('section','cp-script-overview',
+      row(raw('strong',report.name || '—'),state(report.enabled),badge(t('只读 · 未执行、未保存'),'ok')),
+      row(badge(t('chatPreset.bytes',{bytes:report.bytes}),'soft'),badge(t('chatPreset.scriptLines',{count:report.lineCount}),'soft'),
+        report.truncated?badge(t('已截断'),'warn'):null,report.id!=null?raw('code','ID · '+report.id):null),
+      raw('p',report.whyNotPreset,'help'));
+    if(report.buttons.length){
+      const buttons=row(el('strong',null,t('快捷按钮')));
+      for(const item of report.buttons)buttons.append(row(raw('span',item.name),state(item.enabled)));
+      head.append(buttons);
     }
-    const send=box.button('request-diagnose','发送诊断请求',async()=>{
-      guard();box.notice(t('正在生成…'));
-      const result=await api.runTask(task,input,options);
-      guard();box.notice(t('AI 体检诊断'));
-      host.replaceChildren(diagnosisReport(ctx,box,result));
-      host.scrollIntoView({block:'nearest'});
-    },true);
-    send.disabled=!budget.fits || !ready;
-    preview.append(row(send));
-    host.replaceChildren(preview);host.scrollIntoView({block:'nearest'});
+    const media=report.embeddedMedia;
+    head.append(row(el('strong',null,t('内嵌媒体')),
+      info('chatPreset.embeddedMedia',{count:media.count,bytes:media.estimatedBytes}),
+      ...Object.entries(media.byMime).map(([mime,count])=>badge(mime+' × '+count,'soft',true))));
+    const features=el('div','cp-script-features');
+    const names={floatingUi:'悬浮面板',networkIntercept:'网络请求或拦截',presetAccess:'预设访问',
+      regexAccess:'正则访问',localStorage:'本地存储',externalHosts:'外部主机'};
+    for(const [key,caption] of Object.entries(names)){
+      const {count,found,lines}=report.capabilities[key];
+      const item=el('div','cp-feature',el('span',null,t(caption)),badge(String(count),found?'warn':'soft'));
+      item.dataset.feature=key;
+      if(lines.length)item.append(raw('small',lines.map(line=>'L'+line).join(' · ')));
+      features.append(item);
+    }
+    const outline=el('nav','cp-script-outline',el('strong',null,t('分区目录')));
+    if(!report.outline.length)outline.append(info('未找到分区标题'));
+    const hits=el('div','cp-script-hits stack'),query=input('script-search','','search');
+    hits.setAttribute('role','status');
+    function search(value){
+      const results=inspector.search(json,value,{contextLines:1});
+      hits.replaceChildren();
+      if(!results.length)hits.append(info('没有匹配的结果'));
+      for(const match of results){
+        const code=raw('pre','','cp-code');
+        for(const entry of [...match.context,match].sort((a,b)=>a.line-b.line)){
+          const line=raw('span',entry.line+'  '+entry.text);
+          if(entry===match)line.dataset.cpHit=String(match.line);
+          code.append(line);
+        }
+        hits.append(code);
+      }
+      hits.scrollTop=0;
+    }
+    for(const {line,title} of report.outline){
+      const button=el('button','btn btn-small',raw('code','L'+line),raw('span',title));
+      button.type='button';button.dataset.cpLine=String(line);
+      button.onclick=()=>{query.value=String(line);search(line);hits.scrollIntoView({block:'nearest'});};
+      outline.append(button);
+    }
+    function submit(){
+      const term=query.value.trim(),range=/^#?(\d+)(?:\s*[-–]\s*(\d+))?$/.exec(term);
+      search(range?{from:Number(range[1]),to:Number(range[2] ?? range[1])}:term);
+    }
+    query.onkeydown=event=>{if(event.key==='Enter' && !event.isComposing){event.preventDefault();submit();}};
+    box.body.append(head,features,row(...report.externalHosts.map(host=>badge(host,'soft',true))),
+      info('静态特征仅供参考，仅在酒馆助手启用可信脚本。'),
+      el('div','cp-script-split',outline,el('section','stack',
+        row(label('关键词或行号',query),action('search-script','搜索',submit,true)),hits)));
   }
   function structure(ctx){
-    const {doc}=ctx,box=modal('结构拆解','structure',doc.name+' · '+scopeLabel(scope(doc)?.character_id ?? '100001')),model=connection();
+    const {doc}=ctx,box=modal('发送透视','structure',doc.name+' · '+scopeLabel(scope(doc)?.character_id ?? '100001')),model=connection();
     if(!doc.prompt_order.length){box.body.append(info('请先添加作用域。'));return;}
     const trigger=menu('structure-trigger',triggerChoices.map(([k,v])=>[k,t(v)]),'normal');
     const view=menu('structure-view',[['effective',t('有效发送')],['all',t('全部已定义块')]],'effective');
     const summary=el('div','cp-actions'),flow=el('div','cp-flow-wrap'),channels=el('div','cp-channels');
     const details=el('section','cp-detail stack'),explanation=el('section'),detailTitle=el('h3',null,t('提示块详情'));
-    const labels={trigger:'条件触发',disabled:'当前作用域已禁用',omitted:'未编入当前序列',private:'不送模',
+    const labels={trigger:'条件触发',disabled:'当前作用域已禁用',omitted:'未编入当前序列',private:'仅本地保留',
       duplicate:'重复引用','unknown-marker':'未知占位块',empty:'正文为空',missing:'找不到块定义'};
     const nodes=new Map(),segments=[],chips=new Map();
     let selection,analysis,arrows=[];
@@ -426,7 +456,7 @@
       if(!p){details.replaceChildren(detailTitle,raw('strong',item.identifier),info('找不到块定义'));return;}
       const badgeWrap=el('div','cp-actions');
       if(item.locked)badgeWrap.append(badge(t('已锁定'),'warn'));
-      if(item.noSend)badgeWrap.append(badge(t('不送模'),'danger'));
+      if(item.noSend)badgeWrap.append(badge(t('仅本地保留'),'danger'));
       if(ops.isSeparator(p))badgeWrap.append(badge(t('分隔条'),'soft'));
       for(const r of item.reasons)if(r!=='private')badgeWrap.append(badge(t(labels[r]),'soft'));
       const tools=row();
@@ -443,7 +473,7 @@
         active?.click();active?.focus();
       });
       tools.append(flag('lockedIdentifiers',item.locked,item.locked?'解锁提示块':'锁定提示块'),
-        flag('noSendIdentifiers',item.noSend,item.noSend?'允许送模':'不送模'),
+        flag('noSendIdentifiers',item.noSend,item.noSend?'允许发送给 AI':'仅本地保留'),
         box.button('locate','定位到编辑器',()=>{ctx.guard();box.close();ctx.locate(item.identifier);},true));
       const meta=[roleText(item.role),item.index<0?'—':'#'+(item.index+1),
         item.position===1?'@D'+item.depth+' · '+item.order:'',item.triggers.join(' / ')].filter(Boolean).join(' · ');
@@ -569,7 +599,10 @@
     };
     view.onchange=paint;trigger.onchange();
     model.picker.addEventListener('change',()=>explanation.replaceChildren());
-    const diagnose=box.button('diagnose','AI 体检诊断',()=>previewDiagnosis(ctx,box,model,trigger,explanation));
+    const diagnose=box.button('diagnose','AI 体检诊断',()=>{
+      ctx.guard();box.close();
+      root.TAChatPresetAIPanel.open(ctx,'diagnose',{trigger:trigger.value,profileId:model.options().profileId,inspect:true});
+    });
     const explain=box.button('explain','AI 分组解说',async()=>{
       ctx.guard();box.notice(t('正在生成…'));
       const context=ops.sanitizeForModel(doc);
@@ -670,7 +703,7 @@
         if(protection)changes.append(info(protection==='anchor'?'私密块原位置已失效，请保留本地或重新定位后比对。':
           protection==='relocated'?'私密块已重新定位。请核对新位置和磁盘变更，再选择保留哪个版本。':
           protection==='omitted'?'采用磁盘可能丢失本地导出时排除的字段，请确认保留哪个版本。':
-          protection==='visibility'?'不送模标记发生变化，请确认要保留的版本。':'磁盘与私密块标识冲突，请核对正文和顺序。'));
+          protection==='visibility'?'“仅本地保留”设置已更改，请确认要保留的版本。':'磁盘与私密块标识冲突，请核对正文和顺序。'));
         changes.append(row(detail,choice,locked?badge(t('已锁定'),'warn'):null));
         if(affectedScopes?.length)changes.append(impact(id,affectedScopes));
       }
@@ -858,7 +891,7 @@
     const {doc,identity}=ctx,db=root.TALibraryDB,bridge=root.nijanDesktop;
     let binding=db.database()?await db.readChatPresetSync(doc.id):null;
     ctx.guard();
-    const box=modal('比对与同步','sync',doc.name),work=el('section','stack'),desktop=el('section','stack');
+    const box=modal('同步到酒馆','sync',doc.name),work=el('section','stack'),desktop=el('section','stack');
     function exportPack(){
       ctx.guard();
       const name=root.TAStBundle.portableStem(doc.name,'preset');
@@ -905,7 +938,7 @@
       showDifferences(ctx,box,work,disk,base,{stripped,prior:prior ?? undefined,apply:async next=>{
         const binding=verify && await verify(next);
         ctx.guard();box.signal.throwIfAborted();
-        if(!sameValue(doc,next))await ctx.commit(next,'比对与同步');
+        if(!sameValue(doc,next))await ctx.commit(next,'同步到酒馆');
         if(binding)await remember(binding);
       }});
     }
@@ -1208,5 +1241,5 @@
     },true);
     box.body.append(remove,summary,warning(),el('div','cp-dialog-foot',extract));
   }
-  root.TAChatPresetTools={stitch,structure,revise,sync,configure,migrate,assets,extractionResult,reviewReferences,impact};
+  root.TAChatPresetTools={inspectScript,diagnosisReport,stitch,structure,revise,sync,configure,migrate,assets,extractionResult,reviewReferences,impact};
 })(globalThis);

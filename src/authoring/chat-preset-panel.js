@@ -81,11 +81,12 @@
     node.onchange=()=>change(node.checked);
     return el('label','check',node,el('span',null,t(title)));
   }
-  function modal(title,kind,subtitle=''){
-    const dialog=el('dialog','cp-dialog'),body=el('div','cp-body stack'),status=el('p','cp-message');
+  function panel(title,kind,subtitle='',drawer=false){
+    const dialog=el(drawer?'aside':'dialog','cp-dialog qv-glass-panel'+(drawer?' cp-ai-drawer':'')),
+      body=el('div','cp-body stack'),status=el('p','cp-message');
     dialog.dataset.cpDialog=kind;dialog.setAttribute('aria-label',t(title));
     status.setAttribute('role','status');status.hidden=true;
-    const close=action('close','关闭',dismiss);
+    const close=action(drawer?'ai-close':'close','关闭',dismiss);
     const headLeft=el('div','cp-dialog-head-left',el('h2',null,t(title)));
     if(subtitle)headLeft.append(badge(subtitle,'soft',true));
     dialog.append(el('header','cp-header',headLeft,close),status,body);
@@ -95,8 +96,9 @@
       if(dialog.open)dialog.close();
       dialog.remove();
     }
-    dialog.onclose=dismiss;
-    document.body.append(dialog);dialog.showModal();
+    if(!drawer)dialog.onclose=dismiss;
+    document.body.append(dialog);
+    if(!drawer)dialog.showModal();
     function notice(message){status.hidden=false;status.textContent=message;dialog.scrollTop=0;}
     function button(key,title,fn,primary=false,canRun){
       return action(key,title,async()=>{
@@ -111,6 +113,7 @@
     }
     return {dialog,body,notice,button,signal:abort.signal,close:dismiss};
   }
+  const modal=(title,kind,subtitle)=>panel(title,kind,subtitle);
   async function pick(onSelect){
     const file=await ui().pickFile('.json,application/json',false);
     if(!file)return;
@@ -123,11 +126,8 @@
     const name=file.name.replace(/\.json$/i,'');
     // All JSON pickers, including temporary stitch sources and offline
     // comparisons, must stop before an independent script reaches the library.
-    if(json?.type==='script'){
-      const result=core.classifyImport(json),title=result.name || name;
-      const box=modal('酒馆助手脚本','script',title);
-      box.body.append(raw('strong',title),row(badge(result.type,'soft',true),info('chatPreset.bytes',{bytes:file.size})),
-        info('这是独立脚本，未保存或执行。请在酒馆助手的脚本库中导入原文件，仅启用可信脚本。'));
+    if(root.TAStScriptInspector.isStandaloneScript(json)){
+      root.TAChatPresetTools.inspectScript(json);
       return;
     }
     return {json,name};
@@ -232,10 +232,10 @@
     })));
   }
   const drafts=new Map();
-  let library,selected,feedback,queued,recentPair,view='shelf',mode='easy',shelfQuery='';
+  let library,selected,feedback,queued,recentPair,view='shelf',mode='easy',shelfQuery='',shelfFilter='all';
   function reset(){
     if(library!==owner()){
-      library=owner();drafts.clear();selected=feedback=queued=recentPair=undefined;view='shelf';mode='easy';shelfQuery='';
+      library=owner();drafts.clear();selected=feedback=queued=recentPair=undefined;view='shelf';mode='easy';shelfQuery='';shelfFilter='all';
     }
   }
   function guard(expected,identity){
@@ -281,15 +281,78 @@
     },true)));
     name.focus();name.select();
   }
-  function architectButton(pane,identity,key='architect',ctx){
-    return action(key,'AI 搭骨架',()=>{
-      function guard(){
-        if(!pane.isConnected || identity!==owner())throw Error('chatPreset.stale');
-        ctx?.guard();
+  // Drawer sessions keep a document snapshot across navigation. Other tools
+  // also require their originating pane to be mounted.
+  function context(identity,doc,pane){
+    function current(expected=doc){
+      if(identity!==owner() || pane && !pane.isConnected)throw Error('chatPreset.stale');
+      if(!expected)return;
+      if(drafts.get(String(expected.id))?.dirty)throw Error('请先保存或放弃编辑。');
+      return guard(expected,identity);
+    }
+    function open(id,block){
+      const target=document.querySelector('[data-prompts-pane="native"]');
+      selected=id;view='editor';
+      if(!target)ui().openAddress('prompts.html?tab=native');
+      const host=target ?? document.querySelector('[data-prompts-pane="native"]');
+      if(host){
+        render(host,block);
+        if(core.isId(block))listFocus(host,block);
       }
-      guard();
-      root.TAChatPresetAIPanel.architect({guard,create:next=>save(next,null,'AI 搭骨架',identity)});
+    }
+    return {doc,identity,guard:current,open,
+      session:()=>context(identity,doc && structuredClone(doc)),
+      create(next,reason){current();return save(next,null,reason,identity);},
+      commit(next,reason,scopeId){current();return save(next,doc,reason,identity,null,scopeId);},
+      convertTemplate(source){
+        current(source);
+        const next=structuredClone(source);
+        delete next.meta.isTemplate;
+        return save(next,source,'转为普通预设',identity);
+      },
+      locate(id){open(doc.id,id);},
+      target(targetId,block){
+        if(drafts.get(String(targetId))?.dirty)throw Error('请先保存或放弃编辑。');
+        queued=block;open(targetId);
+      }};
+  }
+
+  function moreTools(entries){
+    const trigger=el('button','btn btn-small',t('更多工具 ▾'));
+    trigger.type='button';trigger.dataset.cp='more-tools';
+    const list=el('div','cp-more-menu qv-glass-panel');
+    list.popover='auto';list.id='cp-tools';
+    list.setAttribute('aria-label',t('更多工具 ▾'));list.setAttribute('role','group');
+    trigger.popoverTargetElement=list;
+    trigger.setAttribute('aria-controls',list.id);trigger.setAttribute('aria-expanded','false');
+    for(const [key,title,summary,run] of entries){
+      const button=action(key,title,()=>{list.hidePopover();return run();});
+      button.replaceChildren(el('strong',null,t(title)),el('small',null,t(summary)));
+      list.append(button);
+    }
+    list.addEventListener('beforetoggle',event=>{
+      const opening=event.newState==='open';
+      trigger.setAttribute('aria-expanded',String(opening));
+      if(!opening){
+        if(list.contains(document.activeElement))trigger.focus({preventScroll:true});
+        return;
+      }
+      const rect=trigger.getBoundingClientRect();
+      list.style.setProperty('--cp-anchor-x',innerWidth-rect.right+'px');
+      list.style.setProperty('--cp-anchor-y',rect.bottom+8+'px');
     });
+    list.addEventListener('toggle',event=>{
+      if(event.newState==='open'){list.scrollTop=0;list.firstElementChild.focus({preventScroll:true});}
+    });
+    list.onkeydown=event=>{
+      const item=event.target;
+      if(event.key==='ArrowDown' || event.key==='ArrowUp'){
+        event.preventDefault();
+        (event.key==='ArrowDown'?item.nextElementSibling || list.firstElementChild:
+          item.previousElementSibling || list.lastElementChild).focus();
+      }
+    };
+    return el('div','cp-more',trigger,list);
   }
   async function importJson(identity){
     const data=await pick();if(!data || identity!==owner())return;
@@ -335,14 +398,14 @@
     const panel=el('section','cp-source stack');
     let includePrivate=false,acknowledged=false,stripScripts=false;
     if(privateCount){
-      const warning=check('ack-private','我知道目标酒馆不会继承本地不送模保护',false,on=>{
+      const warning=check('ack-private','我知道酒馆不会继承“仅本地保留”设置',false,on=>{
         acknowledged=on;invalidate();
       });
       warning.hidden=true;
       const safe=el('div','stack',info('chatPreset.excluded',{count:privateCount}));
       if(removed.length)safe.append(info('疑似含私密副本或无法核实，安全导出会移除以下字段。'),
         raw('pre',removed.map(item=>item.path).join('\n')));
-      panel.append(safe,check('include-private','个人完整备份（含不送模私密块）',false,on=>{
+      panel.append(safe,check('include-private','个人完整备份（含仅本地保留的规则）',false,on=>{
         includePrivate=on;acknowledged=false;warning.querySelector('input').checked=false;
         warning.hidden=!on;safe.hidden=on;invalidate();
       }),warning);
@@ -352,7 +415,7 @@
     }));
     panel.hidden=!privateCount && !scripts.length;
     return {panel,options(){
-      if(includePrivate && !acknowledged)throw Error('请先确认不送模保护的变化。');
+      if(includePrivate && !acknowledged)throw Error('请先确认“仅本地保留”设置的变化。');
       return {includePrivate,stripScripts,excludeUnsafeExtensions:!includePrivate};
     }};
   }
@@ -656,7 +719,7 @@
       else if(duplicate)metas.push(t('重复引用'));
       else if(!enabled)metas.push(t('已禁用'));
       if(locked)metas.push(t('已锁定'));
-      if(noSend)metas.push(t('不送模'));
+      if(noSend)metas.push(t('仅本地保留'));
       const btn=el('button','cp-select'+(!enabled && !marker?' is-off':''),titleRow,
         marker && mode==='easy'?null:raw('small',metas.filter(Boolean).join(' · '),'cp-select-meta'));
       btn.type='button';btn.dataset.cpBlock=key;btn.dataset.marker=String(marker);
@@ -777,11 +840,8 @@
     });
     const status=controls?.status ?? metadata.read(doc).status;
     configure.disabled=!current || status==='unsupported' || status==='invalid';
-    const organize=action('organize','AI 整理分组与档位',()=>{
-      ctx.guard();root.TAChatPresetAIPanel.organize(ctx);
-    });
-    organize.disabled=configure.disabled;
-    const scopeBar=el('div','cp-scope-bar',row(easyScopePill,scopeField,addScope),row(configure,organize,add));
+    const recipes=action('open-recipes','+ 规则积木',()=>{ctx.guard();root.TAChatPresetRecipePanel.open(ctx);});
+    const scopeBar=el('div','cp-scope-bar',row(easyScopePill,scopeField,addScope),row(configure,recipes,add));
     const modes=row();
     if(status==='unsupported')modes.append(info('分组配置来自其他版本，已按只读保留。'));
     if(status==='invalid')modes.append(info('分组配置格式有误，已保留原始数据并暂停快捷切换。'));
@@ -834,7 +894,7 @@
     enabled.querySelector('input').disabled=!canAuthorToggle;
     if(!canAuthorToggle)enabled.title=t(ref?'已锁定':'未编入');
     const tools=el('div','cp-block-toggles',enabled);
-    for(const [key,title] of [['lockedIdentifiers','锁定提示块'],['noSendIdentifiers','不送模']]){
+    for(const [key,title] of [['lockedIdentifiers','锁定提示块'],['noSendIdentifiers','仅本地保留（不发给 AI）']]){
       tools.append(check(key,title,has(doc.meta[key],id),on=>{
         doc.meta[key]=toggle(doc.meta[key],id,on);changed();paint();
         host.querySelector('[data-cp-field="'+key+'"]').focus();
@@ -851,6 +911,16 @@
         info('这里由 SillyTavern 自动填入角色卡、世界书或聊天记录，无需手写正文。'),
         info('系统占位块由酒馆填充，正文只读。')));
       return;
+    }
+    if(!stitch.isSeparator(p)){
+      const local=has(doc.meta.noSendIdentifiers,id),assistant=root.TAChatPresetAIPanel;
+      const explain=action('explain-block','✦ AI 白话讲这条',()=>assistant.open(ctx,'explain_block',{id,immediate:true}));
+      const revise=action('revise-block','AI 改写 / 拆块',()=>assistant.open(ctx,'revise',{id}));
+      const keep=action('save-recipe','存为我的积木',()=>{ctx.guard();root.TAChatPresetRecipePanel.saveBlock(ctx,id);});
+      explain.disabled=local || !current;revise.disabled=explain.disabled || locked;keep.disabled=local;
+      const strip=el('div','cp-block-actions',explain,revise,keep);
+      if(local)strip.append(info('仅本地保留的规则不能发给 AI 或存为积木。'));
+      form.append(strip);
     }
     const fields=el('fieldset','stack'),name=input('block-name',p.name ?? ''),content=input('content',p.content ?? '','textarea');
     const role=menu('role',[...new Set([p.role ?? 'system',...roles.keys()])].map(r=>[r,roleText(r)]),p.role);
@@ -951,12 +1021,14 @@
     btn?.focus({preventScroll:true});btn?.scrollIntoView({block:'nearest'});
   }
   function renderShelf(pane,docs,activeDoc,identity){
-    const tools=root.TAChatPresetTools;
+    const tools=root.TAChatPresetTools,ctx=context(identity,null,pane);
     const bar=el('div','cp-hero-actions',
-      action('new','新建预设',()=>newPreset(identity),true),
-      architectButton(pane,identity),
+      action('open-templates','母版库',()=>root.TAChatPresetTemplates.open(ctx),true),
+      action('open-recipes','规则积木超市',()=>root.TAChatPresetRecipePanel.open(ctx)),
+      action('ai-hub','✦ AI 预设助手',()=>root.TAChatPresetAIPanel.open(ctx,'architect')),
       action('import','导入 ST JSON',()=>importJson(identity)),
-      action('convert','复制旧预设',()=>convert(identity)));
+      action('new','新建预设',()=>newPreset(identity)));
+    const legacy=action('convert','复制旧预设',()=>convert(identity));
     const hero=el('header','cp-hero',
       el('div','cp-hero-copy',
         el('div','cp-hero-kicker',raw('span','✦ '+t('对话预设工坊')),badge(t('酒馆兼容 · 自动剥离密钥'),'soft')),
@@ -969,9 +1041,7 @@
     if(feedback){pane.append(report(feedback.stripped,feedback.warnings));feedback=null;}
     if(!docs.length){
       const empty=el('section','paper cp-empty',el('h3',null,t('还没有原生对话预设')),
-        info('从默认预设开始，或导入酒馆的对话补全 JSON。'),
-        row(action('new-empty','新建预设',()=>newPreset(identity),true),architectButton(pane,identity,'architect-empty'),
-          action('import-empty','导入 ST JSON',()=>importJson(identity))));
+        info('从默认预设开始，或导入酒馆的对话补全 JSON。'),legacy);
       pane.append(empty);
       if(queued)pane.append(info('新建或导入一份目标预设后即可缝合。'));
       return;
@@ -981,22 +1051,16 @@
       render(pane);
       if(after)after();
     };
-    const makeQuickCtx=doc=>({
-      doc,identity,
-      guard(){if(!pane.isConnected)throw Error('chatPreset.stale');return guard(doc,identity);},
-      commit(next,reason,scopeId){return save(next,doc,reason,identity,null,scopeId);},
-      locate(id){selected=doc.id;view='editor';render(pane,id);listFocus(pane,id);},
-      target(targetId,block){selected=targetId;queued=block;view='editor';render(pane);},
-    });
+    const makeQuickCtx=doc=>context(identity,doc,pane);
     // Continue-editing banner
     const latest=activeDoc ?? docs[0],lStats=docStats(latest);
     const resumeBtn=el('button','btn btn-small btn-primary',t('进入编辑'));
     resumeBtn.type='button';resumeBtn.dataset.cpOpen=String(latest.id);
     resumeBtn.onclick=()=>openDoc(latest);
-    const resumeStitch=action('shelf-stitch','积木缝合器',()=>{
+    const resumeStitch=action('shelf-stitch','跨预设借块',()=>{
       const ctx=makeQuickCtx(latest);ctx.guard();return tools.stitch(ctx);
     });
-    const resumeMap=action('shelf-structure','结构拆解',()=>{
+    const resumeMap=action('shelf-structure','发送透视',()=>{
       const ctx=makeQuickCtx(latest);ctx.guard();return tools.structure(ctx);
     });
     const resume=el('aside','cp-resume-banner',
@@ -1014,17 +1078,22 @@
     searchInput.type='search';searchInput.dataset.cpShelfSearch='';searchInput.value=shelfQuery;
     searchInput.placeholder=t('搜索预设名称或规则内容…');searchInput.setAttribute('aria-label',t('搜索预设名称或规则内容…'));
     const countLabel=badge(t('chatPreset.shelfCount',{count:docs.length}),'soft');
-    const shelfBar=el('div','cp-shelf-bar',countLabel,el('label','cp-shelf-search',raw('span','⌕'),searchInput));
+    const filter=menu('shelf-filter',[['all',t('全部')],['work',t('工作预设')],['template',t('📌 我的母版')]],shelfFilter);
+    filter.setAttribute('aria-label',t('筛选预设'));
+    filter.onchange=()=>{shelfFilter=filter.value;paintCards();};
+    const shelfBar=el('div','cp-shelf-bar',filter,countLabel,el('label','cp-shelf-search',raw('span','⌕'),searchInput),legacy);
     const divider=el('div','cp-divider',el('i'),raw('span','✦'),el('i'));
     const grid=el('div','cp-shelf-grid');
     pane.append(shelfBar,divider,grid);
 
     function paintCards(){
       const q=shelfQuery.trim().toLocaleLowerCase();
-      const filtered=q?docs.filter(d=>{
-        const hay=[d.name,...d.prompts.filter(p=>!has(d.meta.noSendIdentifiers,p.identifier)).map(p=>p.name)].join(' ').toLocaleLowerCase();
+      const filtered=docs.filter(d=>{
+        if(shelfFilter!=='all' && (shelfFilter==='template')!==(d.meta.isTemplate===true))return false;
+        if(!q)return true;
+        const hay=[d.name,d.meta.templateSummary,...d.prompts.filter(p=>!has(d.meta.noSendIdentifiers,p.identifier)).map(p=>p.name)].join(' ').toLocaleLowerCase();
         return hay.includes(q);
-      }):docs;
+      });
       countLabel.textContent=t('chatPreset.shelfCount',{count:filtered.length});
       grid.replaceChildren();
       if(!filtered.length){
@@ -1036,6 +1105,7 @@
         const card=el('article','cp-shelf-card'+(same(doc.id,latest.id)?' is-active':''));
         card.dataset.cpCard=String(doc.id);card.dataset.cpTone=String(index%4);
         const topTags=el('div','cp-card-tags',badge(t(tag.label),tag.kind));
+        if(doc.meta.isTemplate)topTags.append(badge(t('📌 我的母版'),'warn'));
         const rightTags=el('div','cp-actions');
         if(dirty)rightTags.append(badge(t('编辑中'),'warn'));
         if(stats.priv)rightTags.append(badge(t('chatPreset.privateCount',{count:stats.priv}),'danger'));
@@ -1045,13 +1115,14 @@
         const openBtn=el('button','btn btn-small'+(isActive?' btn-primary':''),t('打开编辑'));
         openBtn.type='button';openBtn.dataset.cpOpen=String(doc.id);
         openBtn.onclick=()=>openDoc(doc);
-        const stitchBtn=action('card-stitch','积木缝合器',()=>{
+        const stitchBtn=action('card-stitch','跨预设借块',()=>{
           const ctx=makeQuickCtx(doc);ctx.guard();return tools.stitch(ctx);
         });
         const expBtn=action('card-export','导出 ST JSON',()=>download(doc,()=>guard(doc,identity)));
         card.append(...[topTags,raw('h3',doc.name),
           el('small','cp-card-stats',t('chatPreset.shelfMeta',stats)),
-          stats.excerpt?raw('p',stats.excerpt,'cp-card-excerpt'):null,
+          doc.meta.isTemplate && doc.meta.templateSummary?raw('p',doc.meta.templateSummary,'cp-card-excerpt'):
+            stats.excerpt?raw('p',stats.excerpt,'cp-card-excerpt'):null,
           el('div','cp-card-foot',openBtn,stitchBtn,expBtn)].filter(Boolean));
         grid.append(card);
       });
@@ -1077,20 +1148,11 @@
       drafts.set(key,draft);
     }
     if(core.isId(locateId)){draft.focus=locateId;draft.filter=null;}
-    const ctx={doc:draft.base,identity,
-      guard(){if(!pane.isConnected || draft.dirty)throw Error(draft.dirty?'请先保存或放弃编辑。':'chatPreset.stale');
-        return guard(draft.base,identity);},
-      commit(next,reason,scopeId){ctx.guard();return save(next,draft.base,reason,identity,null,scopeId);},
-      locate(id){view='editor';render(pane,id);listFocus(pane,id);},
-      target(targetId,block){
-        const other=drafts.get(String(targetId));
-        if(other?.dirty)throw Error('请先保存或放弃编辑。');
-        selected=targetId;queued=block;view='editor';render(pane);
-      }};
+    const ctx=context(identity,draft.base,pane);
 
     const backBtn=action('back-shelf','返回预设书架',()=>{view='shelf';render(pane);});
     const libraryMenu=menu('library',docs.map(p=>[p.id,p.name+(drafts.get(String(p.id))?.dirty?' *':'')]),doc.id);
-    libraryMenu.setAttribute('aria-label',t('选择预设'));
+    libraryMenu.setAttribute('aria-label',t('切换预设'));
     libraryMenu.onchange=()=>{selected=libraryMenu.value;render(pane);};
     const name=input('name',draft.value.name);
     name.setAttribute('aria-label',t('预设名称'));
@@ -1124,29 +1186,44 @@
       Object.assign(next.meta,{derivedFrom:doc.id,createdAt:now,updatedAt:now});
       await save(next,null,'派生副本',identity);
     };
+    const templates=root.TAChatPresetTemplates,assistant=root.TAChatPresetAIPanel;
     const focusBar=el('div','cp-focus-actions',
-      action('stitch','积木缝合器',invoke(tools.stitch),true),
-      action('structure','结构拆解',invoke(tools.structure)),
-      action('migrate','版本迁移',invoke(tools.migrate)),
-      action('assets','扩展资产',invoke(tools.assets)),
-      action('sync','比对与同步',invoke(tools.sync)));
-    const utilBar=el('div','cp-secondary-actions',
-      action('revise','AI 局部改稿',invoke(tools.revise)),
-      action('prescribe','AI 症状处方',invoke(root.TAChatPresetAIPanel.prescribe)),
-      architectButton(pane,identity,'architect',ctx),
-      action('duplicate','派生副本',invoke(duplicate)),
-      action('export','导出 ST JSON',invoke(()=>download(doc,ctx.guard))),
-      action('history','快照历史',invoke(versions)),
-      action('undo','撤销上次更改',invoke(()=>versions(ctx,true))),
-      action('new','新建预设',()=>newPreset(identity)),
-      action('import','导入 ST JSON',()=>importJson(identity)),
-      action('convert','复制旧预设',()=>convert(identity)));
-
+      action('ai-hub','✦ AI 预设助手',()=>assistant.open(ctx),true),
+      action('structure','发送透视',invoke(tools.structure)),
+      action('stitch','跨预设借块',invoke(tools.stitch)),
+      action('sync','同步到酒馆',invoke(tools.sync)));
+    const more=moreTools([
+      ['open-recipes','规则积木超市','挑选并组合写作规则',invoke(root.TAChatPresetRecipePanel.open)],
+      ['open-templates','母版库','从现成的规则组合开始',invoke(templates.open)],
+      doc.meta.isTemplate?['unmark-template','转为普通预设','保留所有规则，移除母版标记',invoke(templates.unmark)]:
+        ['save-as-template','存为我的母版','复制整套规则，供下次使用',invoke(templates.saveAs)],
+      ['export','导出 ST JSON','下载酒馆可读的文件',invoke(()=>download(doc,ctx.guard))],
+      ['import','导入 ST JSON','检查文件并另存到书架',()=>importJson(identity)],
+      ['duplicate','派生副本','在副本上尝试修改',invoke(duplicate)],
+      ['history','快照历史','比较或恢复以前的版本',invoke(versions)],
+      ['undo','撤销上次更改','还原最近一次保存前的内容',invoke(()=>versions(ctx,true))],
+      ['migrate','版本迁移','对照新旧版本保留个人修改',invoke(tools.migrate)],
+      ['assets','扩展资产','查看配套正则和内嵌脚本',invoke(tools.assets)],
+      ['convert','复制旧预设','把旧提示词块复制到新预设',()=>convert(identity)],
+      ['new','新建预设','从默认设置开始',()=>newPreset(identity)],
+    ]);
+    const switcher=el('label','cp-switch',el('span',null,t('切换预设')+' ▾'),libraryMenu);
     const headCard=el('section','paper cp-editor-head',
       el('div','cp-editor-top',
-        el('div','cp-editor-id',backBtn,libraryMenu,name),
+        el('div','cp-editor-id',backBtn,name,switcher),
         el('div','cp-save-cluster',modeToggle,status,submit,discard)),
-      el('div','cp-toolbar-split',focusBar,utilBar));
+      el('div','cp-toolbar-split',focusBar,more));
+    if(doc.meta.isTemplate){
+      const summary=input('template-summary',draft.value.meta.templateSummary ?? '');
+      summary.maxLength=400;summary.setAttribute('aria-label',t('母版简介'));summary.placeholder=t('母版简介');
+      summary.oninput=()=>{
+        draft.value.meta.templateSummary=summary.value;
+        summary.setCustomValidity(core.safeLocalText(summary.value) && summary.value.length<=400?'':t('chatPreset.invalid'));
+        changed();
+      };
+      headCard.append(el('div','cp-template-mode',badge(t('📌 母版编辑模式'),'warn'),summary,
+        action('derive-template','以此派生工作预设',invoke(templates.derive))));
+    }
     const pair=recentPair;
     if(pair && pair.identity===identity && same(pair.presetId,doc.id)){
       headCard.append(el('div','cp-compare-bar',badge(t(pair.reason),'ok'),
@@ -1165,7 +1242,7 @@
       tools.stitch(ctx,source);
     }else if(queued)pane.append(info('请先保存或放弃编辑。'));
   }
-  root.TAChatPresetPanel={render,fromFragment,helpers:{el,raw,row,group,label,input,menu,check,info,badge,action,modal,pick,report,diff,
-    t,ui,lib,owner,has,toggle,prompt,scope,find,download,protectedCopy,exportControls,sameValue,roleText,scopeLabel,markerName,triggerChoices,
+  root.TAChatPresetPanel={render,fromFragment,helpers:{el,raw,row,group,label,input,menu,check,info,badge,action,panel,modal,pick,report,diff,
+    t,ui,lib,owner,has,toggle,prompt,scope,find,download,protectedCopy,exportControls,sameValue,roleText,scopeLabel,docStats,markerName,triggerChoices,
     extensionSummary,scriptSummary}};
 })(globalThis);

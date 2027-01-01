@@ -42,12 +42,18 @@ app.whenReady().then(async()=>{
   });
   const run=(fn,...args)=>win.webContents.executeJavaScript('('+fn.toString()+')(...'+JSON.stringify(args)+')',true);
   const act=async key=>{
+    if(['architect','organize','prescribe','revise'].includes(key)){
+      await act('ai-hub');
+      if(key==='architect' && await run(()=>!!document.querySelector('[data-cp-dialog=architect]')))return;
+    }
+    if(key==='undo')await act('more-tools');
+    if(key==='close' && await run(()=>!!document.querySelector('.cp-ai-drawer')))key='ai-close';
     await run(name=>{
       const button=document.querySelector('[data-cp="'+name+'"]');
       if(!button?.getClientRects().length || button.disabled || button.closest('[inert]'))throw Error('Unavailable '+name);
       button.click();
     },key);
-    await poll(()=>run(()=>!document.querySelector('dialog[aria-busy=true]')),'action '+key);
+    await poll(()=>run(()=>!document.querySelector('.cp-dialog[aria-busy=true]')),'action '+key);
   };
   const state=()=>run(async()=>({documents:TAUI.state.lib.chatPresets,revision:TALibraryDB.revision(),
     history:(await TAChatPresetHistory.read()).snapshots}));
@@ -84,7 +90,7 @@ app.whenReady().then(async()=>{
     const preview=await run(()=>{
       const area=document.querySelector('[data-cp-budget]');
       return {text:area?.textContent,status:area?.dataset.cpBudget,notice:document.querySelector('.cp-message').textContent,
-        button:document.querySelector('[data-cp=diagnose]').textContent,expected:TAUI.t('AI 体检诊断'),
+        button:document.querySelector('[data-cp=inspect-diagnose]').textContent,expected:TAUI.t('AI 体检诊断'),
         motion:matchMedia('(prefers-reduced-motion: reduce)').matches};
     });
     assert.equal(preview.status,'uncertain',JSON.stringify(preview));
@@ -151,15 +157,15 @@ app.whenReady().then(async()=>{
     node.dispatchEvent(new Event(node.tagName==='SELECT'?'change':'input',{bubbles:true}));
   },key,value);
   const toggle=(key,index=0)=>run((key,index)=>{
-    const node=document.querySelectorAll('dialog [data-cp-field="'+key+'"]')[index];
+    const node=document.querySelectorAll('.cp-dialog [data-cp-field="'+key+'"]')[index];
     if(!node || node.disabled)throw Error('Missing choice '+key);
     node.click();
   },key,index);
-  const message=()=>run(()=>document.querySelector('dialog .cp-message')?.textContent);
+  const message=()=>run(()=>document.querySelector('.cp-dialog .cp-message')?.textContent);
   async function layout(label){
     const overflow=await run(async()=>{
       await document.fonts.ready;
-      return [...document.querySelectorAll('html,.cp-native,.cp-hero,.cp-secondary-actions,.cp-scope-bar,.cp-dialog,.cp-body,.cp-dialog-foot,.cp-grid,.cp-actions,.cp-source,[data-cp-proposal],.cp-compare-bar,.cp-sampling-pair,[data-ab-reply],[data-ab-messages]')]
+      return [...document.querySelectorAll('html,.cp-native,.cp-hero,.cp-toolbar-split,.cp-ai-drawer,.cp-scope-bar,.cp-dialog,.cp-body,.cp-dialog-foot,.cp-grid,.cp-actions,.cp-source,[data-cp-proposal],.cp-compare-bar,.cp-sampling-pair,[data-ab-reply],[data-ab-messages]')]
         .filter(el=>el.clientWidth && el.scrollWidth>el.clientWidth+1)
         .map(el=>[el.className,el.clientWidth,el.scrollWidth]);
     });
@@ -177,11 +183,12 @@ app.whenReady().then(async()=>{
     {name:'First',enable:['0'],disable:[]},{name:'Skip mode',enable:['00'],disable:[]}],toggleableIdentifiers:[0,'00']};
   const labelsByTask={architect:new Set(),organize:new Set()};
   await run(()=>NIJANModel.flushCredentials());
-  await field('name','Unsaved');await act('organize');
-  assert.ok(await run(()=>!document.querySelector('dialog[open]') && !document.querySelector('[data-cp=save]').disabled));
+  await field('name','Unsaved');await act('ai-hub');
+  assert.ok(await run(()=>!document.querySelector('dialog[open],.cp-ai-drawer') && !document.querySelector('[data-cp=save]').disabled));
   await act('discard');
   await act('back-shelf');await act('architect');
-  await act('inspect-architect');
+  await act('wizard-next');
+  assert.equal(await run(()=>document.querySelector('.cp-wizard').dataset.step),'1');
   assert.equal(await run(()=>document.querySelector('[data-cp=request-architect]')===null),true);
   await act('close');
   await run(()=>document.querySelector('[data-cp-open]').click());
@@ -200,7 +207,7 @@ app.whenReady().then(async()=>{
       const scope=await run(()=>document.querySelector('[data-cp-budget]')?.textContent);
       assert.ok(scope?.includes('6144'),await message());
       assert.equal(requests.length,start);
-      labelsByTask.organize.add(await run(()=>document.querySelector('dialog h2').textContent));
+      labelsByTask.organize.add(await run(()=>document.querySelector('.cp-ai-drawer h2').textContent));
       await layout(tag+' organize budget');
       answers.push(arrangement);await act('request-organize');
       const report=await run(()=>({text:document.querySelector('[data-cp-proposal=organize]')?.textContent,
@@ -234,10 +241,11 @@ app.whenReady().then(async()=>{
 
       const base=await state(),slot=width===1440;
       await act('architect');
-      labelsByTask.architect.add(await run(()=>document.querySelector('dialog h2').textContent));
+      labelsByTask.architect.add(await run(()=>document.querySelector('.cp-ai-drawer h2').textContent));
       assert.equal(await run(()=>document.querySelector('[data-cp-field=private-slot]').checked),false);
-      if(slot)await toggle('private-slot');
       await field('brief-genre','Coastal mystery');
+      await act('wizard-next');await act('wizard-next');
+      if(slot)await toggle('private-slot');
       await field('detail-level',slot?'detailed':'concise');
       await act('inspect-architect');
       const budget=await run(()=>document.querySelector('[data-cp-budget]')?.textContent);
@@ -248,7 +256,8 @@ app.whenReady().then(async()=>{
       answers.push(plan);await act('request-architect');
       assert.equal(requests.length,start+2);
       const wire=JSON.parse(requests.at(-1).body);
-      assert.deepEqual(JSON.parse(wire.messages.at(-1).content),{brief:{genre:'Coastal mystery',detailLevel:slot?'detailed':'concise'}});
+      assert.deepEqual(JSON.parse(wire.messages.at(-1).content),{brief:{genre:'Coastal mystery',ruleLanguage:'en_strong',targetModelFamily:'general',lengthFeel:'adaptive',
+        detailLevel:slot?'detailed':'concise'}});
       assert.doesNotMatch(requests.at(-1).body,/includePrivateSlot|applySamplingHint|HIDDEN_ID|PRIVATE_BODY|NOT_FOR_WIRE/);
       assert.equal(await run(()=>document.querySelectorAll('[data-cp-field=architect-block]').length),3,await message());
       await toggle('architect-block',1);
@@ -302,7 +311,9 @@ app.whenReady().then(async()=>{
     doc.rawParams.extensions.quilvori_preset_ui={version:77};
     await TAUI.commitLibrary(lib);TAUI.renderStage();
   },original.id);
+  await act('ai-hub');
   assert.ok(await run(()=>document.querySelector('[data-cp=organize]').disabled));
+  await act('ai-close');
   assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
   await run(async id=>{
     const lib=structuredClone(TAUI.state.lib),doc=lib.chatPresets.find(p=>p.id===id);
@@ -514,7 +525,7 @@ app.whenReady().then(async()=>{
     {...base,action:'add',name:'Skip',content:'Discard this.',role:'system',placement:'before',anchorId:'chatHistory'}];
   const placements=[{candidateIndex:0,anchor:'before',anchorId:'#0'},
     {candidateIndex:1,anchor:'at_depth',depth:0,order:11,conflictPolicy:'overwrite'}];
-  const buttonCount=key=>run(key=>document.querySelectorAll('dialog [data-cp="'+key+'"]').length,key);
+  const buttonCount=key=>run(key=>document.querySelectorAll('.cp-dialog [data-cp="'+key+'"]').length,key);
   await act('prescribe');await act('inspect-prescribe');assert.equal(await buttonCount('request-prescribe'),0);
   await toggle('symptom');await field('chat-sample','Avoid PRIVATE_BODY');
   await act('inspect-prescribe');assert.equal(await buttonCount('request-prescribe'),0);
@@ -541,7 +552,7 @@ app.whenReady().then(async()=>{
       await act('prescribe');await toggle('symptom',1);
       await field('chat-sample','心头一紧，灯灭了。');
       assert.match(await run(()=>document.querySelector('[data-cp-radar]').textContent),/心头一紧 × 1/);
-      labels64.add(await run(()=>document.querySelector('dialog h2').textContent));
+      labels64.add(await run(()=>document.querySelector('.cp-ai-drawer h2').textContent));
       await act('inspect-prescribe');
       assert.ok(await run(()=>document.querySelector('[data-cp-budget]')?.textContent.includes('8192')),await message());
       await layout(tag+' prescribe preflight');assert.equal(requests.length,start);
@@ -573,7 +584,7 @@ app.whenReady().then(async()=>{
       await layout(tag+' offline A/B');assert.equal(requests.length,start+1);
       await act('close');await undo(before);
       await act('stitch');await toggle('source',2);await act('advisor');
-      assert.equal(await buttonCount('inspect-advisor'),0);assert.equal(await message(),await run(()=>TAUI.t('请先取消勾选不送模的源块。')));
+      assert.equal(await buttonCount('inspect-advisor'),0);assert.equal(await message(),await run(()=>TAUI.t('请先取消勾选仅本地保留的源块。')));
       await toggle('source',2);await toggle('source',0);await toggle('source',1);
       await act('advisor');await act('inspect-advisor');assert.equal(requests.length,start+1);
       if(lang==='en'){
@@ -756,6 +767,7 @@ app.whenReady().then(async()=>{
     await TAUI.commitLibrary(TAStore.verify(library),[],true);TAUI.renderStage();
     document.querySelector('[data-cp-open]').click();
   },active(beforeLive));
+  await act('ai-hub');
   assert.ok(await run(()=>document.querySelector('[data-cp=prescribe]') && !document.querySelector('[data-cp=preset-ab]')),
     'another library cannot see the previous pair even for the same preset ID');
   console.log('Prescribe, read-only navigation, source privacy, stable advisor order, exact undo and frozen A/B after edit and deletion passed in six locales. 35 additional loopback requests, including both streams cancelled on lock, context shrink and close.');

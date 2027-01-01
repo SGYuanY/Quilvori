@@ -37,7 +37,13 @@ app.whenReady().then(async()=>{
       throw Error('Unavailable control '+selector+' '+document.querySelector('.cp-message')?.textContent);
     node.click();
   },q);
-  const act=key=>click(button(key));
+  const act=async key=>{
+    if(key==='revise')await click(button('ai-hub'));
+    if(key==='close' && await run(()=>!!document.querySelector('.cp-ai-drawer')))key='ai-close';
+    if(await run(q=>!!document.querySelector(q)?.closest('.cp-more-menu:not(:popover-open)'),button(key)))
+      await click(button('more-tools'));
+    return click(button(key));
+  };
   const edit=(q,value)=>run((selector,value)=>{
     const node=document.querySelector(selector);
     if(!node || node.matches(':disabled'))throw Error('Input unavailable '+selector);
@@ -46,7 +52,7 @@ app.whenReady().then(async()=>{
     node.dispatchEvent(new Event(node.tagName==='SELECT'?'change':'input',{bubbles:true}));
   },q,value);
   const dialogIdle=()=>wait(()=>!document.querySelector('.cp-dialog[aria-busy=true]'),'dialog idle');
-  const closed=()=>wait(()=>!document.querySelector('dialog.cp-dialog'),'closed dialog');
+  const closed=()=>wait(()=>!document.querySelector('dialog.cp-dialog,.cp-ai-drawer'),'closed dialog');
   const finish=async key=>{await act(key);await closed();};
   const current=()=>run(()=>TAStore.byId(TAUI.state.lib.chatPresets,document.querySelector('[data-cp-field=library]').value));
   const snapshots=id=>run(async id=>(await TAChatPresetHistory.read()).snapshots.filter(r=>TAStore.sameId(r.presetId,id)),id);
@@ -267,7 +273,7 @@ app.whenReady().then(async()=>{
         const node=document.querySelector('.cp-node'),style=getComputedStyle(node);
         return {overflow,lang:TAI18n.prefs.lang,reduced:matchMedia('(prefers-reduced-motion: reduce)').matches,
           motion:[style.transitionDuration,style.animationName],button:document.querySelector('[data-cp=explain]').textContent,
-          title:document.querySelector('.cp-dialog h2').textContent,expected:TAUI.t('结构拆解')};
+          title:document.querySelector('.cp-dialog h2').textContent,expected:TAUI.t('发送透视')};
       });
       assert.equal(view.lang,lang);assert.equal(view.title,view.expected);
       assert.deepEqual(view.overflow,[],lang+' '+width+'px '+JSON.stringify(view.overflow));
@@ -1403,6 +1409,7 @@ async function benchmark({win,api,run,open,click,act,present,finish}){
         };
         const start=performance.now(),lib=TAUI.state.lib;
         if(name==='history'){
+          q('[data-cp=more-tools]').click();
           q('[data-cp=history]').click();
           await until('.cp-version summary');
         }else if(name==='expand'){
