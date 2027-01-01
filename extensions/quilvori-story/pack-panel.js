@@ -401,7 +401,7 @@ export function mountModuleSettings(runtime) {
     const content = drawer(scope, 'quilvori-module-settings', 'companionModules');
     if (!content) return;
     for (const [id, title] of [['story', 'choices'], ['packImport', 'packImport'], ['presetDrawer', 'presetDrawer'],
-        ['clicheRadar', 'clicheRadar']]) {
+        ['clicheRadar', 'clicheRadar'], ['presetDiagnostics', 'presetDiagnostics']]) {
         const line = node('label'), check = node('input'), status = node('small');
         check.type = 'checkbox';
         check.dataset.qsModule = id;

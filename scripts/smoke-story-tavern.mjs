@@ -8,12 +8,14 @@ import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { client, debugPort, until } from './smoke-chromium.mjs';
 import { browserDownloads } from './smoke-browser-downloads.mjs';
 import { cardSyncFixture } from './smoke-card-sync.mjs';
 import { startTestTavern } from './smoke-test-tavern.mjs';
+import { supportsTavern } from './smoke-first-card-tavern.mjs';
+import { validateAnonymousReceipt } from '../extensions/quilvori-story/preset-diagnostics.js';
 import store from '../js/store.js';
 import merge from '../js/st-sync-merge.js';
 import pack from '../js/st-pack.js';
@@ -22,7 +24,6 @@ import '../js/formats.js';
 import '../js/story-turn.js';
 
 const checkout = (process.argv[2] === '--st-source' ? process.argv[3] : process.argv[2]) || process.env.QUILVORI_ST_TEST_CHECKOUT;
-if (!checkout) throw Error('Pass a SillyTavern checkout with installed dependencies, or set QUILVORI_ST_TEST_CHECKOUT.');
 const root = fileURLToPath(new URL('../', import.meta.url));
 const chrome = process.env.CHROME_BIN || (process.platform === 'win32'
   ? path.join(process.env.ProgramFiles, 'Google', 'Chrome', 'Application', 'chrome.exe')
@@ -38,7 +39,7 @@ const nativeEntry = {
 
 async function provider() {
   const requests = [], held = new Set();
-  let hold = false;
+  let hold = false, nextAnswer;
   const http = createServer(async (req, res) => {
     if (req.url === '/v1/models') {
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ data: [{ id: 'fixture-model' }] }));
@@ -49,7 +50,8 @@ async function provider() {
     for await (const chunk of req) chunks.push(chunk);
     const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     requests.push(payload);
-    const index = requests.length, answer = 'Synthetic native answer ' + index + '.';
+    const index = requests.length, answer = nextAnswer ?? 'Synthetic native answer ' + index + '.';
+    nextAnswer = undefined;
     if (hold) {
       hold = false; held.add(res);
       res.on('close', () => held.delete(res));
@@ -68,6 +70,7 @@ async function provider() {
   });
   http.listen(0, '127.0.0.1'); await once(http, 'listening');
   return { url: 'http://127.0.0.1:' + http.address().port + '/v1', requests, holdNext() { hold = true; },
+    answerNext(text) { nextAnswer = text; },
     release() { for (const response of held) response.destroy(); held.clear(); },
     async close() { this.release(); http.closeAllConnections(); await new Promise(ok => http.close(ok)); } };
 }
@@ -492,43 +495,247 @@ async function verifyExpressions(server, { tab }) {
   console.log('Verified actual /expression-set image, visible character Quick Reply, display-only sticker regex and preserved global settings.');
 }
 
-const scratch = await mkdtemp(path.join(os.tmpdir(), 'quilvori-story-native-'));
-let server, browser, mock, passed = false;
-try {
-  mock = await provider(); server = await startTestTavern(checkout, scratch);
-  await cardSyncFixture({ scratch, profile: path.join(scratch, 'workshop-profile'), web: true, tavern: server });
-  const directory = path.dirname(server.worlds), settings = path.join(directory, 'settings.json');
-  const prefs = JSON.parse(await readFile(settings, 'utf8')); prefs.firstRun = false;
-  seedExpressionSettings(prefs);
-  await writeFile(settings, JSON.stringify(prefs));
-  await cp(path.join(root, 'extensions', 'quilvori-story'), path.join(directory, 'extensions', 'quilvori-story'), { recursive: true });
-  await server.write(world, { name: world, entries: {0: nativeEntry} });
-  browser = await launch(scratch, server.origin);
-  const expected = await cycle(server, browser, mock);
-  await verifyInjectionSources(browser,mock);
-  await importStickerPack(server, browser);
-  await verifyExpressions(server, browser);
-  const completedRequests=mock.requests.length;
-  await browser.close(); browser = null; await server.close(); server = null;
-  server = await startTestTavern(checkout, scratch, { reuse: true });
-  browser = await launch(scratch, server.origin); await configure(browser.tab, mock.url);
-  await browser.tab.evaluate(name => window.SillyTavern.getContext().openCharacterChat(name), expected.original);
-  const restored = await readDownload(browser, expected.replyIndex);
-  assert.equal(restored.reply, expected.originalReply); assert.equal(selected(restored).injection, 'confirmed');
-  await browser.tab.evaluate(name => window.SillyTavern.getContext().openCharacterChat(name), expected.alternate);
-  assert.equal(selected(await readDownload(browser, expected.replyIndex)).injection, 'not-injected');
-  await verifyExpressions(server, browser);
-  assert.equal(mock.requests.length, completedRequests);
-  passed = true;
-  console.log('Verified cold server/browser restart, per-branch storage, canceled retry and Quilvori receipt import.');
-} finally {
-  if (browser) await browser.close();
-  if (server) await server.close();
-  if (mock) await mock.close();
-  if (passed) {
-    const target = await realpath(scratch);
-    assert.equal(path.dirname(target), await realpath(os.tmpdir()));
-    assert.ok(path.basename(target).startsWith('quilvori-story-native-'));
-    await rm(target, { recursive: true, force: true, maxRetries: 4, retryDelay: 200 });
-  } else console.error('Synthetic fixture and diagnostics: ' + scratch);
+// Run the same shipped UI and disk assertions against ST and the isolated
+// Chrome fixture. Only the generation driver differs between the two.
+async function verifyCompanion({ tab, transfers }, driver) {
+  const identifier = 'quilvori-diag-block-canary', name = 'Quilvori diagnostic preset canary';
+  const prompt = 'Private instruction canary', response = 'Private response canary 心头一紧。';
+  const user = 'Private user canary 瞳孔骤缩。';
+  const click = selector => tab.evaluate(selector => {
+    const el = document.querySelector(selector);
+    if (!el || el.matches(':disabled') || el.hidden) throw Error('Unavailable control ' + selector);
+    el.click();
+  }, selector);
+  const waitFor = selector => until(() => tab.evaluate(selector => !!document.querySelector(selector), selector), selector);
+  const toggle = async (key, id) => {
+    const selector = '#quilvori-module-settings [data-qs-module="' + key + '"]';
+    await waitFor(selector + ':checked');
+    await click(selector);
+    assert.equal(await tab.evaluate(id => !!document.querySelector(id + '-settings,' + id + '-wand,' + id), id), false);
+    await click(selector);
+    await waitFor(id + '-wand');
+    await waitFor(id + '-settings');
+  };
+  const diag = '#quilvori-preset-diag', drawer = '#quilvori-preset-drawer', radar = '#quilvori-cliche-radar';
+  for (const [key, id] of [['presetDrawer', drawer], ['clicheRadar', radar], ['presetDiagnostics', diag]]) {
+    await toggle(key, id);
+  }
+  const selection = () => tab.evaluate(() => {
+    const c = SillyTavern.getContext(), live = c.chatCompletionSettings;
+    return { name: c.getPresetManager('openai').getSelectedPresetName(), prompts: live.prompts, order: live.prompt_order };
+  });
+  const disk = name => tab.evaluate(async name => {
+    const ctx = SillyTavern.getContext();
+    const res = await fetch('/api/settings/get', { method: 'POST', headers: ctx.getRequestHeaders(), body: '{}' });
+    if (!res.ok) throw Error('Cannot verify saved preset');
+    const { openai_setting_names: names, openai_settings: presets } = await res.json();
+    const item = presets[names.indexOf(name)];
+    return typeof item === 'string' ? JSON.parse(item) : item;
+  }, name);
+  const original = await selection();
+  const prompts = original.prompts.concat({ identifier, name: 'Diagnostic tone canary', role: 'system',
+    system_prompt: false, content: prompt, injection_position: 0, injection_depth: 4 });
+  const order = original.order.find(row => String(row.character_id) === '100001').order;
+  const preset = {
+    prompts, prompt_order: [{ character_id: 100001, order: [{ identifier, enabled: true }, ...order] }],
+    extensions: { quilvori_preset_ui: { version: 1, scopes: [{ scopeId: '100001', toggleableIdentifiers: [identifier],
+      groups: [{ id: 0, name: 'Diagnostic group', members: [identifier] }], presets: [] }] } },
+    squash_system_messages: false, stream_openai: false,
+  };
+  const source = pack.serialize({ chatPresets: [{ name, data: preset }] });
+  assert.equal(JSON.parse(source).format, 'quilvori.st-pack.v2');
+  assert.ok(await tab.evaluate(text => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([text], 'Diagnostic.quilvori-st.json', { type: 'application/json' }));
+    return !document.body.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer }));
+  }, source));
+  const row = '#quilvori-pack [data-kind="chatPreset"]';
+  await waitFor(row + ' select');
+  assert.equal(await tab.evaluate(row => document.querySelector(row + ' select').value, row), 'copy');
+  await click('#quilvori-pack footer button:last-child');
+  await waitFor(row + ' [data-state="packApplied"]');
+  assert.deepEqual(await selection(), original);
+  const copy = await tab.evaluate(name => {
+    const { preset_names } = SillyTavern.getContext().getPresetManager('openai').getPresetList();
+    return Object.keys(preset_names).find(key => key.startsWith(name + ' ('));
+  }, name);
+  assert.ok(copy);
+  const before = await disk(copy);
+  assert.deepEqual(before, preset);
+  await click(row + ' button');
+  await waitFor(row + ' [data-state="packActivated"]');
+  assert.deepEqual(await selection(), { name: copy, prompts, order: preset.prompt_order });
+  await click('#quilvori-pack footer button');
+  const control = action => drawer + ' [data-action="' + action + '"]';
+  await click(drawer + '-wand');
+  await waitFor(drawer + ' [data-group="0"]');
+  await click(drawer + ' [data-block="' + identifier + '"]');
+  assert.deepEqual(await disk(copy), before);
+  assert.deepEqual((await selection()).order, before.prompt_order);
+  await click(control('review'));
+  await click(control('confirm'));
+  await waitFor(drawer + ' [data-state="drawerSaved"]');
+  const updated = structuredClone(before);
+  updated.prompt_order[0].order[0].enabled = false;
+  assert.deepEqual(await disk(copy), updated);
+  assert.deepEqual((await selection()).order, updated.prompt_order);
+  await click(control('undo'));
+  await waitFor(drawer + ' [data-state="drawerUndone"]');
+  assert.deepEqual(await disk(copy), before);
+  assert.deepEqual((await selection()).order, before.prompt_order);
+  await click(control('close'));
+
+  const inspect = async (expected, download = false) => {
+    await click(diag + '-settings');
+    assert.equal(await tab.evaluate(id => document.querySelectorAll(id + ' option').length, diag), expected);
+    let receipt;
+    if (download) {
+      await click(diag + ' [data-action="download"]');
+      const json = await readFile(await transfers.nextPath('quilvori-preset-diagnostic.json'), 'utf8');
+      receipt = JSON.parse(json);
+      assert.ok(validateAnonymousReceipt(receipt));
+      for (const secretValue of [identifier, name, copy, avatar, speaker, secret, 'canary', 'fixture-model', '127.0.0.1',
+        'PRIVATE', 'customProviderId', 'api_key', 'Authorization']) assert.ok(!json.includes(secretValue), secretValue);
+      assert.equal(receipt.observedStage, 'chat_completion_settings_ready');
+      assert.equal(receipt.evidenceClaim, 'pre_network_client_observation');
+    }
+    await click(diag + ' [data-action="close"]');
+    return receipt;
+  };
+  await driver.dryRun();
+  await inspect(0);
+  await driver.generate(false, user, response);
+  const first = await inspect(1, true);
+  assert.equal(first.confidence, 'verified', JSON.stringify(first.reasons));
+  assert.ok(first.items.some(item => item.kind === 'preset_prompt' && item.charLength === prompt.length));
+  const chat = () => tab.evaluate(() => JSON.stringify(SillyTavern.getContext().chat));
+  const unchanged = await chat();
+  await click(radar + '-wand');
+  const hasTerm = term => tab.evaluate((id, term) =>
+    !!document.querySelector(id + ' [data-term="' + term + '"]'), radar, term);
+  assert.ok(await hasTerm('zh.heart'));
+  assert.ok(!await hasTerm('zh.pupils'), 'user text must not count');
+  const radarAction = key => radar + ' [data-action="' + key + '"]';
+  await click(radar + ' [data-term="zh.heart"] [data-action="allow"]');
+  assert.ok(!await hasTerm('zh.heart'));
+  await click(radarAction('restore'));
+  assert.ok(await hasTerm('zh.heart'));
+  await click(radarAction('draft'));
+  assert.ok(await tab.evaluate(id => document.querySelector(id + ' pre').textContent.includes('心头一紧'), radar));
+  await click(radarAction('close'));
+  assert.equal(await chat(), unchanged);
+  await driver.cancel(async () => {
+    await click(radar + '-wand');
+    assert.ok(!await hasTerm('zh.heart'), 'streaming continuation is incomplete');
+    await click(radarAction('close'));
+  });
+  await inspect(1);
+  await driver.generate(true, user, response);
+  const second = await inspect(2, true);
+  assert.equal(second.confidence, 'unverified');
+  assert.ok(second.reasons.includes('squashed_system_messages'));
+  assert.equal(second.preset.alias, first.preset.alias);
+  assert.ok(await tab.evaluate(() => SillyTavern.getContext().chat.every(message =>
+    !Object.keys(message.extra ?? {}).some(key => /diagnostic|preset_diag/i.test(key)))));
+  console.log('Verified v2 copy and activation, grouped save and undo, radar, cancellation and two pre-network receipts.');
+}
+
+export async function verifyNativeCompanion(browser, mock) {
+  const { tab } = browser;
+  // Reapply the bundled preset after the preceding world-info tests changed
+  // its formatting options. Keep the isolated loopback connection unbound.
+  await tab.evaluate(async () => {
+    const ctx = SillyTavern.getContext(), manager = ctx.getPresetManager('openai');
+    const openai = await import('/scripts/openai.js');
+    ctx.chatCompletionSettings.bind_preset_to_connection = false;
+    await manager.selectPreset(manager.findPreset(manager.getSelectedPresetName()));
+    await openai.getPresetApplicationPromise();
+  });
+  const idle = () => until(() => tab.evaluate(async () => {
+    const app = await import('/script.js');
+    return !app.is_send_press && !app.isChatSaving && !document.body.hasAttribute('data-generating');
+  }), 'idle companion');
+  await idle();
+  await verifyCompanion(browser, {
+    async dryRun() {
+      const count = mock.requests.length;
+      await tab.evaluate(() => SillyTavern.getContext().generate('normal', {}, true));
+      assert.equal(mock.requests.length, count);
+    },
+    async generate(squash, user, response) {
+      mock.answerNext(response);
+      await tab.evaluate(async (squash, text) => {
+        const ctx = SillyTavern.getContext(), app = await import('/script.js');
+        Object.assign(ctx.chatCompletionSettings, { squash_system_messages: squash, stream_openai: false });
+        await app.sendMessageAsUser(text);
+      }, squash, user);
+      await talk(tab, 'normal');
+      await idle();
+      assert.equal((await data(tab)).chat.at(-1).mes, response);
+    },
+    async cancel(inspect) {
+      const count = mock.requests.length;
+      mock.holdNext();
+      try {
+        await tab.evaluate(() => {
+          const ctx = SillyTavern.getContext();
+          ctx.chatCompletionSettings.stream_openai = true;
+          window.storyTestCancel = ctx.generate('continue', { automatic_trigger: true }).catch(() => {});
+        });
+        await until(() => mock.requests.length > count, 'pending continuation');
+        await inspect();
+      } finally {
+        await tab.evaluate(async () => { SillyTavern.getContext().stopGeneration(); await window.storyTestCancel; });
+        mock.release();
+      }
+      await idle();
+    },
+  });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (!checkout) throw Error('Pass a SillyTavern checkout with installed dependencies, or set QUILVORI_ST_TEST_CHECKOUT.');
+  const scratch = await mkdtemp(path.join(os.tmpdir(), 'quilvori-story-native-'));
+  let server, browser, mock, passed = false;
+  try {
+    mock = await provider(); server = await startTestTavern(checkout, scratch);
+    const { version } = JSON.parse(await readFile(path.join(scratch, 'test-tavern', 'package.json'), 'utf8'));
+    assert.ok(supportsTavern(version), 'Expected SillyTavern >= 1.20.2, found ' + version);
+    await cardSyncFixture({ scratch, profile: path.join(scratch, 'workshop-profile'), web: true, tavern: server });
+    const directory = path.dirname(server.worlds), settings = path.join(directory, 'settings.json');
+    const prefs = JSON.parse(await readFile(settings, 'utf8')); prefs.firstRun = false;
+    seedExpressionSettings(prefs);
+    await writeFile(settings, JSON.stringify(prefs));
+    await cp(path.join(root, 'extensions', 'quilvori-story'), path.join(directory, 'extensions', 'quilvori-story'), { recursive: true });
+    await server.write(world, { name: world, entries: {0: nativeEntry} });
+    browser = await launch(scratch, server.origin);
+    const expected = await cycle(server, browser, mock);
+    await verifyInjectionSources(browser,mock);
+    await verifyNativeCompanion(browser, mock);
+    await importStickerPack(server, browser);
+    await verifyExpressions(server, browser);
+    const completedRequests=mock.requests.length;
+    await browser.close(); browser = null; await server.close(); server = null;
+    server = await startTestTavern(checkout, scratch, { reuse: true });
+    browser = await launch(scratch, server.origin); await configure(browser.tab, mock.url);
+    await browser.tab.evaluate(name => window.SillyTavern.getContext().openCharacterChat(name), expected.original);
+    const restored = await readDownload(browser, expected.replyIndex);
+    assert.equal(restored.reply, expected.originalReply); assert.equal(selected(restored).injection, 'confirmed');
+    await browser.tab.evaluate(name => window.SillyTavern.getContext().openCharacterChat(name), expected.alternate);
+    assert.equal(selected(await readDownload(browser, expected.replyIndex)).injection, 'not-injected');
+    await verifyExpressions(server, browser);
+    assert.equal(mock.requests.length, completedRequests);
+    passed = true;
+    console.log('Verified cold server/browser restart, per-branch storage, canceled retry and Quilvori receipt import.');
+  } finally {
+    if (browser) await browser.close();
+    if (server) await server.close();
+    if (mock) await mock.close();
+    if (passed) {
+      const target = await realpath(scratch);
+      assert.equal(path.dirname(target), await realpath(os.tmpdir()));
+      assert.ok(path.basename(target).startsWith('quilvori-story-native-'));
+      await rm(target, { recursive: true, force: true, maxRetries: 4, retryDelay: 200 });
+    } else console.error('Synthetic fixture and diagnostics: ' + scratch);
+  }
 }

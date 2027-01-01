@@ -32,6 +32,8 @@ test('all six companion locales cover pack review, conflicts and partial imports
     'radarNone','radarAllow','radarRestore','radarMemory','radarReaction','radarAtmosphere',
     'radarTransition','radarRhythm','radarMore','radarDraft','radarCopy','radarCopied',
     'radarManual',
+    'presetDiagnostics','diagNotice','diagRecent','diagEmpty','diagLocal','diagPreview','diagDownload','diagCopy',
+    'diagCopied','diagManual','diagPreset','diagSummary','diagChars','diag_verified','diag_unverified',
     'companionModules','owner-conflict','protocol-mismatch','cross-tab-stale','moduleUnavailable',
     'packSelected','packApplied','packTrust','packMode','packMerge','packSave','packTarget','packMergeHint','packSaveHint',
     'character','expression','world','regex','quick','preset','create','update','unchanged','size','packInvalid','stale',
@@ -72,7 +74,7 @@ test('the real companion dialog reviews selections, handles only pack drops and 
   const files = new Map();
   for (const name of ['index.js', 'runtime.js', 'story-module.js', 'rules.js', 'trace.js',
     'importer.js', 'pack.js', 'pack-worker.js', 'pack-panel.js', 'strings.js', 'preset-drawer.js',
-    'cliche-radar.js', 'text-analysis.js']) {
+    'cliche-radar.js', 'text-analysis.js', 'preset-diagnostics.js']) {
     files.set('/' + name, await readFile(new URL('../extensions/quilvori-story/' + name, import.meta.url)));
   }
   // Serve the public module paths used by the real lazy entry, without a
@@ -592,7 +594,7 @@ async function exercisePanel(content, fixtures, native) {
   return true;
 }
 
-// Exercise the shipped entry and all four default loaders together. The old
+// Exercise the shipped entry and all five default loaders together. The old
 // internal generating flag deliberately disagrees with the public context.
 async function exerciseCompanion(native) {
   const check = (ok, why) => { if (!ok) throw Error(why); };
@@ -604,6 +606,7 @@ async function exerciseCompanion(native) {
     throw Error('Companion did not settle: '+document.body.innerText);
   };
   const events = { APP_READY:'ready', CHAT_CHANGED:'chat', GENERATION_STARTED:'start', MESSAGE_RECEIVED:'receive',
+    CHAT_COMPLETION_PROMPT_READY:'prompt', CHAT_COMPLETION_SETTINGS_READY:'settings',
     USER_MESSAGE_RENDERED:'render', WORLDINFO_ENTRIES_LOADED:'lore', MESSAGE_SENT:'sent' };
   const handlers = new Map();
   const bus = {
@@ -639,10 +642,12 @@ async function exerciseCompanion(native) {
   await companion.ready;
   const drawer=()=>query('#quilvori-preset-drawer-wand');
   const radar=()=>query('#quilvori-cliche-radar-wand');
+  const diag=()=>query('#quilvori-preset-diag-wand');
   await wait(()=>choice() && pack() && toggle('story') && toggle('packImport') && toggle('presetDrawer') && drawer() &&
-    toggle('clicheRadar') && radar());
+    toggle('clicheRadar') && radar() && toggle('presetDiagnostics') && diag());
+  check(toggle('presetDiagnostics').checked && query('#quilvori-preset-diag-settings'),'missing diagnostic controls');
   check(toggle('clicheRadar').checked && query('#quilvori-cliche-radar-settings') &&
-    document.querySelectorAll('[data-qs-module]').length===4,'missing radar controls');
+    document.querySelectorAll('[data-qs-module]').length===5,'missing radar controls');
   check(toggle('presetDrawer').checked && query('#quilvori-preset-drawer-settings'),'missing drawer controls');
   const hub=window.QuilvoriCompanionHub;
   check(hub.getHostFacts().profileId==='fixture' && hub.getHostFacts().workId==='character:Mate.png','host facts');
@@ -651,6 +656,7 @@ async function exerciseCompanion(native) {
   await duplicate.ready;
   check(duplicate.state('story').reason==='owner-conflict' && duplicate.state('packImport').reason==='owner-conflict' &&
     duplicate.state('clicheRadar').reason==='owner-conflict' && document.querySelectorAll('#quilvori-cliche-radar-wand').length===1 &&
+    duplicate.state('presetDiagnostics').reason==='owner-conflict' && document.querySelectorAll('#quilvori-preset-diag-wand').length===1 &&
     duplicate.state('presetDrawer').reason==='owner-conflict' && document.querySelectorAll('#quilvori-preset-drawer-wand').length===1,
     'two active owners');
   check(document.querySelectorAll('#quilvori-module-settings').length===1 && document.querySelectorAll('[data-qs-trace]').length===1,
@@ -679,6 +685,13 @@ async function exerciseCompanion(native) {
   toggle('clicheRadar').click();
   await wait(()=>radar());
   check(ctx.extensionSettings.quilvoriStory.modules.clicheRadar && settings===26,'radar preference');
+  diag().click();
+  toggle('presetDiagnostics').click();
+  check(!diag() && !query('#quilvori-preset-diag-settings') && !query('#quilvori-preset-diag') &&
+    radar() && drawer() && choice() && pack(),'diagnostic disposal affected siblings');
+  toggle('presetDiagnostics').click();
+  await wait(()=>diag());
+  check(ctx.extensionSettings.quilvoriStory.modules.presetDiagnostics && settings===28,'diagnostic preference');
   const right={profileId:'fixture',workId:'character:Mate.png',featureId:'story',right:'write'};
   await companion.disableModule('story');
   const external=hub.acquire(right);
@@ -699,7 +712,7 @@ async function exerciseCompanion(native) {
   check(recordKeys().length===1 && JSON.parse(localStorage.getItem(recordKeys()[0])).rev===1,'story revision');
   ctx.groupId=0;
   await bus.emit('chat');
-  check(!choice() && !query('.quilvori-story-tool') && pack() && drawer() && radar() && hub.getHostFacts().workId==='group:0','group routing');
+  check(!choice() && !query('.quilvori-story-tool') && pack() && drawer() && radar() && diag() && hub.getHostFacts().workId==='group:0','group routing');
   const originalFetch=window.fetch;
   window.fetch=async (url,options)=>{
     if(url==='/api/settings/get')return Response.json({openai_setting_names:[...saved.keys()],openai_settings:[...saved.values()]});
@@ -759,7 +772,7 @@ async function exerciseCompanion(native) {
   await wait(()=>pack());
   check(!drop(),'re-enabled pack unavailable');
   companion.dispose();
-  check(!query('#quilvori-module-settings') && !query('#quilvori-pack') && !pack() && !drawer() && !radar() && drop(),'shell residue');
+  check(!query('#quilvori-module-settings') && !query('#quilvori-pack') && !pack() && !drawer() && !radar() && !diag() && drop(),'shell residue');
   const {worldInfoCache}=await import('/world-info.js');
   let finishWorldSave,refreshes=0;
   ctx.updateWorldInfoList=()=>refreshes++;
@@ -780,13 +793,14 @@ async function exerciseCompanion(native) {
   finishWorldSave();
   await pending;
   check(worldInfoCache.size===0 && !refreshes && !query('#quilvori-pack'),'late response updated the disposed host');
-  ctx.extensionSettings.quilvoriStory.modules={story:false,packImport:false,presetDrawer:false,clicheRadar:false};
+  ctx.extensionSettings.quilvoriStory.modules={story:false,packImport:false,presetDrawer:false,clicheRadar:false,presetDiagnostics:false};
   const a=mountCompanion(), b=mountCompanion();
   await Promise.all([a.ready,b.ready]);
   a.dispose();
   await new Promise(resolve=>setTimeout(resolve,0));
   check(toggle('story') && !toggle('story').checked && !toggle('packImport').checked && !pack() &&
-    !toggle('presetDrawer').checked && !drawer() && !toggle('clicheRadar').checked && !radar(),'settings takeover');
+    !toggle('presetDrawer').checked && !drawer() && !toggle('clicheRadar').checked && !radar() &&
+    !toggle('presetDiagnostics').checked && !diag(),'settings takeover');
   b.dispose();
   check(!query('#quilvori-module-settings'),'retained settings after takeover');
   check(hub.activeLeases===0 && [...handlers.values()].every(set=>!set.size),'lease or bus residue');

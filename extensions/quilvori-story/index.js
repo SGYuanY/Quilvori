@@ -77,16 +77,25 @@ async function loadClicheRadar() {
     return mountClicheRadar;
 }
 
-// Runtime v1 asks for both rights for every module. Decline the radar's
-// write request locally, without taking a lease or waiting for a writer.
-function displayOnlyRadar(hub) {
+async function loadPresetDiagnostics() {
+    const [{ mountPresetDiagnostics }, openai, regex] = await Promise.all([
+        import('./preset-diagnostics.js'), import('../../../openai.js').catch(() => ({})),
+        import('../../regex/engine.js').catch(() => null),
+    ]);
+    return context => mountPresetDiagnostics({ ...context, openai, regex });
+}
+
+// Runtime v1 asks for both rights. Read-only modules never contend for
+// a write lease, read a revision or remount when a writer releases it.
+const displayOnly = new Set(['cliche-radar', 'preset-diagnostics']);
+function displayOnlyHub(hub) {
     const readOnly = Object.freeze({ status: 'read-only' });
-    const radarWrite = claim => claim.featureId === 'cliche-radar' && claim.right === 'write';
+    const skipWrite = claim => displayOnly.has(claim.featureId) && claim.right === 'write';
     return {
         __proto__: hub,
-        acquire: claim => radarWrite(claim) ? readOnly : hub.acquire(claim),
+        acquire: claim => skipWrite(claim) ? readOnly : hub.acquire(claim),
         release: lease => lease !== readOnly && hub.release(lease),
-        subscribe: listener => hub.subscribe(change => { if (!radarWrite(change)) listener(change); }),
+        subscribe: listener => hub.subscribe(change => { if (!skipWrite(change)) listener(change); }),
     };
 }
 
@@ -110,13 +119,21 @@ export function mountCompanion({ loaders = {}, modules = {}, ...options } = {}) 
             return host;
         },
         get hub() {
-            return displayOnlyRadar(options.hub ?? sharedHub({ ...currentHost, getContext: options.getContext }));
+            return displayOnlyHub(options.hub ?? sharedHub({ ...currentHost, getContext: options.getContext }));
         },
         modules: {
             story: { ...feature('story', loaders.story ?? loadStory), supports: work => work.workId.startsWith('character:') },
             packImport: feature('pack-import', loaders.packImport ?? loadPack),
             presetDrawer: feature('preset-drawer', loaders.presetDrawer ?? loadPresetDrawer),
             clicheRadar: feature('cliche-radar', loaders.clicheRadar ?? loadClicheRadar),
+            presetDiagnostics: {
+                ...feature('preset-diagnostics', loaders.presetDiagnostics ?? loadPresetDiagnostics),
+                supports() {
+                    const events = (options.getContext?.() ?? globalThis.SillyTavern?.getContext())?.eventTypes;
+                    return !!(events?.GENERATION_STARTED && (events.CHAT_COMPLETION_PROMPT_READY ||
+                        events.CHAT_COMPLETION_SETTINGS_READY || events.GENERATE_AFTER_DATA));
+                },
+            },
             ...modules,
         },
     });
