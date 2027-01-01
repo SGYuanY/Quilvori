@@ -417,7 +417,7 @@
     check.onchange=()=>{if(!busy){style.on=check.checked;change();}};
     custom.oninput=()=>{
       if(busy)return;
-      if(!style.custom && authoredText())style.text='';
+      style.text='';
       style.custom=custom.value;
       change();
     };

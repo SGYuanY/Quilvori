@@ -3470,10 +3470,12 @@
       // A tray handle outlives its request. Direct shortcuts may replace a
       // finished read-only view, but never a running task or pending edits.
       const busy=active.dialog.getAttribute('aria-busy')==='true';
-      if(busy || active.task && (kind==='hub' || !origin.doc || active.pendingReview)){
+      const targeted=options.dedicated || options.cardId!=null || options.bookId!=null || options.personaId!=null;
+      const resume=kind==='hub' || (!origin.doc && !targeted);
+      if(busy || active.pendingReview || (active.task && resume)){
         active.task?.restore();
         active.dialog.focus({preventScroll:true});
-        if(!busy && active.pendingReview && kind!=='hub')active.notice(t(reviewFirst));
+        if(kind!=='hub' && (active.pendingReview || (busy && targeted)))active.notice(t(reviewFirst));
         return;
       }
       active.close();

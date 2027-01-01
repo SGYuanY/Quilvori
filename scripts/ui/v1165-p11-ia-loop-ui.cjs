@@ -57,7 +57,10 @@ app.whenReady().then(async()=>{
     const node=[...document.querySelectorAll(q)].find(item=>item.getClientRects().length);
     if(!node || node.matches(':disabled') || node.closest('[inert]'))
       throw Error('Unavailable '+q+' '+(document.querySelector('.cp-message:not([hidden])')?.textContent || ''));
+    const closing=node.matches('[data-preset-close],[data-preset-stitch]') && node.closest('dialog.authoring-presets');
     node.click();
+    if(closing && (closing.open || closing.isConnected || document.querySelector('dialog.authoring-presets')))
+      throw Error('Snippet dialog must be removed synchronously on '+q);
   },selector);
   const idle=()=>wait(()=>!document.querySelector('.cp-dialog[aria-busy=true]') && !document.querySelector('#app').inert,
     'workbench transaction');
@@ -173,6 +176,18 @@ app.whenReady().then(async()=>{
   await run(()=>{TAUI.state.lib.promptPresets=[];});
   await go('prompts.html?tab=authoring');
   await visible('dialog.authoring-presets[open]');await closeFragments();
+  assert.ok(await run(()=>{
+    const snippets=TAAuthoringPresetsPanel;
+    let selected;
+    const first=snippets.open({onSelect:row=>{selected=row;}});
+    first.querySelector('[data-preset-apply]').click();
+    if(!selected || first.open || first.isConnected)return false;
+    const second=snippets.open();
+    first.dispatchEvent(new Event('close'));
+    if(snippets.open()!==second)return false;
+    second.requestClose();
+    return !second.open && !document.querySelector('dialog.authoring-presets');
+  }),'selection, late close and native cancel leave no stale dialog');
   await run(()=>TAUI.renderStage());
   assert.ok(await run(()=>!document.querySelector('dialog.authoring-presets, [data-prompts-legacy-link]')));
   console.log('Native navigation, migration, zero hash, section and fragment links passed.');
@@ -248,6 +263,18 @@ app.whenReady().then(async()=>{
   await run(()=>{for(const n of document.querySelectorAll('#char-body details'))n.open=true;});
   await click('[data-fragment-save=description]');
   assert.equal(await run(()=>document.querySelector('[data-preset-content]').value),'林澈守着雾港的灯塔。');
+  await run(()=>{
+    const dialog=document.querySelector('dialog.authoring-presets[open]');
+    dialog.querySelector('[data-preset-save]').addEventListener('click',()=>{
+      assertWriting();
+      dialog.requestClose();
+      assertWriting();
+    },{once:true});
+    function assertWriting(){
+      if(!dialog.open || !dialog.isConnected || !dialog.querySelector('[data-preset-close]').disabled)
+        throw Error('Cancel interrupted a pending library write');
+    }
+  });
   await click('[data-preset-save]');await visible('[data-preset-edit]');
   const source=await run(()=>TAUI.state.lib.authoringPresets[0].id);
   await click('[data-preset-apply="'+source+'"]');
@@ -373,6 +400,73 @@ app.whenReady().then(async()=>{
     }
   }
   assert.equal(answers.length,0);assert.equal(requests.length,3);
+  await size(1440);await zh();
+  const drawerKind=()=>run(()=>document.querySelector('.cp-ai-drawer')?.dataset.cpDialog);
+  const jumpFrom=async(open,status)=>{
+    await open();
+    await visible('.qv-bg-task[data-status='+status+']');
+    await click('[data-work-presets] summary');
+    await click('[data-work-preset-open]');
+    assert.equal(await run(()=>document.querySelectorAll('.qv-bg-task').length),0);
+  };
+  const hint={action:'toggle_hint',target:created.prompts.find(p=>!p.marker).identifier,
+    suggestedEnabled:false,title:'Try a pause',reason:'Slow down the scene.'};
+  for(const [kind,answer] of [
+    ['diagnose',{summary:'No issues.',findings:[]}],
+    ['explain_block',{summary:'Lighting.',whatItControls:'Tone.',impactIfDisabled:'Less detail.',tips:[]}],
+    ['prescribe',{summary:'Check pacing.',prescriptions:[hint]}],
+    ['diagnose',res=>{res.writeHead(500);res.end('Unavailable');}],
+  ]){
+    const fail=typeof answer==='function';
+    await click('[data-cp-open="'+id+'"]');await act('ai-hub');await act(kind);
+    if(kind==='prescribe')await click(field('symptom'));
+    await act('inspect-'+kind);
+    answers.push(answer);await act('request-'+kind);
+    if(!fail)await visible('[data-cp-proposal="'+kind+'"]');
+    if(kind==='diagnose' && !fail){
+      await act('ai-minimize');await act('back-shelf');await act('ai-hub');
+      assert.equal(await drawerKind(),kind,'untargeted shelf action resumes the report');
+    }
+    await jumpFrom(fail?book:card,fail?'error':'ready');
+    assert.equal(await drawerKind(),'architect','dedicated shortcut replaces finished '+kind);
+    assert.deepEqual(await values('work-mode','work-card','work-book'),['dedicated',fail?'':'0','0']);
+    assert.ok(await run(()=>document.querySelector('.cp-work-picker').open));
+    await act('ai-close');
+  }
+  // An explicit target cannot displace an in-flight request or unreviewed edits.
+  await act('ai-hub');await act('genre-chip');await act('wizard-next');await act('wizard-next');await act('inspect-architect');
+  let pending;
+  answers.push(res=>{pending=res;});await click(button('request-architect'));
+  await poll(()=>!!pending,'held architect request');
+  const reviewFirst=()=>run(()=>document.querySelector('.cp-ai-drawer .cp-message:not([hidden])')?.textContent===
+    TAUI.t('请先处理当前提案，或关闭助手后再切换工具。'));
+  await jumpFrom(card,'running');
+  assert.ok(await reviewFirst());assert.ok(!pending.destroyed);
+  assert.ok(await run(()=>TABgTaskTray.running() && document.querySelector('[data-cp-dialog=architect]').getAttribute('aria-busy')==='true'));
+  respond(pending,{name:'Pending lighthouse',summary:'Pending review',
+    blocks:[{name:'Light',role:'system',placement:'main',content:'Follow the light.'}]});
+  await idle();await visible('[data-cp-proposal=architect]');
+  await jumpFrom(()=>go('index.html?work=character#0'),'ready');
+  assert.ok(await reviewFirst());
+  assert.ok(await run(()=>document.querySelector('[data-cp-proposal=architect]').textContent.includes('Pending lighthouse')));
+  await visible(button('apply-architect'));await act('ai-close');
+  assert.equal(answers.length,0);assert.equal(requests.length,8);
+  await card();await click('[data-fragment-open]');await click('[data-preset-apply="'+source+'"]');
+  await change('[data-preset-mode]','ai');
+  let adaptation;
+  answers.push(res=>{adaptation=res;});await click('[data-preset-preview]');
+  await poll(()=>!!adaptation,'snippet adaptation in flight');
+  assert.ok(await run(()=>{
+    const dialog=document.querySelector('dialog.authoring-presets[open]');
+    dialog.requestClose();
+    return !dialog.open && !document.querySelector('dialog.authoring-presets');
+  }),'native cancel dismisses an in-flight adaptation synchronously');
+  await poll(()=>adaptation.destroyed,'closing the snippet dialog aborts its request');
+  await click('[data-fragment-open]');await click('[data-preset-stitch="'+source+'"]');
+  await visible('[data-cp-dialog=stitch]');
+  assert.equal(await run(()=>document.querySelector('[data-cp-source]:checked')?.dataset.cpSource),String(source));
+  await act('close');
+  assert.equal(answers.length,0);assert.equal(requests.length,9);
   assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
-  console.log('P11-1 passed. 24 layouts, 3 loopback POSTs, 0 external requests, 0 console/CSP errors. Reduced motion:',reduced);
+  console.log('P11-1 passed. 24 layouts,',requests.length,'loopback POSTs, 0 external requests, 0 console/CSP errors. Reduced motion:',reduced);
 }).then(()=>{server.close();app.exit(0);},error=>{console.error(error.stack || error,errors);server.close();app.exit(1);});

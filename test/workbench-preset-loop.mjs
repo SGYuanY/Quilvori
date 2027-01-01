@@ -87,6 +87,27 @@ test('style shortcuts update the actual model guide, respect busy and preserve o
   await host.children[1].onclick();assert.equal(guide(),'New style');
 });
 
+test('editing or clearing a style override retires the old handwritten fallback across remounts',()=>{
+  for(const text of ['','New style']){
+    const {app,ui,lib}=setup(),host=node(),dirty=[];
+    load(app,'js/model-providers.js','js/model.js');
+    const style=lib.sections.style;
+    Object.assign(style,{on:true,preset:'short',text:'Old handwriting',custom:'Temporary'});
+    ui.markDirty=key=>dirty.push(key);
+    const mount=()=>app.TASections.mountStudioStyleBar(host,false);
+    mount();
+    const field=host.children.at(-1);
+    assert.equal(field.value,'Temporary');assert.equal(style.text,'Old handwriting');
+    field.value=text;field.oninput();
+    assert.equal(style.text,'');assert.equal(style.custom,text);
+    assert.deepEqual(dirty,['sections']);
+    mount();
+    assert.equal(host.children.at(-1).value,text);
+    assert.equal(host.children.find(n=>n.dataset.stylePreset==='short')['aria-pressed'],String(!text));
+    assert.equal(app.NIJANModel.writingGuide().style,text || '句子短，叙述具体。');
+  }
+});
+
 test('fragment controls are translated in six languages and mounted only on request',()=>{
   const {app,catalog}=setup();
   load(app,'src/authoring/authoring-presets-panel.js');
@@ -127,4 +148,55 @@ test('matching work links, playtest jump and cancellation preserve mixed IDs, sc
   await panel.applyJump({kind:'character',id:'00'});assert.equal(confirmed,1);assert.deepEqual(get(),state);
   ui.ask=async()=>'restart';await panel.applyJump({kind:'character',id:'00'});
   assert.equal(get().session.cardId,'00');assert.equal(get().session.bookId,'0');
+});
+
+function playtestFixture(){
+  const {app,ui,lib,S}=setup(),errors=[],questions=[];
+  lib.characters=[{id:0,name:'Rain',embeddedBookId:0},{id:'00',name:'Fog',embeddedBookId:'0'}];
+  lib.worldBooks=[{id:0,name:'Harbor'},{id:'00',name:'Station'}];
+  lib.personas=[{id:0,name:'Reader'}];
+  lib.chatPresets=[{...S.demoLibrary().chatPresets[0],id:0}];
+  load(app,'js/playtest.js');
+  app.NIJANModel={capabilities:()=>({})};
+  ui.toast=message=>errors.push(message);
+  ui.ask=async question=>{questions.push(question);return 'cancel';};
+  const key='quilvori-playtest.v1';
+  return {app,lib,panel:app.TAPlaytestPanel,errors,questions,
+    read:()=>JSON.parse(app.sessionStorage.getItem(key)),write:value=>app.sessionStorage.setItem(key,JSON.stringify(value))};
+}
+
+test('a live book can replace the current book after the trial character was deleted',async()=>{
+  const {lib,panel,read,questions,errors}=playtestFixture();
+  await panel.applyJump({kind:'character',id:'0'});
+  assert.equal(read().session.cardId,0);assert.equal(read().session.bookId,0);
+  lib.characters.shift();
+  await panel.applyJump({kind:'book',id:'00'});
+  assert.deepEqual(errors,[]);assert.deepEqual(questions,[]);
+  const {cardId,bookId,manualBook}=read().session;
+  assert.deepEqual([cardId,bookId,manualBook],[null,'00',true]);
+});
+
+test('a cold book jump restores the saved character, conversation and unsent text before deciding to restart',async()=>{
+  const {app,lib,panel,read,write,questions,errors}=playtestFixture();
+  const session=app.TAPlaytest.createSession({bookId:0},lib.characters[1]);
+  session.messages.push({role:'user',content:'Keep this question'});
+  write({session,input:'unfinished'});
+  await panel.applyJump({kind:'book',id:'00'});
+  assert.deepEqual(errors,[]);assert.deepEqual(questions,[]);
+  const saved=read();
+  assert.deepEqual([saved.session.cardId,saved.session.bookId,saved.input],['00','00','unfinished']);
+  assert.deepEqual(saved.session.messages,structuredClone(session.messages));
+});
+
+test('explicit stale card, book, persona, native preset and scope jumps cannot change the session',async()=>{
+  const {app,panel,read,questions,errors}=playtestFixture();
+  await panel.applyJump({kind:'character',id:'00',bookId:0,personaId:'0',presetKind:'native',presetId:'0',scopeId:'100001'});
+  const saved=read();
+  for(const work of [{kind:'character',id:1},{kind:'book',id:1},{kind:'persona',id:1},
+    {cardId:1,bookId:'00'},{bookId:1},{personaId:1},{presetKind:'native',presetId:'00'},
+    {presetKind:'native',presetId:0,scopeId:'00'}]){
+    await panel.applyJump(work);
+    assert.deepEqual(errors.splice(0),[app.TAUI.t('playtest.stale')]);assert.deepEqual(read(),saved);
+  }
+  assert.deepEqual(questions,[]);
 });

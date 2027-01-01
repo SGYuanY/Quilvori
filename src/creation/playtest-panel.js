@@ -208,16 +208,19 @@
     if(!work)return;
     if(job || saving){ui().toast(tr('已有任务正在运行，可先打开其他栏目。'),{kind:'warning'});return;}
     const lib=library();
-    const cardId=work.cardId ?? (work.kind==='character'?work.id:work.presetKind==='native'?null:session?.cardId);
+    const explicitCardId=work.cardId ?? (work.kind==='character'?work.id:null);
     const bookId=work.bookId ?? (work.kind==='book'?work.id:null);
     const personaId=work.personaId ?? (work.kind==='persona'?work.id:null);
-    const card=byId(lib.characters,cardId),persona=byId(lib.personas,personaId);
+    const explicitCard=byId(lib.characters,explicitCardId),persona=byId(lib.personas,personaId);
     const preset=work.presetKind==='native'?byId(lib.chatPresets,work.presetId):null;
     const scope=preset?.prompt_order.find(row=>root.TAStore.sameId(row.character_id,work.scopeId));
-    if((cardId!=null && !card) || (bookId!=null && !byId(lib.worldBooks,bookId)) || (personaId!=null && !persona) ||
+    if((explicitCardId!=null && !explicitCard) || (bookId!=null && !byId(lib.worldBooks,bookId)) || (personaId!=null && !persona) ||
         (work.presetKind==='native' && (!preset?.prompt_order.length || (work.scopeId!=null && !scope))))return errorToast(Error('playtest.stale'));
-    initialize(cardId);
-    const changed=!(cardId==null && session.cardId==null) && !root.TAStore.sameId(cardId,session.cardId);
+    initialize(explicitCardId);
+    // A book jump inherits the restored session, even if its old card is gone.
+    const inheritCard=explicitCardId==null && !preset;
+    const card=inheritCard?byId(lib.characters,session.cardId):explicitCard;
+    const changed=!inheritCard && (card?!root.TAStore.sameId(card.id,session.cardId):session.cardId!=null);
     const manual=bookId!=null || session.manualBook;
     const book=manual?byId(lib.worldBooks,bookId ?? session.bookId):linkedBook(card);
     const changes={cardId:card?.id ?? null,manualBook:manual,bookId:book?.id ?? null};

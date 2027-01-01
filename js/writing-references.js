@@ -2959,15 +2959,25 @@
     const title=node('h2'),status=mark(authored('p','','help'),'status'),body=node('fieldset',null,'preset-body stack');
     title.id=pane?'fragment-title':'preset-title';dialog.setAttribute('aria-labelledby',title.id);
     status.setAttribute('role','status');status.hidden=true;
-    const close=button('关闭',()=>dialog.close(),'close'),stop=button('停止',()=>controller?.abort(),'stop');
+    const close=button('关闭',dismiss,'close'),stop=button('停止',()=>controller?.abort(),'stop');
     stop.hidden=true;
     close.hidden=!!pane;
     dialog.append(group('preset-head',title,actions(stop,close)),status,body);
     const live=()=>{
       if(identity!==owner() || (pane?!dialog.isConnected:active!==dialog || !dialog.open))throw Error('资料库已变化，请重新打开。');
     };
-    dialog.oncancel=event=>{if(busy && !controller)event.preventDefault();};
-    dialog.onclose=()=>{controller?.abort();dialog.remove();if(active===dialog)active=null;};
+    // A hidden window may defer the native close event until it is visible again.
+    function dismiss(){
+      controller?.abort();
+      if(dialog.open)dialog.close();
+      dialog.remove();
+      if(active===dialog)active=null;
+    }
+    dialog.oncancel=event=>{
+      event.preventDefault();
+      if(!busy || controller)dismiss();
+    };
+    dialog.onclose=dismiss;
     function notice(text='',error=false){
       status.textContent=text;status.hidden=!text;status.classList.toggle('preset-warning',error);
       if(error)status.scrollIntoView({block:'nearest'});
@@ -3130,7 +3140,7 @@
         try{
           live();
           if(!store().sameValue(preset,core().byId(lib(),preset.id)))throw Error('资料库已变化，请重新打开。');
-          if(options.onSelect){options.onSelect(preset);dialog.close();}
+          if(options.onSelect){options.onSelect(preset);dismiss();}
           else adaptForm(preset);
         }catch(error){failure(error);}
       },'apply',preset.id,true));
@@ -3143,7 +3153,7 @@
         try{
           live();
           if(!store().sameValue(preset,core().byId(lib(),preset.id)))throw Error('资料库已变化，请重新打开。');
-          if(!pane)dialog.close();
+          if(!pane)dismiss();
           (options.onSendToStitch ?? root.TAChatPresetPanel.fromFragment)(preset);
         }catch(error){failure(error);}
       },'stitch',preset.id));
