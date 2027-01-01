@@ -164,7 +164,7 @@ function locationKey(ctx) {
 
 const parameters = {
     temperature: 'temp_openai', top_p: 'top_p_openai', top_k: 'top_k_openai', top_a: 'top_a_openai', min_p: 'min_p_openai',
-    frequency_penalty: 'freq_pen_openai', presence_penalty: 'presence_pen_openai', repetition_penalty: 'repetition_penalty_openai',
+    frequency_penalty: 'freq_pen_openai', presence_penalty: 'pres_pen_openai', repetition_penalty: 'repetition_penalty_openai',
     openai_max_tokens: 'openai_max_tokens', openai_max_context: 'openai_max_context', seed: 'seed', n: 'n',
     squash_system_messages: 'squash_system_messages', stream_openai: 'stream_openai',
 };
@@ -201,8 +201,9 @@ function snapshot(ctx, { openai, regex }, flags) {
             manager?.[key] === true || (typeof manager?.[key] === 'function' && manager[key]() === true))) flags.add('preset_dirty');
     // ST marks connection-specific settings in the fourth mapping column.
     // Compare applied preset fields in place, without copying device values.
+    const hasSetting = key => saved && Object.hasOwn(saved, key) && saved[key] !== undefined;
     if (saved) for (const [key, mapping] of Object.entries(openai?.settingsToUpdate ?? {})) {
-        if (mapping?.[3] || !Object.hasOwn(saved, key) || ['prompts', 'prompt_order', 'extensions'].includes(key)) continue;
+        if (mapping?.[3] || !hasSetting(key) || ['prompts', 'prompt_order', 'extensions'].includes(key)) continue;
         if (!same(live[mapping[1]], saved[key])) flags.add('preset_dirty');
     }
     // Never snapshot the host settings object, connection fields or headers.
@@ -212,7 +213,7 @@ function snapshot(ctx, { openai, regex }, flags) {
         const value = live[field] ?? live[key];
         if (typeof value !== 'number' && typeof value !== 'boolean') continue;
         candidate[key] = value;
-        if (saved && Object.hasOwn(saved, key) && saved[key] !== value) flags.add('preset_dirty');
+        if (hasSetting(key) && saved[key] !== value) flags.add('preset_dirty');
     }
     return { scope, name: text(name) ? name : '', index, meta, candidate, api: ctx.mainApi };
 }
@@ -225,7 +226,7 @@ function describe(source, prompts, order) {
     let kind = 'other';
     if (identifier === 'worldInfoBefore' || identifier === 'worldInfoAfter') kind = 'world_info';
     else if (identifier === 'chatHistory' || (group === 'chatHistory' && !definition)) kind = 'chat_history';
-    else if (definition?.marker || markers.has(identifier)) kind = 'system_marker';
+    else if (definition?.marker || markers.has(identifier) || (!definition && markers.has(idKey(group)))) kind = 'system_marker';
     else if (definition) kind = 'preset_prompt';
     const position = definition?.injection_position ?? item?.injection_position;
     const depth = definition?.injection_depth ?? item?.injection_depth;
@@ -281,7 +282,12 @@ function capturePrompt(attempt, chat, manager) {
         return;
     }
     const sources = sourcesFor(chat, manager, flags);
-    const prompts = new Map(facts.candidate.prompts.map(row => [idKey(row.identifier), row]));
+    const prompts = new Map();
+    for (const row of facts.candidate.prompts) {
+        if (!object(row)) continue;
+        const id = idKey(row.identifier);
+        if (id !== null) prompts.set(id, row);
+    }
     attempt.rows = chat.map((message, i) => {
         const role = roles.includes(message.role) ? message.role : 'other';
         const content = message.content;
@@ -312,7 +318,7 @@ export function createPresetDiagnostics(options, changed = () => {}) {
         if (!pending) return;
         for (const release of pending.signals.values()) release();
         pending.signals.clear();
-        pending.facts = pending.wire = pending.rows = null;
+        pending.facts = pending.wire = pending.rows = pending.staleProcessor = null;
         pending = undefined;
     }
     function reset() {
@@ -344,7 +350,8 @@ export function createPresetDiagnostics(options, changed = () => {}) {
             location = next;
             changed();
         }
-        watch(ctx.streamingProcessor?.abortController?.signal);
+        const processor = ctx.streamingProcessor;
+        if (pending && processor && processor !== pending.staleProcessor) watch(processor.abortController?.signal);
         return pending;
     }
 
@@ -425,9 +432,9 @@ export function createPresetDiagnostics(options, changed = () => {}) {
         if (pending) flags.add('concurrent_generation');
         discard();
         const facts = structuredClone(snapshot(ctx, options, flags));
-        pending = { type, flags, rows: [], signals: new Map(), facts };
+        // ST emits STARTED before creating this turn's processor, sometimes before clearing the last one.
+        pending = { type, flags, rows: [], signals: new Map(), facts, staleProcessor: ctx.streamingProcessor ?? null };
         watch(parameters?.signal);
-        watch(ctx.streamingProcessor?.abortController?.signal);
     }, 'makeFirst');
     on('CHAT_COMPLETION_PROMPT_READY', (ctx, payload) => {
         if (payload?.dryRun === true || (payload?.type && !regular.has(payload.type))) return;
