@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 const reduced='--force-prefers-reduced-motion';
 export function uiRuns(args) {
   const phases={
+    'v1166-hotfix':'v1166-hotfix-ui.cjs',
     'v1165-p10-infra':'../scripts/ui/v1165-p10-infra-ui.cjs',
     'v1165-p10-workbench':'../scripts/ui/v1165-p10-workbench-ui.cjs',
     'v1165-p11-ia-loop':'../scripts/ui/v1165-p11-ia-loop-ui.cjs',

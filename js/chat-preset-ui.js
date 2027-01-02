@@ -752,6 +752,7 @@
     '引用超出可见范围':["引用超出可见范围","reference outside visible blocks","参照先が公開範囲外","ссылка за пределами видимых блоков","참조가 공개 범위를 벗어남","อ้างถึงบล็อกนอกขอบเขตที่มองเห็นได้"],
     '条目格式无效':["条目格式无效","invalid finding format","項目の形式が無効","неверный формат замечания","항목 형식 오류","รูปแบบรายการไม่ถูกต้อง"],
     'chatPreset.diagnosticScope':["作用域 {scope} · 有效正文 {count} 块 · 仅目录 {catalog} 块","Scope {scope} · {count} active texts · {catalog} catalog only","範囲 {scope} · 有効な本文 {count} 件 · 一覧のみ {catalog} 件","Область {scope} · Активных текстов {count} · Только в списке {catalog}","범위 {scope} · 활성 본문 {count}개 · 목록만 {catalog}개","ขอบเขต {scope} · เนื้อหาที่ใช้ {count} บล็อก · เฉพาะรายการ {catalog} บล็อก"],
+    'chatPreset.observedCapHint':["本会话曾出现回复截断，预留回复已降至 {count} Token。重置后会重新预检，不会自动发送。","A reply was cut off this session, so the reply reserve dropped to {count} tokens. Resetting runs the check again without sending a request.","このセッションで応答が打ち切られたため、応答枠を {count} トークンに減らしました。リセットすると送信せずに再確認します。","В этом сеансе ответ был обрезан, поэтому резерв для ответа снижен до {count} токенов. После сброса проверка повторится без отправки запроса.","이번 세션에서 응답이 잘려 응답 예약량을 {count}토큰으로 줄였습니다. 초기화하면 요청을 보내지 않고 다시 확인합니다.","มีคำตอบถูกตัดในเซสชันนี้ จึงลดจำนวนโทเคนที่สำรองไว้สำหรับคำตอบเหลือ {count} โทเคน เมื่อรีเซ็ต ระบบจะตรวจสอบอีกครั้งโดยไม่ส่งคำขอ"],
     'chatPreset.diagnosticBudget':["预计输入 {input} + 预留回复 {reply} + 安全余量 {margin} · 窗口 {window} Token","Estimated input {input} + reply reserve {reply} + margin {margin} · Window {window} tokens","入力見積もり {input} + 応答枠 {reply} + 余裕 {margin} · ウィンドウ {window} トークン","Оценка ввода {input} + резерв ответа {reply} + запас {margin} · Окно {window} токенов","예상 입력 {input} + 응답 예약 {reply} + 여유 {margin} · 창 {window} 토큰","อินพุตโดยประมาณ {input} + สำรองคำตอบ {reply} + เผื่อ {margin} · หน้าต่าง {window} โทเคน"],
     'chatPreset.omittedFinding':["已隔离第 {number} 项，原因是{reason}。","Finding {number} was excluded due to {reason}.","項目 {number} を除外しました（{reason}）。","Замечание {number} исключено ({reason}).","{number}번 항목을 제외했습니다({reason}).","แยกรายการที่ {number} ออกเนื่องจาก{reason}"],
     '预检发送范围':["预检发送范围","Preview request","送信範囲の確認","Проверить запрос","전송 범위 확인","ตรวจขอบเขตก่อนส่ง"],
@@ -4176,7 +4177,7 @@
       const handle=box.start(task);
       present(proposal,handle,()=>targetGuard(box,handle),null,record);
     };
-    const inspect=box.button('inspect-'+kind,kind==='diagnose'?'AI 体检诊断':'预检发送范围',async()=>{
+    async function runInspect(){
       if(box.pendingReview)return;
       const now=immediate;immediate=false;
       ctx.guard();invalidate();
@@ -4227,9 +4228,23 @@
       }
       const send=box.button('request-'+kind,kind==='diagnose'?'发送诊断请求':'发送并生成预览',dispatch,true);
       send.disabled=!ready || !budget.fits;
-      preview.append(row(send));output.append(preview);preview.scrollIntoView({block:'nearest'});
+      if(budget.observedOutputCap>0){
+        const observedNote=info('chatPreset.observedCapHint',{count:budget.observedOutputCap});
+        observedNote.dataset.cpObservedCap=String(budget.observedOutputCap);
+        const resetObserved=box.button('reset-observed-cap','重置本会话上限',async()=>{
+          guard();
+          api.clearObservedOutput(target);
+          root.NIJANStudio?.paintConnection?.();
+          // The button owns the busy dialog. Recheck directly, with the
+          // one-time immediate send already consumed by the first preview.
+          await runInspect();
+        });
+        preview.append(observedNote,row(send,resetObserved));
+      }else preview.append(row(send));
+      output.append(preview);preview.scrollIntoView({block:'nearest'});
       if(now && !send.disabled)await dispatch();
-    });
+    }
+    const inspect=box.button('inspect-'+kind,kind==='diagnose'?'AI 体检诊断':'预检发送范围',runInspect);
     const foot=el('div','cp-dialog-foot',picker,inspect);
     host.append(fields,foot,output);
     if(immediate || box.options?.inspect)inspect.click();

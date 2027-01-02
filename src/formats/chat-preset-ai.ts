@@ -32,7 +32,7 @@ namespace TAChatPresetAI {
   const legacyKeys=['prompts','order'];
   const tasks:Descriptor[]=[
     {task:'chat-preset:explain',format:'legacy',label:'AI 分组解说',stable:legacyKeys,cap:4096,minimum:512},
-    {task:explainBlock,format:'explain_block',label:'AI 单块白话解读',stable:['scopeId','target'],cap:2048,minimum:256},
+    {task:explainBlock,format:'explain_block',label:'AI 单块白话解读',stable:['scopeId','target'],cap:4096,minimum:256},
     {task:revise,format:'legacy',label:'AI 局部改稿',stable:legacyKeys,cap:16384,minimum:1024},
     ...Object.keys(reviseModes).map((mode):Descriptor=>({task:revise,mode,format:mode==='split'?'split':'revise',
       label:'AI 局部改稿',stable:['scopeId','order','catalog'],cap:reviseBudget,minimum:1024})),

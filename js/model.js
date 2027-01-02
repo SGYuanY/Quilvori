@@ -9,7 +9,7 @@
   const recordsBySignal = new WeakMap();
   // Measured completions are session-local planning hints, never connection settings.
   const observedOutputCaps=new Map();
-  const outputIdentity=(id,cfg)=>JSON.stringify([id,cfg.providerId,cfg.baseUrl,cfg.model,cfg.protocol,cfg.azureDeployment,cfg.maxOutputTokens]);
+  const outputIdentity=(id,cfg)=>JSON.stringify([id,cfg.providerId,cfg.baseUrl,cfg.model,cfg.protocol,cfg.azureDeployment,cfg.maxOutputTokens,cfg.reasoningEffort]);
   let sequence = 0;
   const DEFAULT_IDLE_MINUTES = 5;
   const MAX_CONTINUATION_ROUNDS = 6;
@@ -642,6 +642,10 @@
     return {tokens:measured || estimated,measured,estimated,kind:measured?'measured':estimated?'estimated':'none'};
   }
   const observedOutputLimit=profileId=>observedOutput(profileId).tokens;
+  function clearObservedOutput(profileId){
+    const row=profileRow(registry(),profileId);
+    return !!row && observedOutputCaps.delete(row.id);
+  }
   function profileOutputBudget(task,config,info,observedOutputCap){
     const protocol=config.protocol==='auto'?'responses':config.protocol;
     // A larger gateway setting cannot lift the long Claude wire ceiling.
@@ -664,18 +668,48 @@
       return {...profileOutputBudget(task,config,info,hint),source:'estimated',wireMaxOutput};
     return {...base,wireMaxOutput};
   }
+  const estimateOutput=stream=>providers.estimatePayload([stream.output,stream.reasoning].filter(Boolean).join('\n').trim());
+  function localOutputCap(task,config,info,requestedCap){
+    return requestedCap>0 && requestedCap<profileOutputBudget(task,config,info).effectiveMaxOutput;
+  }
   function observeTruncation(id,config,info,stream,requestedCap){
     const row=profileRow(registry(),id),identity=outputIdentity(id,config);
     if(!row || identity!==outputIdentity(id,row.config))return;
     const measured=tokenLimit(stream.usageStats?.outputTokens);
+    // A proxy can report visible tokens alone even when the reasoning
+    // stream or the provider's total accounts for a much larger completion.
+    const rawUsage=object(stream.usage)?stream.usage:null;
+    const rawTotal=tokenLimit(rawUsage?.totalTokenCount,rawUsage?.total_tokens);
+    const inputTokens=tokenLimit(stream.usageStats?.inputTokens);
+    const totalDelta=inputTokens && rawTotal>inputTokens ? rawTotal-inputTokens : 0;
+    const payloadEstimate=estimateOutput(stream);
+    const underReported=measured>0 && ((stream.reasoning.trim() && payloadEstimate>measured) ||
+      measured<Math.floor(totalDelta*.9));
+    const effectiveMeasured=underReported?0:measured;
     // A local cap only reveals a lower gateway ceiling when usage confirms
     // the response stopped well short of the requested token count.
-    const profileLimit=profileOutputBudget(stream.task,config,info).effectiveMaxOutput;
-    if(requestedCap>0 && requestedCap<profileLimit && (!measured || measured>=Math.floor(requestedCap*.9)))return;
-    const estimated=measured ? 0 : providers.estimatePayload([stream.output,stream.reasoning].filter(Boolean).join('\n').trim());
-    if(!measured && !estimated)return;
+    if(localOutputCap(stream.task,config,info,requestedCap) && (!effectiveMeasured || effectiveMeasured>=Math.floor(requestedCap*.9)))return;
+    const estimated=effectiveMeasured ? 0 : Math.max(measured,payloadEstimate,totalDelta);
+    if(!effectiveMeasured && !estimated)return;
     const prior=observedOutput(id);
-    observedOutputCaps.set(id,{identity,measured:Math.max(measured || 0,prior.measured),estimated:Math.max(estimated,prior.estimated)});
+    observedOutputCaps.set(id,{identity,measured:Math.max(effectiveMeasured,prior.measured),estimated:Math.max(estimated,prior.estimated)});
+  }
+  function observeCompletion(id,config,info,stream,requestedCap){
+    const prior=observedOutputCaps.get(id);
+    if(!prior)return;
+    const row=profileRow(registry(),id),identity=outputIdentity(id,config);
+    if(!row || prior.identity!==identity || identity!==outputIdentity(id,row.config))return;
+    // Only measured usage can disprove a measured ceiling.
+    const measured=tokenLimit(stream.usageStats?.outputTokens);
+    if(prior.measured && measured>prior.measured)prior.measured=0;
+    if(prior.estimated){
+      // A short, locally capped plan without usage can exceed a tiny
+      // fragment while still fitting the same batch planning allowance.
+      const threshold=localOutputCap(stream.task,config,info,requestedCap)
+        ? Math.max(providers.planningFloor,prior.estimated) : prior.estimated;
+      if(measured>prior.estimated || estimateOutput(stream)>threshold)prior.estimated=0;
+    }
+    if(!prior.measured && !prior.estimated)observedOutputCaps.delete(id);
   }
   function requestLimit(contextTokens,profileId) {
     if (contextTokens===undefined) contextTokens=capabilities(profileId).context;
@@ -1039,14 +1073,26 @@
       [{role:'system',content:systemPrompt(root.NIJANAI.prompt(task,input),task,row.id)},{role:'user',content}],options);
     const protocol=config.protocol==='auto'?'responses':config.protocol;
     const record={task,reasoningEffort:config.reasoningEffort || 'auto'};
+    const taskCap=authoringBudget(task,input,options);
     const body=requestBody(protocol,order.messages,config,record,creativeTask(task),info.maxTokens,
-      options.json ?? true,prefix,false,authoringBudget(task,input,options),info.manual || info.context,undefined,order);
+      options.json ?? true,prefix,false,taskCap,info.manual || info.context,undefined,order);
     const payload=JSON.stringify(body);
     const report=wireBudget(body,payload,protocol,config,record,info,base.active?undefined:options.measuredInputTokens,undefined,input?.mode);
     if(usesStudioBudget(task) && payload.length>requestLimit(info.context))
       Object.assign(report,{fits:false,status:'pause',reason:'本次请求超过字符上限，请减少参考内容或分批处理。'});
     if(base.missing)Object.assign(report,{fits:false,status:'pause',reason:tr(baseMissing),code:'authoring-preset-missing'});
-    return {...report,model:listProfiles().find(p=>p.id===row.id)?.model,
+    let observedOutputCap=0;
+    if(chatPresetTask(task) || task==='world-blueprint:outline'){
+      const measured=observedOutput(row.id).measured;
+      if(measured && measured===report.outputCap){
+        const catalog=capabilities(row.id);
+        const baseCap=profileOutputBudget(task,config,catalog).effectiveMaxOutput;
+        // Presets respect the catalog even when the manual limit is higher.
+        const catalogCap=chatPresetTask(task) && catalog.maxTokens || Infinity;
+        if(measured<Math.min(baseCap,taskCap || Infinity,catalogCap))observedOutputCap=measured;
+      }
+    }
+    return {...report,observedOutputCap,model:listProfiles().find(p=>p.id===row.id)?.model,
       scope:describeScope(task,options.label,input,[],order.basePresetMeta,config),input};
   }
 
@@ -1433,6 +1479,7 @@
           ...(reasoningOnly ? {suggestLowerEffort: true} : {}),
         });
       }
+      if(streamRecord)observeCompletion(profile.id,config,info,streamRecord,lastRequestedCap);
       record.status = record.task==='test' ? 'received_raw' : 'received';
       record.finishedAt = new Date().toISOString();
       // The final work receipt must hash the merged document, never the delta.
@@ -2220,7 +2267,7 @@
     listModels, connect, fetchModels:connect,
     countTokens, tokenCountAvailability,
     complete, imageBlock, editEnvelopeSize, requestLimit, canonicalJson, usageLabel,
-    runTask, taskLabel, continueOutput, MAX_CONTINUATION_ROUNDS, effectiveOutputLimit, observedOutput, observedOutputLimit, outputBudget, inspectRequestBudget,
+    runTask, taskLabel, continueOutput, MAX_CONTINUATION_ROUNDS, effectiveOutputLimit, observedOutput, observedOutputLimit, clearObservedOutput, outputBudget, inspectRequestBudget,
     recordFor:signal=>recordsBySignal.get(signal),
     parseJson,
     askJson,

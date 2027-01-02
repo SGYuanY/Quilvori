@@ -426,7 +426,7 @@
       const handle=box.start(task);
       present(proposal,handle,()=>targetGuard(box,handle),null,record);
     };
-    const inspect=box.button('inspect-'+kind,kind==='diagnose'?'AI 体检诊断':'预检发送范围',async()=>{
+    async function runInspect(){
       if(box.pendingReview)return;
       const now=immediate;immediate=false;
       ctx.guard();invalidate();
@@ -477,9 +477,23 @@
       }
       const send=box.button('request-'+kind,kind==='diagnose'?'发送诊断请求':'发送并生成预览',dispatch,true);
       send.disabled=!ready || !budget.fits;
-      preview.append(row(send));output.append(preview);preview.scrollIntoView({block:'nearest'});
+      if(budget.observedOutputCap>0){
+        const observedNote=info('chatPreset.observedCapHint',{count:budget.observedOutputCap});
+        observedNote.dataset.cpObservedCap=String(budget.observedOutputCap);
+        const resetObserved=box.button('reset-observed-cap','重置本会话上限',async()=>{
+          guard();
+          api.clearObservedOutput(target);
+          root.NIJANStudio?.paintConnection?.();
+          // The button owns the busy dialog. Recheck directly, with the
+          // one-time immediate send already consumed by the first preview.
+          await runInspect();
+        });
+        preview.append(observedNote,row(send,resetObserved));
+      }else preview.append(row(send));
+      output.append(preview);preview.scrollIntoView({block:'nearest'});
       if(now && !send.disabled)await dispatch();
-    });
+    }
+    const inspect=box.button('inspect-'+kind,kind==='diagnose'?'AI 体检诊断':'预检发送范围',runInspect);
     const foot=el('div','cp-dialog-foot',picker,inspect);
     host.append(fields,foot,output);
     if(immediate || box.options?.inspect)inspect.click();

@@ -379,7 +379,18 @@
         peak.textContent=observed.kind==='estimated'
           ? tr(sources.estimated)+' · '+tr('model.estimatedPeak',{count:observed.estimated})
           : tr('model.observedPeak',{count:observed.measured});
-        infoPanel.append(document.createElement('br'),peak);
+        const reset=document.createElement('button');
+        reset.type='button';reset.className='btn btn-small';reset.dataset.modelObservedReset='';
+        reset.textContent=tr('重置本会话上限');
+        const {opening,locked}=api.credentialStatus();
+        reset.disabled=opening || locked;
+        reset.onclick=()=>{
+          api.clearObservedOutput(profileId);
+          paintInfo();
+          root.NIJANStudio?.paintConnection?.();
+          outputInput.focus();
+        };
+        infoPanel.append(document.createElement('br'),peak,' ',reset);
       }
       infoPanel.append(document.createElement('br'),tr('创作长卡时，优先选择上下文窗口充足、单次输出较长且支持分批续写的模型。'));
       const reasoningHelp = {

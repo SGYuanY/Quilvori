@@ -1146,7 +1146,7 @@ var TAModelProviders;
         const cachedInputTokens = count(raw.cachedInputTokens, obj(raw.prompt_tokens_details).cached_tokens, obj(raw.input_tokens_details).cached_tokens, raw.prompt_cache_hit_tokens, raw.cache_read_input_tokens, raw.cachedContentTokenCount);
         const cacheWriteTokens = count(raw.cacheWriteTokens, raw.cache_creation_input_tokens);
         let inputTokens = count(raw.inputTokens, raw.prompt_tokens, raw.promptTokenCount, raw.input_tokens, tokens.input_tokens, billed.input_tokens);
-        const outputTokens = count(raw.outputTokens, raw.completion_tokens, raw.candidatesTokenCount, raw.output_tokens, tokens.output_tokens, billed.output_tokens);
+        let outputTokens = count(raw.outputTokens, raw.completion_tokens, raw.candidatesTokenCount, raw.output_tokens, tokens.output_tokens, billed.output_tokens);
         // Claude's input_tokens excludes reads and cache creation. Other
         // protocols already count the cached subset in the prompt total.
         if (count(raw.input_tokens) !== undefined && raw.inputTokens === undefined &&
@@ -1155,6 +1155,26 @@ var TAModelProviders;
         const misses = count(raw.prompt_cache_miss_tokens);
         if (inputTokens === undefined && cachedInputTokens !== undefined && misses !== undefined)
             inputTokens = count(cachedInputTokens + misses);
+        if (raw.outputTokens === undefined) {
+            const thoughts = count(raw.thoughtsTokenCount), total = count(raw.totalTokenCount, raw.total_tokens);
+            if (thoughts !== undefined && raw.completion_tokens === undefined && raw.output_tokens === undefined) {
+                // Gemini reports thoughts separately, sometimes without any candidates.
+                // Some gateways already fold them into the candidate count.
+                const candidates = count(raw.candidatesTokenCount);
+                const included = candidates !== undefined && inputTokens !== undefined && total === inputTokens + candidates && thoughts > 0;
+                outputTokens = included ? candidates : count((candidates ?? 0) + thoughts);
+            }
+            else {
+                // Chat and Responses normally include reasoning. Only add it when
+                // the reported output cannot contain it or the total proves a gap.
+                const reasoning = count(obj(raw.completion_tokens_details).reasoning_tokens, obj(raw.output_tokens_details).reasoning_tokens, raw.reasoning_tokens, thoughts);
+                if (outputTokens === undefined)
+                    outputTokens = reasoning;
+                else if (reasoning !== undefined && reasoning > 0 && (outputTokens < reasoning ||
+                    (inputTokens !== undefined && total === inputTokens + outputTokens + reasoning)))
+                    outputTokens = count(outputTokens + reasoning);
+            }
+        }
         return { ...(inputTokens !== undefined && { inputTokens }), ...(outputTokens !== undefined && { outputTokens }),
             ...(cachedInputTokens !== undefined && { cachedInputTokens }), ...(cacheWriteTokens !== undefined && { cacheWriteTokens }) };
     }
@@ -2083,6 +2103,7 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
     ["手动设置","Manual setting","手動設定","Вручную","수동 설정","กำหนดเอง"],
     ["接口目录上报","Model catalog","モデル一覧の報告値","Каталог моделей","모델 목록 보고값","ข้อมูลจากรายการโมเดล"],
     ["本会话实测上限","Observed this session","今回の実測上限","Предел за сеанс","이번 세션 실측 상한","ขีดจำกัดที่พบในเซสชันนี้"],
+    ["重置本会话上限","Reset session limit","セッション上限をリセット","Сбросить лимит сеанса","세션 한도 초기화","รีเซ็ตขีดจำกัดเซสชันนี้"],
     ["本会话截断估算（无用量）","Estimated truncation point this session (usage unavailable)","このセッションの打ち切り推定値（使用量不明）","Оценка обрыва за сеанс (нет данных о расходе)","이번 세션의 잘림 추정치(사용량 없음)","ค่าประมาณการตัดคำตอบในเซสชันนี้ (ไม่มีข้อมูลการใช้งาน)"],
     ["保守默认值","Conservative default","安全側の既定値","Запасное значение","보수적인 기본값","ค่าเริ่มต้นแบบเผื่อไว้"],
     ["创作长卡时，优先选择上下文窗口充足、单次输出较长且支持分批续写的模型。","For long cards, choose a model with a large context window, long outputs and reliable batch continuation.","長いカードには、広いコンテキストと長い出力に対応し、分割して書き継げるモデルを選んでください。","Для больших карточек выбирайте модель с широким контекстом, длинными ответами и поддержкой поэтапной генерации.","긴 카드는 문맥 창과 출력 한도가 크고 나누어 이어 쓰기에 적합한 모델을 선택하세요.","สำหรับการ์ดยาว ให้เลือกรุ่นที่มีหน้าต่างบริบทกว้าง ตอบได้ยาว และเขียนต่อเป็นชุดได้"],
@@ -2169,7 +2190,7 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
     'model.effortLowered':row(['已将推理强度设为 {level}，可手动重试。','Reasoning effort is now {level}. You can retry manually.','推論強度を {level} に変更しました。手動で再試行できます。','Уровень рассуждений изменён на {level}. Теперь можно повторить запрос вручную.','추론 강도를 {level}(으)로 설정했습니다. 직접 다시 시도할 수 있습니다.','ตั้งระดับการให้เหตุผลเป็น {level} แล้ว คุณลองอีกครั้งได้ด้วยตนเอง']),
     'model.batchBudget':row(["生效输出上限 {limit} Token（{source}）· 思考预留 {thinking} · 单批安全正文预算 {safe} Token","Output limit {limit} tokens ({source}) · Reasoning reserve {thinking} · Safe text budget per batch {safe} tokens","出力上限 {limit} トークン（{source}）· 推論用 {thinking} · 1 回の安全な本文予算 {safe} トークン","Лимит вывода {limit} токенов ({source}) · Резерв на рассуждения {thinking} · Бюджет текста на этап {safe} токенов","출력 상한 {limit} 토큰({source}) · 추론 예비량 {thinking} · 배치당 안전 본문 예산 {safe} 토큰","ขีดจำกัดเอาต์พุต {limit} โทเคน ({source}) · สำรองสำหรับการคิด {thinking} · งบข้อความต่อชุด {safe} โทเคน"]),
     'model.estimatedPeak':row(["约 {count} Token。仅用于规划分批，不限制实际请求上限。","About {count} tokens. Used only for batch planning. The request limit stays unchanged.","約 {count} トークン。分割の目安で、リクエスト上限は変わりません。","Около {count} токенов. Только для планирования этапов. Лимит запросов не меняется.","약 {count}토큰. 분할 계획에만 사용하며 요청 한도는 바뀌지 않습니다.","ประมาณ {count} โทเคน ใช้วางแผนการแบ่งชุดเท่านั้น ขีดจำกัดคำขอยังคงเดิม"]),
-    'model.observedPeak':row(["本会话截断峰值为 {count} Token。仅在内存中保留，更换模型、地址或手动上限后重置。","Truncation peak this session · {count} tokens. Kept in memory only and reset when the model, endpoint or manual limit changes.","今回の切り詰め時の最大値は {count} トークンです。メモリ上のみに保持し、モデル・接続先・手動上限の変更で消去します。","Максимум при обрыве за сеанс · {count} токенов. Хранится только в памяти и сбрасывается при смене модели, адреса или ручного лимита.","이번 세션에서 잘린 최대 출력은 {count} 토큰입니다. 메모리에만 유지되며 모델, 주소 또는 수동 한도 변경 시 초기화됩니다.","ค่าสูงสุดเมื่อคำตอบถูกตัดในเซสชันนี้คือ {count} โทเคน เก็บในหน่วยความจำเท่านั้นและรีเซ็ตเมื่อเปลี่ยนโมเดล ที่อยู่ หรือขีดจำกัดที่ตั้งเอง"]),
+    'model.observedPeak':row(["本会话截断峰值为 {count} Token，仅保存在内存中。可手动重置，更换模型、地址、推理强度或手动上限也会清除记录。","The largest truncated reply this session used {count} tokens. This limit stays in memory. Reset it here or change the model, endpoint, reasoning effort or manual limit.","このセッションで打ち切られた応答の最大値は {count} トークンです。メモリ内だけに保持され、手動リセットまたはモデル・接続先・推論強度・手動上限の変更で消去されます。","Самый длинный обрезанный ответ за сеанс составил {count} токенов. Лимит хранится только в памяти. Сбросьте его здесь или измените модель, адрес, глубину рассуждений или ручной лимит.","이번 세션에서 잘린 응답의 최대 길이는 {count}토큰입니다. 메모리에만 저장되며 직접 초기화하거나 모델, 주소, 추론 강도 또는 수동 한도를 변경하면 지워집니다.","คำตอบที่ถูกตัดที่ยาวที่สุดในเซสชันนี้ใช้ {count} โทเคน ค่านี้เก็บไว้ในหน่วยความจำเท่านั้น รีเซ็ตได้ที่นี่หรือเปลี่ยนโมเดล ที่อยู่ ระดับการคิด หรือขีดจำกัดที่ตั้งเอง"]),
     'model.inputTokens':row(['输入 {count} Token','Input {count} tokens','入力 {count} トークン','Ввод {count} токенов','입력 {count}토큰','อินพุต {count} โทเคน']),
     'model.cachedInputTokens':row(['命中缓存 {count} Token','Cache hit {count} tokens','キャッシュヒット {count} トークン','Из кеша {count} токенов','캐시 적중 {count}토큰','อ่านจากแคช {count} โทเคน']),
     'model.cacheWriteTokens':row(['写入缓存 {count} Token','Cache write {count} tokens','キャッシュ書き込み {count} トークン','Запись в кеш {count} токенов','캐시 쓰기 {count}토큰','เขียนลงแคช {count} โทเคน']),
@@ -2562,7 +2583,18 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
         peak.textContent=observed.kind==='estimated'
           ? tr(sources.estimated)+' · '+tr('model.estimatedPeak',{count:observed.estimated})
           : tr('model.observedPeak',{count:observed.measured});
-        infoPanel.append(document.createElement('br'),peak);
+        const reset=document.createElement('button');
+        reset.type='button';reset.className='btn btn-small';reset.dataset.modelObservedReset='';
+        reset.textContent=tr('重置本会话上限');
+        const {opening,locked}=api.credentialStatus();
+        reset.disabled=opening || locked;
+        reset.onclick=()=>{
+          api.clearObservedOutput(profileId);
+          paintInfo();
+          root.NIJANStudio?.paintConnection?.();
+          outputInput.focus();
+        };
+        infoPanel.append(document.createElement('br'),peak,' ',reset);
       }
       infoPanel.append(document.createElement('br'),tr('创作长卡时，优先选择上下文窗口充足、单次输出较长且支持分批续写的模型。'));
       const reasoningHelp = {

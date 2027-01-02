@@ -891,7 +891,7 @@ namespace TAModelProviders {
       obj(raw.input_tokens_details).cached_tokens,raw.prompt_cache_hit_tokens,raw.cache_read_input_tokens,raw.cachedContentTokenCount);
     const cacheWriteTokens=count(raw.cacheWriteTokens,raw.cache_creation_input_tokens);
     let inputTokens=count(raw.inputTokens,raw.prompt_tokens,raw.promptTokenCount,raw.input_tokens,tokens.input_tokens,billed.input_tokens);
-    const outputTokens=count(raw.outputTokens,raw.completion_tokens,raw.candidatesTokenCount,raw.output_tokens,tokens.output_tokens,billed.output_tokens);
+    let outputTokens=count(raw.outputTokens,raw.completion_tokens,raw.candidatesTokenCount,raw.output_tokens,tokens.output_tokens,billed.output_tokens);
     // Claude's input_tokens excludes reads and cache creation. Other
     // protocols already count the cached subset in the prompt total.
     if (count(raw.input_tokens)!==undefined && raw.inputTokens===undefined &&
@@ -899,6 +899,25 @@ namespace TAModelProviders {
       inputTokens=count(inputTokens!+(cachedInputTokens ?? 0)+(cacheWriteTokens ?? 0));
     const misses=count(raw.prompt_cache_miss_tokens);
     if (inputTokens===undefined && cachedInputTokens!==undefined && misses!==undefined) inputTokens=count(cachedInputTokens+misses);
+    if (raw.outputTokens===undefined) {
+      const thoughts=count(raw.thoughtsTokenCount), total=count(raw.totalTokenCount,raw.total_tokens);
+      if (thoughts!==undefined && raw.completion_tokens===undefined && raw.output_tokens===undefined) {
+        // Gemini reports thoughts separately, sometimes without any candidates.
+        // Some gateways already fold them into the candidate count.
+        const candidates=count(raw.candidatesTokenCount);
+        const included=candidates!==undefined && inputTokens!==undefined && total===inputTokens+candidates && thoughts>0;
+        outputTokens=included ? candidates : count((candidates ?? 0)+thoughts);
+      } else {
+        // Chat and Responses normally include reasoning. Only add it when
+        // the reported output cannot contain it or the total proves a gap.
+        const reasoning=count(obj(raw.completion_tokens_details).reasoning_tokens,
+          obj(raw.output_tokens_details).reasoning_tokens,raw.reasoning_tokens,thoughts);
+        if (outputTokens===undefined) outputTokens=reasoning;
+        else if (reasoning!==undefined && reasoning>0 && (outputTokens<reasoning ||
+            (inputTokens!==undefined && total===inputTokens+outputTokens+reasoning)))
+          outputTokens=count(outputTokens+reasoning);
+      }
+    }
     return {...(inputTokens!==undefined && {inputTokens}),...(outputTokens!==undefined && {outputTokens}),
       ...(cachedInputTokens!==undefined && {cachedInputTokens}),...(cacheWriteTokens!==undefined && {cacheWriteTokens})};
   }

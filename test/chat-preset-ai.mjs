@@ -1884,7 +1884,7 @@ test('explain_block uses the fast recipient, avoids self-reference and normalize
   assert.equal(ai.format(explainBlock),'explain_block');assert.equal(ai.minimumText(explainBlock),256);
   assert.deepEqual(plain(ai.stableKeys(explainBlock)),['scopeId','target']);
   const budget=model.inspectRequestBudget(explainBlock,input);
-  assert.equal(budget.model,'quick');assert.equal(budget.outputCap,2048);
+  assert.equal(budget.model,'quick');assert.equal(budget.outputCap,4096);
   assert.match(budget.scope,/Scope 0.*One block/);assert.match(budget.scope,/已跳过底层创作预设|skipped/i);
   assert.equal(model.inspectRequestBudget(explainBlock,input,{useFastProfile:false}).model,'fixture');
   assert.throws(()=>model.inspectRequestBudget(explainBlock,plain(input)),blocked);
