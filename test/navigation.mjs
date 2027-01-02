@@ -269,7 +269,7 @@ function mainEnvironment(options = {}) {
         return {response:options.expressionResponse ?? 0};
       },
     },
-    shell: { openExternal: async () => { calls.push('external'); } },
+    shell: { showItemInFolder: options.showItemInFolder, openExternal: async () => { calls.push('external'); } },
   };
   const get = name => {
     if (name === 'electron') return electron;
@@ -341,7 +341,7 @@ await test('every registered privileged IPC rejects remote and subframe callers 
     'model-key:seal','model-key:open',
     'model-transport:request','model-transport:cancel','model-transport:vertex',
     'restore-points:status','restore-points:pick','restore-points:enable','restore-points:save','restore-points:read','restore-points:check',
-    'folders:get','folders:pick','folders:list','folders:read','folders:writeExpressions','bundles:install',
+    'folders:get','folders:pick','folders:list','folders:read','folders:writeExpressions','bundles:install','exports:reveal',
     'links:download','links:cancel','themes:pick','themes:inspect','themes:read','themes:activate','themes:install','themes:sample',
     'world-sync:pick','world-sync:read','world-sync:write','world-sync:restore',
     'world-sync:quickExport','world-sync:reveal',
@@ -365,7 +365,9 @@ await test('every registered privileged IPC rejects remote and subframe callers 
 });
 
 await test('desktop export receipts stay with the initiating frame, wait for completion and never expose the save path',()=>{
-  const env=mainEnvironment(), win=env.windows[0], sender=win.webContents, session=sender.session, sent=[];
+  const sender=contents(), session=sender.session, sent=[];
+  const win=Object.assign(new EventEmitter(),{webContents:sender,isDestroyed:()=>false,close(){this.emit('closed');}});
+  policy.installDownloadReceipts(win,appRoot); // Legacy two-argument callers must never read getSavePath.
   const frame=sender.mainFrame;
   frame.send=(...args)=>sent.push(args);
   function begin(owner=sender,name='sample.zip',url='blob:null/fixture') {
@@ -390,6 +392,114 @@ await test('desktop export receipts stay with the initiating frame, wait for com
   const stale=begin();sender.mainFrame=contents().mainFrame;stale('completed');
   assert.deepEqual(sent,expected);
   win.close();assert.equal(session.listenerCount('will-download'),0);
+});
+
+await test('export tokens expire, stay frame-specific and evict the oldest entry',()=>{
+  let now=10;
+  const store=policy.createExportRevealStore({ttlMs:15,maxEntries:2,now:()=>now});
+  const frame={}, other={}, file=path.join(appRoot,'fixture.json');
+  for (const bad of [null,{},'','../fixture.json',file+'\0']) assert.equal(store.register(bad,frame,1),null);
+  const first=store.register(file,frame,1), second=store.register(file,frame,1);
+  assert.notEqual(first,second);
+  assert.equal(store.resolve(first,other),null);
+  assert.equal(store.resolve(first,frame),file);
+  assert.equal(store.resolve([first],frame),null);
+  const third=store.register(file,other,2);
+  assert.equal(store.resolve(first,frame),null);
+  assert.equal(store.resolve(second,frame),file);
+  store.clearForSender(1);
+  assert.equal(store.resolve(second,frame),null);
+  now=24;assert.equal(store.resolve(third,other),file);
+  now=25;assert.equal(store.resolve(third,other),null);
+});
+
+await test('only a saved blob can reveal its regular file in the same live document',async()=>{
+  const file=path.join(appRoot,'private','renamed.png'),opened=[],sent=[];
+  let mode='file',reads=0;
+  const env=mainEnvironment({
+    showItemInFolder:value=>{if(mode==='throw')throw Error(file);opened.push(value);},
+    folderIO:{lstat:async value=>{
+      assert.equal(value,file);
+      if(mode==='missing')throw Error(file);
+      if(mode==='during')navigate();
+      return {isFile:()=>mode!=='folder',isSymbolicLink:()=>mode==='link'};
+    }},
+  });
+  const win=env.windows[0],sender=win.webContents,frame=sender.mainFrame;
+  const navigate=()=>sender.emit('did-start-navigation',{isMainFrame:true,isSameDocument:false});
+  frame.send=(...args)=>sent.push(args);
+  function begin(name='sample.png',url='blob:null/fixture',source=sender) {
+    const item=Object.assign(new EventEmitter(),{getFilename:()=>name,getURL:()=>url,getSavePath(){reads++;return file;}});
+    sender.session.emit('will-download',{},item,source);
+    return (state='completed')=>item.emit('done',{},state);
+  }
+  begin('ordinary.txt')();begin('remote.png','https://example.invalid/file')();begin('file.json','blob:other',contents())();
+  assert.deepEqual(sent,[]);
+  for(const state of ['cancelled','interrupted']){
+    begin()(state);
+    assert.deepEqual(sent.splice(0),[['bundles:download-finished','blob:null/fixture',state]]);
+  }
+  assert.equal(reads,0);
+  const grant=()=>{
+    begin()();
+    const token=sent[1][2];
+    assert.match(token,/^[\da-f-]{36}$/);
+    assert.ok(!JSON.stringify(sent).includes(file));
+    assert.deepEqual(sent.splice(0),[['bundles:download-finished','blob:null/fixture','completed'],
+      ['exports:reveal-ready','blob:null/fixture',token]]);
+    return token;
+  };
+  const reveal=async(token,web=sender)=>native(await env.handlers.get('exports:reveal')({sender:web,senderFrame:web.mainFrame},token));
+  const denied={ok:false,code:'export-reveal-unavailable'},token=grant();
+  for(const bad of [file,null,{},token+'x'])assert.deepEqual(await reveal(bad),denied);
+  assert.deepEqual(await reveal(token,contents()),denied);
+  sender.mainFrame=contents().mainFrame;
+  assert.deepEqual(await reveal(token),denied);
+  sender.mainFrame=frame;
+  for(mode of ['link','folder','missing','throw'])assert.deepEqual(await reveal(token),denied);
+  mode='file';
+  sender.emit('did-start-navigation',{isMainFrame:false,isSameDocument:false});
+  sender.emit('did-start-navigation',{isMainFrame:true,isSameDocument:true});
+  assert.deepEqual(await reveal(token),{ok:true});
+  assert.deepEqual(opened,[file]);
+  const finish=begin();navigate();finish();
+  assert.deepEqual(sent,[]);
+  assert.deepEqual(await reveal(token),denied);
+  mode='during';assert.deepEqual(await reveal(grant()),denied);
+  mode='file';
+  const closed=grant();win.close();
+  assert.deepEqual(await reveal(closed),denied);
+  env.app.emit('activate');
+  env.windows[1].webContents.mainFrame=frame;
+  assert.deepEqual(await reveal(closed,env.windows[1].webContents),denied);
+  assert.deepEqual(opened,[file]);
+});
+
+await test('preload pairs early and late tokens by blob URL and bounds unconsumed callbacks',async()=>{
+  const ipcRenderer=new EventEmitter(),invoked=[],timers=new Set(),seen=[];
+  let bridge;
+  ipcRenderer.invoke=(...args)=>{invoked.push(args);return Promise.resolve({ok:true});};
+  vm.runInNewContext(fs.readFileSync(new URL('../electron/preload.js',import.meta.url),'utf8'),{
+    require:()=>({ipcRenderer,contextBridge:{exposeInMainWorld:(_,api)=>{bridge=api;}}}),
+    setTimeout(fn,ms){assert.ok(ms>0 && ms<=900000);timers.add(fn);return fn;},clearTimeout:fn=>timers.delete(fn),
+  });
+  const token=webcrypto.randomUUID(),ready=url=>ipcRenderer.emit('exports:reveal-ready',{},url,token);
+  const listen=url=>bridge.onExportReveal(url,value=>seen.push([url,value]));
+  ready('blob:early');listen('blob:early');
+  listen('blob:late');ready('blob:late');
+  listen('blob:cancel')();ready('blob:cancel');
+  listen('file:///other');ready('file:///other');
+  listen('blob:expired');for(const fn of [...timers])fn();
+  ready('blob:expired');
+  for(let i=0;i<33;i++)listen('blob:'+i);
+  assert.equal(timers.size,32);ready('blob:0');
+  const state=bridge.waitForBundleDownload('blob:quit');
+  listen('blob:quit');ipcRenderer.emit('bundles:download-finished',{},'blob:quit','cancelled');
+  assert.equal(await state,'cancelled');ready('blob:quit');
+  assert.deepEqual(seen,[['blob:early',token],['blob:late',token]]);
+  assert.equal((await bridge.revealExport(appRoot)).ok,false);
+  assert.equal((await bridge.revealExport(token)).ok,true);
+  assert.deepEqual(invoked,[['exports:reveal',token]]);
 });
 
 await test('native preset IPC rejects a different local window before reading or writing a profile',async()=>{

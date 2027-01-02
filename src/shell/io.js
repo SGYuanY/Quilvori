@@ -1,9 +1,11 @@
   // Downloads, file and folder reads, clipboard and form controls.
 
-  function downloadBlob(filename, blob, {waitForSave=false,transaction}={}) {
+  function downloadBlob(filename, blob, {waitForSave=false,transaction,onUrl}={}) {
     if(waitForSave)document.getElementById('export-slip')?.replaceChildren();
     const link = document.createElement('a');
     const url = URL.createObjectURL(blob);
+    root.TAExportSlip?.track?.(url, filename);
+    onUrl?.(url);
     const completion = waitForSave && root.nijanDesktop?.waitForBundleDownload?.(url);
     const exported = () => document.dispatchEvent(new CustomEvent('tavern-export', {detail:{filename,blob,transaction}}));
     link.href = url;
@@ -67,11 +69,12 @@
     node.appendChild(list);
   }
 
-  function showExport(file, summary, transaction = undefined) {
+  function showExport(file, summary, transaction = undefined, options = undefined) {
     if(!transaction)summary=root.TAUI.t(summary);
     root.TASystemMessagePanel?.exported(file, summary, true, transaction);
     const host = document.getElementById('export-slip');
     if (!host) return;
+    if (root.TAExportSlip?.show) return root.TAExportSlip.show(host, { file, summary, options });
     host.innerHTML = `<div class="export-slip" role="status"><b data-no-translate>${esc(file)}</b><span data-no-translate>${esc(summary)}</span><button type="button" class="btn btn-small" data-close>${esc(root.TAUI.t('知道了'))}</button></div>`;
     host.querySelector('[data-close]').onclick = () => { host.innerHTML = ''; };
   }

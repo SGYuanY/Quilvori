@@ -1,5 +1,6 @@
 /* Keep untrusted web content outside Electron and privileged IPC inside the app. */
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 const { fileURLToPath } = require('node:url');
 
 const APP_PAGES = new Set([
@@ -60,22 +61,56 @@ function installNavigationPolicy(webContents, appRoot, openExternal) {
   // is installed here, so the application's download attributes keep working.
 }
 
-// Only the initiating document receives the blob URL and final state. Neither
-// the save path nor the DownloadItem crosses the isolation boundary.
-function installDownloadReceipts(win, appRoot) {
-  const sender = win.webContents, downloads = sender.session;
+// Only a completed browser download can grant access to its destination.
+// The renderer receives an opaque, document-scoped token, never a path.
+function createExportRevealStore({ ttlMs = 15 * 60 * 1000, maxEntries = 32, now = Date.now } = {}) {
+  const entries = new Map();
+  return {
+    register(savePath, frame, senderId = frame?.webContents?.id) {
+      if (!frame || typeof savePath !== 'string' || !path.isAbsolute(savePath) || savePath.includes('\0')) return null;
+      const token = randomUUID();
+      entries.set(token, { savePath, frame, senderId, expiresAt: now() + ttlMs });
+      if (entries.size > maxEntries) entries.delete(entries.keys().next().value);
+      return token;
+    },
+    resolve(token, frame) {
+      const entry = typeof token === 'string' && entries.get(token);
+      if (!entry) return null;
+      if (entry.expiresAt <= now()) { entries.delete(token); return null; }
+      return entry.frame === frame ? entry.savePath : null;
+    },
+    clearForSender(senderId) {
+      for (const [token, entry] of entries) if (entry.senderId === senderId) entries.delete(token);
+    },
+  };
+}
+
+function installDownloadReceipts(win, appRoot, revealStore = null) {
+  const sender = win.webContents, downloads = sender.session, senderId = sender.id;
+  let generation = 0;
+  // A navigation can reuse the WebFrameMain while a save dialog is open.
+  function invalidate() {
+    generation++;
+    revealStore?.clearForSender(senderId);
+  }
   function onDownload(_event, item, source) {
     if (source !== sender || sender.isDestroyed()) return;
     const url = item.getURL(), frame = sender.mainFrame;
     if (!url.startsWith('blob:') || !/\.(?:zip|png|json)$/i.test(item.getFilename())) return;
     if (!isTrustedSender({sender, senderFrame:frame}, appRoot)) return;
+    const started = generation;
     item.once('done', (_event, state) => {
-      if (win.isDestroyed() || sender.isDestroyed() || sender.mainFrame !== frame) return;
-      if (isTrustedSender({sender, senderFrame:frame}, appRoot)) frame.send('bundles:download-finished', url, state);
+      if (started !== generation || win.isDestroyed() || !isTrustedSender({sender, senderFrame:frame}, appRoot)) return;
+      frame.send('bundles:download-finished', url, state);
+      if (state === 'completed' && revealStore) {
+        const token = revealStore.register(item.getSavePath?.(), frame, senderId);
+        if (token) frame.send('exports:reveal-ready', url, token);
+      }
     });
   }
   downloads.on('will-download', onDownload);
   win.once('closed', () => downloads.removeListener('will-download', onDownload));
+  return invalidate;
 }
 
-module.exports = { appPages: Object.freeze([...APP_PAGES]), isTrustedLocalUrl, isTrustedSender, safeExternalUrl, installNavigationPolicy, installDownloadReceipts };
+module.exports = { appPages: Object.freeze([...APP_PAGES]), isTrustedLocalUrl, isTrustedSender, safeExternalUrl, installNavigationPolicy, installDownloadReceipts, createExportRevealStore };

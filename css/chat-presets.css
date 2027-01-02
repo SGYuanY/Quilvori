@@ -403,6 +403,16 @@ body.room-theme .cp-more-menu button.btn[data-cp="delete-preset"] {
 }
 .cp-focus-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .48rem; }
 .cp-hero-actions { flex: 1 1 26rem; justify-content: flex-end; }
+.cp-transfer {
+  display: flex;
+  align-items: stretch;
+  max-width: 100%;
+  gap: .28rem;
+  padding: .22rem;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--brass) 12%, transparent);
+}
+body.room-theme .cp-transfer .btn { flex: 1 1 auto; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .cp-shelf-bar [data-cp-field="shelf-filter"] { width: auto; }
 .cp-editor-head .cp-editor-id { flex-basis: 27rem; }
 .cp-editor-head input[data-cp-field="name"] {
@@ -875,6 +885,27 @@ body.room-theme .cp-line .cp-move-btn:hover:not(:disabled) {
 .cp-dialog > header h2 { font-size: 1.2rem; }
 .cp-dialog-head-left { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; }
 .cp-body { padding: 1.2rem 1.3rem 1.35rem; }
+.cp-dialog[data-cp-dialog="sync"][hidden] { display: none; }
+.cp-delivery {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(22rem, 100%), 1fr));
+  gap: .9rem;
+  align-items: stretch;
+}
+.cp-delivery .cp-source {
+  min-width: 0;
+  gap: .65rem;
+  align-content: start;
+  overflow-wrap: anywhere;
+}
+.cp-delivery .cp-direct {
+  grid-column: 1 / -1;
+  border-color: color-mix(in srgb, var(--brass) 58%, var(--line));
+}
+.cp-delivery .cp-step-num { flex-shrink: 0; }
+.cp-delivery .cp-step-head { font-size: 1rem; }
+.cp-delivery .help { margin: 0; }
+body.room-theme .cp-delivery .btn { white-space: normal; overflow-wrap: anywhere; max-width: 100%; }
 .cp-dialog-foot {
   display: flex;
   align-items: center;
@@ -1382,6 +1413,7 @@ body.room-theme .cp-recipe-card:has(.cp-recipe-option input:checked) {
   .cp-editor-id .cp-switch { justify-content: center; }
   .cp-focus-actions { display: grid; width: 100%; grid-template-columns: repeat(2,minmax(0,1fr)); }
   .cp-focus-actions button { height: 100%; }
+  .cp-transfer { width: 100%; grid-column: 1 / -1; }
   .cp-hero-actions { justify-content: flex-start; }
   .cp-ai-drawer { right: .5rem; top: .5rem; max-width: calc(100vw - 1rem); width: calc(100vw - 1rem); }
   .cp-ai-drawer > .cp-header { padding: .72rem; }

@@ -7,7 +7,7 @@
     edit:['编辑条件','Edit condition','条件を編集','Изменить условие','조건 편집','แก้ไขเงื่อนไข'],
     repair:['修复条件','Repair condition','条件を修復','Исправить условие','조건 복구','ซ่อมแซมเงื่อนไข'],
     try:['分支试玩','Try branches','分岐を試す','Проверить ветви','분기 플레이테스트','ทดลองเล่นแต่ละเส้นทาง'],
-    kit:['下载酒馆剧情扩展','Download the SillyTavern story extension','SillyTavern 用の物語拡張をダウンロード','Скачать сюжетное расширение SillyTavern','SillyTavern 이야기 확장 다운로드','ดาวน์โหลดส่วนขยายเนื้อเรื่องสำหรับ SillyTavern'],
+    kit:['下载官方酒馆伴侣 (.zip)','Download Quilvori Companion (.zip)','Quilvori 公式酒場コンパニオンをダウンロード (.zip)','Скачать официальный компаньон Quilvori (.zip)','Quilvori 공식 선술집 컴패니언 다운로드 (.zip)','ดาวน์โหลด Quilvori Companion อย่างเป็นทางการ (.zip)'],
     empty:['选择一项玩家行动，决定角色从何时起可以读到这个条目。','Choose the player action that makes this entry available to a character.','この項目をキャラクターに開示するプレイヤーの行動を選びます。','Выберите действие игрока, после которого запись станет доступна персонажу.','인물이 이 항목을 볼 수 있게 하는 플레이어 행동을 정하세요.','เลือกการกระทำของผู้เล่นที่จะเปิดรายการนี้ให้ตัวละคร'],
     invalid:['无法读取这个条目的剧情条件。修复后可以继续试玩。','This entry has an unreadable condition. Repair it to try its branches.','この項目の条件を読み取れません。修復すると分岐を試せます。','Условие записи не читается. Исправьте его для проверки ветвей.','이 항목의 조건을 읽을 수 없습니다. 복구하면 분기를 시험할 수 있습니다.','ไม่สามารถอ่านเงื่อนไขของรายการนี้ได้ ซ่อมแซมเพื่อทดลองแต่ละเส้นทาง'],
     ruleSummary:['{speaker}在玩家选择「{action}」后可读到本条。','Available to {speaker} after the player chooses “{action}”.','プレイヤーが「{action}」を選ぶと、{speaker}に開示されます。','Запись доступна персонажу «{speaker}», когда игрок выбирает «{action}».','플레이어가 ‘{action}’을 선택하면 {speaker}에게 공개됩니다.','เปิดให้ {speaker} เมื่อผู้เล่นเลือก “{action}”'],

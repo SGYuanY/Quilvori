@@ -358,7 +358,7 @@ await publish('js/authoring-preview.js', [
   (await readFile(path.join(root,'src/creation/first-card-phrases.js'),'utf8')).trimEnd(),
   (await readFile(path.join(root,'src/creation/first-card-delivery.js'),'utf8')).trimEnd(),
   (await readFile(path.join(root,'src/creation/first-card-panel.js'),'utf8')).trimEnd(),
-  ...await Promise.all(['phrases','panel','status-builder-phrases','status-live-editor','status-builder-panel','regex-workshop-phrases',
+  ...await Promise.all(['phrases','panel','export-slip-phrases','export-slip','status-builder-phrases','status-live-editor','status-builder-panel','regex-workshop-phrases',
     'publish-studio-phrases','portrait-studio-panel','publish-kit-panel',
     'system-messages-phrases','system-messages-panel','editor-copilot-phrases','editor-copilot-panel',
     'cliche-radar-phrases','cliche-radar-panel','bg-task-tray-phrases','bg-task-tray',

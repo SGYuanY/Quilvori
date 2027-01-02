@@ -179,13 +179,13 @@
       const filename=UI.safeName(script.scriptName)+'.json';
       const transaction=root.TASystemMessagePanel?.beginExport(null);
       UI.downloadJson(filename,F.regexToFile([script])[0],{transaction});
-      UI.showExport(filename,importHelp,transaction);
+      UI.showExport(filename,importHelp,transaction,{kind:'regex'});
     };
     stage.querySelector('#export-rx').onclick = () => {
       const transaction=root.TASystemMessagePanel?.beginExport(null);
       UI.downloadJson('regex-scripts.json', F.regexToFile(lib.regexScripts),{transaction});
       UI.toast('已导出正则数组');
-      UI.showExport('regex-scripts.json',importHelp,transaction);
+      UI.showExport('regex-scripts.json',importHelp,transaction,{kind:'regex'});
     };
     stage.querySelector('#import-rx').onclick = async () => {
       try {

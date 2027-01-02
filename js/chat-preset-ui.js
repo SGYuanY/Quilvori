@@ -46,6 +46,16 @@
     '筛选预设':["筛选预设","Filter presets","プリセットの絞り込み","Фильтр пресетов","프리셋 필터","กรองพรีเซ็ต"],
     '切换预设':["切换预设","Switch preset","プリセット切替","Сменить пресет","프리셋 전환","สลับพรีเซ็ต"],
     '同步到酒馆':["同步到酒馆","Sync to SillyTavern","SillyTavern に同期","Синхронизация с SillyTavern","SillyTavern과 동기화","ซิงค์กับ SillyTavern"],
+    '导出 / 同步到酒馆':["导出 / 同步到酒馆","Export / Sync to SillyTavern","書き出し・SillyTavern に同期","Экспорт / Синхронизация с SillyTavern","내보내기 / SillyTavern 동기화","ส่งออก / ซิงค์กับ SillyTavern"],
+    '导出 / 同步':["导出 / 同步","Export / Sync","書き出し・同期","Экспорт / Синхронизация","내보내기 / 동기화","ส่งออก / ซิงค์"],
+    '已请求下载标准 ST 预设 JSON。':["已请求下载标准 ST 预设 JSON。","Standard ST preset JSON download requested.","標準 ST プリセット JSON のダウンロードをリクエストしました。","Запрошена загрузка стандартного JSON пресета ST.","표준 ST 프리셋 JSON 다운로드를 요청했습니다.","ขอดาวน์โหลดพรีเซ็ต ST แบบ JSON มาตรฐานแล้ว"],
+    '直推本机酒馆（推荐）':["直推本机酒馆（推荐）","Sync to local SillyTavern (recommended)","ローカルの SillyTavern に同期（推奨）","Синхронизация с локальным SillyTavern (рекомендуется)","로컬 SillyTavern 동기화 (권장)","ซิงค์กับ SillyTavern ในเครื่อง (แนะนำ)"],
+    '直推本机酒馆':["直推本机酒馆","Sync to local SillyTavern","ローカルの SillyTavern に同期","Синхронизация с локальным SillyTavern","로컬 SillyTavern 동기화","ซิงค์กับ SillyTavern ในเครื่อง"],
+    '选择酒馆目录，预览后再写入。直推无需安装伴侣。':["选择酒馆目录，预览后再写入。直推无需安装伴侣。","Choose a SillyTavern folder and preview changes before writing. Direct sync works without Companion.","SillyTavern のフォルダーを選び、プレビューで確認してから書き込みます。直接同期にはコンパニオンは不要です。","Выберите папку SillyTavern и проверьте изменения перед записью. Для прямой синхронизации компаньон не нужен.","SillyTavern 폴더를 선택하고 변경 사항을 확인한 뒤 저장하세요. 직접 동기화에는 컴패니언이 필요하지 않습니다.","เลือกโฟลเดอร์ SillyTavern แล้วตรวจตัวอย่างก่อนบันทึก การซิงค์โดยตรงไม่ต้องติดตั้ง Companion"],
+    '直推本机目录需要桌面版。在浏览器中，请选下方的整合包或标准 JSON。':["直推本机目录需要桌面版。在浏览器中，请选下方的整合包或标准 JSON。","Local folder sync requires the desktop app. In a browser, choose a pack or standard JSON below.","ローカルフォルダーへの同期にはデスクトップ版が必要です。ブラウザーでは下のパックか標準 JSON を選んでください。","Для синхронизации с локальной папкой нужно настольное приложение. В браузере выберите пакет или стандартный JSON ниже.","로컬 폴더 동기화는 데스크톱 앱에서 가능합니다. 브라우저에서는 아래 팩이나 표준 JSON을 선택하세요.","ต้องใช้แอปเดสก์ท็อปเพื่อซิงค์กับโฟลเดอร์ในเครื่อง หากใช้เบราว์เซอร์ ให้เลือกแพ็กหรือ JSON มาตรฐานด้านล่าง"],
+    '下载官方伴侣 (.zip)':["下载官方伴侣 (.zip)","Download Companion (.zip)","公式コンパニオンをダウンロード (.zip)","Скачать компаньон (.zip)","공식 컴패니언 다운로드 (.zip)","ดาวน์โหลด Companion อย่างเป็นทางการ (.zip)"],
+    '官方伴侣整合包 · 跨设备':["官方伴侣整合包 · 跨设备","Companion pack · Across devices","公式コンパニオンパック · 端末間で共有","Пакет для компаньона · Между устройствами","공식 컴패니언 팩 · 기기 간 공유","แพ็ก Companion · ใช้ข้ามอุปกรณ์"],
+    '标准 ST JSON · 免装扩展':["标准 ST JSON · 免装扩展","Standard ST JSON · No extension needed","標準 ST JSON · 拡張機能不要","Стандартный JSON ST · Без расширений","표준 ST JSON · 확장 기능 불필요","JSON มาตรฐานของ ST · ไม่ต้องติดตั้งส่วนขยาย"],
     '挑选并组合写作规则':["挑选并组合写作规则","Pick and combine writing rules","執筆ルールを選んで組み合わせる","Выберите и соберите правила письма","글쓰기 규칙 선택 및 조합","เลือกและรวมกฎการเขียน"],
     '从现成的规则组合开始':["从现成的规则组合开始","Start with a set of rules","既存のルールセットから始める","Начните с готового набора правил","기존 규칙 조합으로 시작","เริ่มจากชุดกฎที่มีอยู่"],
     '保留所有规则，移除母版标记':["保留所有规则，移除母版标记","Keep all rules and remove the template pin","全ルールを残してテンプレート指定を外す","Сохранить все правила и снять отметку шаблона","모든 규칙을 유지하고 템플릿 표시만 해제","เก็บกฎทั้งหมดและนำเครื่องหมายแม่แบบออก"],
@@ -1334,13 +1344,18 @@
       return {includePrivate,stripScripts,excludeUnsafeExtensions:!includePrivate};
     }};
   }
+  function downloadNative(filename,data){
+    let downloadUrl;
+    ui().downloadJson(filename,data,{onUrl:url=>{downloadUrl=url;}});
+    ui().showExport(filename,'已请求下载标准 ST 预设 JSON。',undefined,{kind:'preset',downloadUrl});
+  }
   function download(doc,verify=()=>{}){
     const identity=owner(),controls=exportControls(doc);
     const send=async()=>{
       await verify();
       if(identity!==owner())throw Error('chatPreset.stale');
       const data=core.exportNativePreset(doc,controls.options());
-      ui().downloadJson(ui().safeName(doc.name)+'.json',data);
+      downloadNative(ui().safeName(doc.name)+'.json',data);
     };
     if(controls.panel.hidden)return send();
     const box=modal('导出 ST JSON','export',doc.name);
@@ -1935,13 +1950,27 @@
     const btn=[...host.querySelectorAll('[data-cp-block]')].find(el=>same(el.dataset.cpBlock,id));
     btn?.focus({preventScroll:true});btn?.scrollIntoView({block:'nearest'});
   }
+  function transferActions(identity,key,deliver,enabled=true){
+    const load=action('import','导入 ST JSON',()=>importJson(identity));
+    load.title=t('检查文件并另存到书架');
+    const send=action(key,'导出 / 同步到酒馆',deliver);
+    send.disabled=!enabled;
+    return el('div','cp-transfer',load,send);
+  }
   function renderShelf(pane,docs,activeDoc,identity){
     const tools=root.TAChatPresetTools,ctx=context(identity,null,pane);
+    const latest=activeDoc ?? docs[0];
+    const makeQuickCtx=doc=>context(identity,doc,pane);
+    const deliver=doc=>{
+      const target=makeQuickCtx(doc);
+      target.guard();
+      return tools.sync(target);
+    };
     const bar=el('div','cp-hero-actions',
       action('open-templates','母版库',()=>root.TAChatPresetTemplates.open(ctx),true),
       action('open-recipes','规则积木超市',()=>root.TAChatPresetRecipePanel.open(ctx)),
       action('ai-hub','✦ AI 预设助手',()=>root.TAChatPresetAIPanel.open(ctx,'architect')),
-      action('import','导入 ST JSON',()=>importJson(identity)),
+      transferActions(identity,'shelf-deliver',()=>deliver(latest),!!latest),
       action('new','新建预设',()=>newPreset(identity)));
     function migration(){
       if(!lib().promptPresets.length)return;
@@ -1973,9 +2002,8 @@
       render(pane);
       if(after)after();
     };
-    const makeQuickCtx=doc=>context(identity,doc,pane);
     // Continue-editing banner
-    const latest=activeDoc ?? docs[0],lStats=docStats(latest);
+    const lStats=docStats(latest);
     const resumeBtn=el('button','btn btn-small btn-primary',t('进入编辑'));
     resumeBtn.type='button';resumeBtn.dataset.cpOpen=String(latest.id);
     resumeBtn.onclick=()=>openDoc(latest);
@@ -2040,7 +2068,7 @@
         const stitchBtn=action('card-stitch','跨预设借块',()=>{
           const ctx=makeQuickCtx(doc);ctx.guard();return tools.stitch(ctx);
         });
-        const expBtn=action('card-export','导出 ST JSON',()=>download(doc,()=>guard(doc,identity)));
+        const expBtn=action('card-export','导出 / 同步',()=>deliver(doc));
         const remove=action('card-delete','删除',()=>removePreset(makeQuickCtx(doc)));
         remove.classList.add('cp-danger');
         card.append(...[topTags,raw('h3',doc.name),
@@ -2144,14 +2172,13 @@
       action('ai-hub','✦ AI 预设助手',()=>assistant.open(ctx),true),
       action('structure','发送透视',invoke(tools.structure)),
       action('stitch','跨预设借块',invoke(tools.stitch)),
-      action('sync','同步到酒馆',invoke(tools.sync)));
+      transferActions(identity,'sync',invoke(tools.sync)));
     const more=moreTools([
       ['open-recipes','规则积木超市','挑选并组合写作规则',invoke(root.TAChatPresetRecipePanel.open)],
       ['open-templates','母版库','从现成的规则组合开始',invoke(templates.open)],
       doc.meta.isTemplate?['unmark-template','转为普通预设','保留所有规则，移除母版标记',invoke(templates.unmark)]:
         ['save-as-template','存为我的母版','复制整套规则，供下次使用',invoke(templates.saveAs)],
       ['export','导出 ST JSON','下载酒馆可读的文件',invoke(()=>download(doc,ctx.guard))],
-      ['import','导入 ST JSON','检查文件并另存到书架',()=>importJson(identity)],
       ['duplicate','派生副本','在副本上尝试修改',invoke(duplicate)],
       ['history','快照历史','比较或恢复以前的版本',invoke(versions)],
       ['undo','撤销上次更改','还原最近一次保存前的内容',invoke(()=>versions(ctx,true))],
@@ -2198,14 +2225,14 @@
     openAssistant(doc);
   }
   root.TAChatPresetPanel={render,fromFragment,removed,linkedPresetsFor,mountWorkPresetControl,openPreset,helpers:{el,raw,row,group,label,input,menu,check,info,badge,action,panel,modal,pick,report,diff,
-    t,ui,lib,owner,has,toggle,prompt,scope,find,download,protectedCopy,exportControls,sameValue,roleText,scopeLabel,docStats,markerName,triggerChoices,
+    t,ui,lib,owner,has,toggle,prompt,scope,find,download,downloadNative,protectedCopy,exportControls,sameValue,roleText,scopeLabel,docStats,markerName,triggerChoices,
     extensionSummary,scriptSummary}};
 })(globalThis);
 (function(root){
   'use strict';
   const core=root.TAChatPresets,ops=root.TAChatPresetStitch,compare=root.TAChatPresetSync;
   const {el,raw,row,group,label,input,menu,check,info,badge,action,modal,pick,report,diff,t,ui,lib,has,toggle,prompt,scope,
-    owner,find,extensionSummary,scriptSummary,download,protectedCopy,exportControls,sameValue,roleText,scopeLabel,markerName,triggerChoices}=
+    owner,find,extensionSummary,scriptSummary,download,downloadNative,protectedCopy,exportControls,sameValue,roleText,scopeLabel,markerName,triggerChoices}=
     root.TAChatPresetPanel.helpers;
   const titleOf=p=>ops.isMarker(p)?markerName(p):(p.name || String(p.identifier));
   const titleId=p=>titleOf(p)+' · '+p.identifier;
@@ -3094,7 +3121,7 @@
     const {doc,identity}=ctx,db=root.TALibraryDB,bridge=root.nijanDesktop;
     let binding=db.database()?await db.readChatPresetSync(doc.id):null;
     ctx.guard();
-    const box=modal('同步到酒馆','sync',doc.name),work=el('section','stack'),desktop=el('section','stack');
+    const box=modal('导出 / 同步到酒馆','sync',doc.name),work=el('section','stack'),desktop=el('div','stack');
     function exportPack(){
       ctx.guard();
       const name=root.TAStBundle.portableStem(doc.name,'preset');
@@ -3144,6 +3171,7 @@
         if(!sameValue(doc,next))await ctx.commit(next,'同步到酒馆');
         if(binding)await remember(binding);
       }});
+      work.scrollIntoView({block:'nearest'});
     }
     let offlineBase=null;
     const offline=el('section','cp-source stack',
@@ -3159,8 +3187,39 @@
         const {preset,stripped}=core.importNativePreset(data.json);
         differences(preset,offlineBase,stripped);
       },true)));
-    box.body.append(desktop,row(box.button('export-pack','导出 .quilvori-st.json（需伴侣扩展）',exportPack)),offline,work);
-    if(!bridge?.stSyncReadPreset)return;
+    const local=!!bridge?.stSyncReadPreset;
+    function companionZip(){
+      return box.button('download-companion','下载官方伴侣 (.zip)',async()=>{
+        await root.TAStoryKit.download(ui());
+        box.close();
+      });
+    }
+    const install=local && bridge.stSyncInspect ? box.button('install-companion','一键安装/更新官方伴侣',()=>{
+      const installer=root.TAStSyncPanel.open({story:true});
+      if(!installer)return;
+      // Keep the user's sync preview and selections, with a single visible modal.
+      box.dialog.hidden=true;
+      installer.addEventListener('close',()=>{
+        if(!box.dialog.open)return;
+        box.dialog.hidden=false;
+        install.focus({preventScroll:true});
+      },{once:true});
+    },true) : null;
+    const direct=el('section','cp-source stack cp-direct',
+      stepHead(1,local?'直推本机酒馆（推荐）':'直推本机酒馆'),
+      info(local?'选择酒馆目录，预览后再写入。直推无需安装伴侣。':'直推本机目录需要桌面版。在浏览器中，请选下方的整合包或标准 JSON。'),
+      local?desktop:null,row(install,companionZip()),info('整合包可一键导入并激活，还能使用预设快捷开关抽屉、实聊套话雷达、匿名发包诊断和剧情模块。'));
+    const pack=el('section','cp-source stack',stepHead(2,'官方伴侣整合包 · 跨设备'),
+      row(box.button('export-pack','导出 .quilvori-st.json（需伴侣扩展）',exportPack,true),companionZip()),
+      root.TAExportSlip.steps('pack'));
+    const json=el('section','cp-source stack',stepHead(3,'标准 ST JSON · 免装扩展'),
+      row(box.button('deliver-json','导出 ST JSON',async()=>{
+        ctx.guard();
+        await download(doc,ctx.guard);
+        box.close();
+      },true)),root.TAExportSlip.steps('preset'));
+    box.body.append(el('div','cp-delivery',direct,pack,json),offline,work);
+    if(!local)return;
     const remembered=binding?.target || root.TAThemeSTPanel?.remembered?.() || {};
     const path=input('path',remembered.path || ''),users=menu('user',[]),files=menu('file',[]);
     const filename=input('filename',ui().safeName(doc.name)+'.json');
@@ -3207,6 +3266,7 @@
               ctx.guard();checked(await bridge.stSyncRollback(target,{revision:binding.rollback}));
               await remember(null);box.close();ui().toast(t('恢复完成。'));
             },true)));
+          work.scrollIntoView({block:'nearest'});
         }));
       }
     }
@@ -3256,7 +3316,7 @@
           info(plan.settingsChanged?'预设和全局正则将一并写入，也可一起回滚。':'仅写入此预设，覆盖时保留酒馆本机连接设置。'),report(read?.stripped || []),
           diff(read?.preset,preset,{native:true,downloads:[
             ()=>download(protectedCopy(core.importNativePreset(read.preset).preset,doc),ctx.guard),
-            ()=>{ctx.guard();ui().downloadJson(file,preset);},
+            ()=>{ctx.guard();downloadNative(file,preset);},
           ]}));
         if(!plan.ready){preview.prepend(info('请逐条处理同名冲突，再重新预览。'));return;}
         const write=box.button('write','确认写入酒馆',async()=>{
@@ -3280,6 +3340,7 @@
         preview.append(el('div','cp-dialog-foot',write));
       }
       await refresh();
+      work.scrollIntoView({block:'nearest'});
     }
     path.oninput=reset;
     files.onchange=()=>{
@@ -3287,8 +3348,7 @@
     };
     filename.oninput=()=>work.replaceChildren();
     users.onchange=()=>{inspect(users.value).catch(error=>box.notice(t(error.message)));};
-    desktop.className='cp-source stack';
-    desktop.append(el('h3',null,t('酒馆安全同步')),row(label('酒馆目录',path),
+    desktop.append(row(label('酒馆目录',path),
       box.button('browse','选择目录',async()=>{
         const folder=await bridge.themePick();if(!folder)return;
         path.value=folder;await inspect('');

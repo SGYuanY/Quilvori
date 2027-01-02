@@ -88,7 +88,8 @@
         </div>
         <p class="help" data-st-sync="note" data-no-translate></p>
         <fieldset data-st-sync="choices" hidden><legend>${choices ? label(choices.type==='regex'?'全局正则脚本':'快捷回复') : ''}</legend></fieldset>
-        <label class="check"><input type="checkbox" data-st-sync="story">${label('安装或更新剧情伴侣扩展 quilvori-story')}</label>
+        <label class="check"><input type="checkbox" data-st-sync="story">${label('安装或更新 Quilvori 官方酒馆伴侣（quilvori-story）')}</label>
+        <p class="help">${label('整合包可一键导入并激活，还能使用预设快捷开关抽屉、实聊套话雷达、匿名发包诊断和剧情模块。')}</p>
         <section data-st-sync="preview" hidden>
           <h3>${label('同步预览')}<small data-st-sync="summary"></small></h3>
           <div data-st-sync="items"></div>
@@ -441,6 +442,7 @@
     dialog.showModal();
     if (saved.path) during(()=>inspect(saved.user));
     else { status(t('themeST.needPath')); node.path.focus(); dialog.setAttribute('aria-busy','false'); }
+    return dialog;
   }
   root.TAStSyncPanel={open,receipt};
 })(globalThis);

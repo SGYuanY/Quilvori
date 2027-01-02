@@ -169,7 +169,7 @@
       UI.downloadJson(filename, data);
       UI.toast(UI.t('已请求下载世界书 JSON。'));
       const expressions=pack ? ' '+UI.t('另行导出表情图片。世界书中记录的表情包')+' · '+pack.name : '';
-      UI.showExport(filename, UI.t(worldImportTip)+expressions);
+      UI.showExport(filename, UI.t(worldImportTip)+expressions,undefined,{kind:'world'});
     };
     stage.querySelector('#import-book').onclick = () => importBook();
     mountLinkImport();

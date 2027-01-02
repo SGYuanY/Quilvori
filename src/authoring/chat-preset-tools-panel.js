@@ -2,7 +2,7 @@
   'use strict';
   const core=root.TAChatPresets,ops=root.TAChatPresetStitch,compare=root.TAChatPresetSync;
   const {el,raw,row,group,label,input,menu,check,info,badge,action,modal,pick,report,diff,t,ui,lib,has,toggle,prompt,scope,
-    owner,find,extensionSummary,scriptSummary,download,protectedCopy,exportControls,sameValue,roleText,scopeLabel,markerName,triggerChoices}=
+    owner,find,extensionSummary,scriptSummary,download,downloadNative,protectedCopy,exportControls,sameValue,roleText,scopeLabel,markerName,triggerChoices}=
     root.TAChatPresetPanel.helpers;
   const titleOf=p=>ops.isMarker(p)?markerName(p):(p.name || String(p.identifier));
   const titleId=p=>titleOf(p)+' · '+p.identifier;
@@ -891,7 +891,7 @@
     const {doc,identity}=ctx,db=root.TALibraryDB,bridge=root.nijanDesktop;
     let binding=db.database()?await db.readChatPresetSync(doc.id):null;
     ctx.guard();
-    const box=modal('同步到酒馆','sync',doc.name),work=el('section','stack'),desktop=el('section','stack');
+    const box=modal('导出 / 同步到酒馆','sync',doc.name),work=el('section','stack'),desktop=el('div','stack');
     function exportPack(){
       ctx.guard();
       const name=root.TAStBundle.portableStem(doc.name,'preset');
@@ -941,6 +941,7 @@
         if(!sameValue(doc,next))await ctx.commit(next,'同步到酒馆');
         if(binding)await remember(binding);
       }});
+      work.scrollIntoView({block:'nearest'});
     }
     let offlineBase=null;
     const offline=el('section','cp-source stack',
@@ -956,8 +957,39 @@
         const {preset,stripped}=core.importNativePreset(data.json);
         differences(preset,offlineBase,stripped);
       },true)));
-    box.body.append(desktop,row(box.button('export-pack','导出 .quilvori-st.json（需伴侣扩展）',exportPack)),offline,work);
-    if(!bridge?.stSyncReadPreset)return;
+    const local=!!bridge?.stSyncReadPreset;
+    function companionZip(){
+      return box.button('download-companion','下载官方伴侣 (.zip)',async()=>{
+        await root.TAStoryKit.download(ui());
+        box.close();
+      });
+    }
+    const install=local && bridge.stSyncInspect ? box.button('install-companion','一键安装/更新官方伴侣',()=>{
+      const installer=root.TAStSyncPanel.open({story:true});
+      if(!installer)return;
+      // Keep the user's sync preview and selections, with a single visible modal.
+      box.dialog.hidden=true;
+      installer.addEventListener('close',()=>{
+        if(!box.dialog.open)return;
+        box.dialog.hidden=false;
+        install.focus({preventScroll:true});
+      },{once:true});
+    },true) : null;
+    const direct=el('section','cp-source stack cp-direct',
+      stepHead(1,local?'直推本机酒馆（推荐）':'直推本机酒馆'),
+      info(local?'选择酒馆目录，预览后再写入。直推无需安装伴侣。':'直推本机目录需要桌面版。在浏览器中，请选下方的整合包或标准 JSON。'),
+      local?desktop:null,row(install,companionZip()),info('整合包可一键导入并激活，还能使用预设快捷开关抽屉、实聊套话雷达、匿名发包诊断和剧情模块。'));
+    const pack=el('section','cp-source stack',stepHead(2,'官方伴侣整合包 · 跨设备'),
+      row(box.button('export-pack','导出 .quilvori-st.json（需伴侣扩展）',exportPack,true),companionZip()),
+      root.TAExportSlip.steps('pack'));
+    const json=el('section','cp-source stack',stepHead(3,'标准 ST JSON · 免装扩展'),
+      row(box.button('deliver-json','导出 ST JSON',async()=>{
+        ctx.guard();
+        await download(doc,ctx.guard);
+        box.close();
+      },true)),root.TAExportSlip.steps('preset'));
+    box.body.append(el('div','cp-delivery',direct,pack,json),offline,work);
+    if(!local)return;
     const remembered=binding?.target || root.TAThemeSTPanel?.remembered?.() || {};
     const path=input('path',remembered.path || ''),users=menu('user',[]),files=menu('file',[]);
     const filename=input('filename',ui().safeName(doc.name)+'.json');
@@ -1004,6 +1036,7 @@
               ctx.guard();checked(await bridge.stSyncRollback(target,{revision:binding.rollback}));
               await remember(null);box.close();ui().toast(t('恢复完成。'));
             },true)));
+          work.scrollIntoView({block:'nearest'});
         }));
       }
     }
@@ -1053,7 +1086,7 @@
           info(plan.settingsChanged?'预设和全局正则将一并写入，也可一起回滚。':'仅写入此预设，覆盖时保留酒馆本机连接设置。'),report(read?.stripped || []),
           diff(read?.preset,preset,{native:true,downloads:[
             ()=>download(protectedCopy(core.importNativePreset(read.preset).preset,doc),ctx.guard),
-            ()=>{ctx.guard();ui().downloadJson(file,preset);},
+            ()=>{ctx.guard();downloadNative(file,preset);},
           ]}));
         if(!plan.ready){preview.prepend(info('请逐条处理同名冲突，再重新预览。'));return;}
         const write=box.button('write','确认写入酒馆',async()=>{
@@ -1077,6 +1110,7 @@
         preview.append(el('div','cp-dialog-foot',write));
       }
       await refresh();
+      work.scrollIntoView({block:'nearest'});
     }
     path.oninput=reset;
     files.onchange=()=>{
@@ -1084,8 +1118,7 @@
     };
     filename.oninput=()=>work.replaceChildren();
     users.onchange=()=>{inspect(users.value).catch(error=>box.notice(t(error.message)));};
-    desktop.className='cp-source stack';
-    desktop.append(el('h3',null,t('酒馆安全同步')),row(label('酒馆目录',path),
+    desktop.append(row(label('酒馆目录',path),
       box.button('browse','选择目录',async()=>{
         const folder=await bridge.themePick();if(!folder)return;
         path.value=folder;await inspect('');

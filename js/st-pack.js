@@ -464,9 +464,10 @@
     const file=bundle.portableStem(name,'Quilvori')+'.quilvori-st.json';
     const ui=root.TAUI;
     const desktop=!!root.nijanDesktop?.waitForBundleDownload;
-    await ui.downloadBlob(file,new Blob([serialize(assets)],{type:'application/json;charset=utf-8'}),{waitForSave:true,transaction});
+    let downloadUrl;
+    await ui.downloadBlob(file,new Blob([serialize(assets)],{type:'application/json;charset=utf-8'}),{waitForSave:true,transaction,onUrl:url=>{downloadUrl=url;}});
     ui.showExport(file,ui.t(desktop?'在酒馆中打开叙翎集伴侣扩展，预览并选择要导入的内容。'
-      :'已请求下载酒馆资源包，请在浏览器中确认保存结果。'),transaction);
+      :'已请求下载酒馆资源包，请在浏览器中确认保存结果。'),transaction,{kind:'pack',downloadUrl});
     return file;
   }
   function message(error) {

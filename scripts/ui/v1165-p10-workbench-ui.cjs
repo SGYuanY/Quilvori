@@ -174,13 +174,15 @@ app.whenReady().then(async()=>{
   await act('ai-close');
   await click('[data-cp-open="0"]');
   assert.deepEqual(await run(()=>[...document.querySelectorAll('.cp-focus-actions button')].map(b=>b.dataset.cp)),
-    ['ai-hub','structure','stitch','sync']);
+    ['ai-hub','structure','stitch','import','sync']);
   assert.ok(await run(()=>document.querySelectorAll('.cp-editor-id input').length===1 &&
     document.querySelector('.cp-switch [data-cp-field=library]').value==='0' &&
     document.querySelector('[data-cp-field=noSendIdentifiers]').closest('label').textContent.includes('仅本地保留') &&
     !document.querySelector('.cp-native').textContent.includes('不送模')));
   await act('more-tools');
-  assert.ok(await run(()=>document.querySelectorAll('.cp-more-menu button small').length===12));
+  assert.deepEqual(await run(()=>[...document.querySelectorAll('.cp-more-menu button small')].map(n=>n.parentNode.dataset.cp)),
+    ['open-recipes','open-templates','save-as-template','export','duplicate','history','undo','migrate','assets','new','delete-preset']);
+  assert.ok(await run(()=>document.querySelector('.cp-focus-actions [data-cp=import]').title===TAUI.t('检查文件并另存到书架')));
   await wait(()=>document.activeElement.closest('.cp-more-menu'),'menu focus');
   for(const type of ['keyDown','keyUp'])await debug.sendCommand('Input.dispatchKeyEvent',{type,key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
   await wait(()=>!document.querySelector(':popover-open') && document.activeElement.dataset.cp==='more-tools','menu escape');
@@ -226,7 +228,7 @@ app.whenReady().then(async()=>{
       await layout('recipes '+tag+' '+lang);
       if(reverse)await sample('04-blocks-'+tag);
       await act('close');
-      await more('import');await visible('.cp-script-inspector');
+      await act('import');await visible('.cp-script-inspector');
       assert.ok(await run(()=>document.querySelectorAll('[data-feature]').length===6 &&
         document.querySelector('.cp-script-inspector').textContent.includes('打开手帐')));
       await click('[data-cp-line="3"]');
@@ -258,7 +260,7 @@ app.whenReady().then(async()=>{
   }
   assert.equal(translated.size,6);assert.equal(await revision(),initial);
   assert.equal(requests.length,0);assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
-  console.log('Four primary actions, menu focus, six locales, 24 layouts, three-step wizard and static script inspection passed.');
+  console.log('Five primary actions, menu focus, six locales, 24 layouts, three-step wizard and static script inspection passed.');
   await size(1440);await theme('zh','light');
   assert.equal(await revision(),initial);
   const tr=key=>run(key=>TAUI.t(key),key);
@@ -371,7 +373,7 @@ app.whenReady().then(async()=>{
 
   await act('back-shelf');
   assert.deepEqual(await run(()=>[...document.querySelectorAll('.cp-hero-actions button')].map(n=>n.dataset.cp)),
-    ['open-templates','open-recipes','ai-hub','import','new']);
+    ['open-templates','open-recipes','ai-hub','import','shelf-deliver','new']);
   await act('open-templates');
   const official=await run(()=>TAChatPresetCatalog.get(TAChatPresetCatalog.list()[0].id));
   await click('.cp-template-card summary');

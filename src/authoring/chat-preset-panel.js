@@ -531,13 +531,18 @@
       return {includePrivate,stripScripts,excludeUnsafeExtensions:!includePrivate};
     }};
   }
+  function downloadNative(filename,data){
+    let downloadUrl;
+    ui().downloadJson(filename,data,{onUrl:url=>{downloadUrl=url;}});
+    ui().showExport(filename,'已请求下载标准 ST 预设 JSON。',undefined,{kind:'preset',downloadUrl});
+  }
   function download(doc,verify=()=>{}){
     const identity=owner(),controls=exportControls(doc);
     const send=async()=>{
       await verify();
       if(identity!==owner())throw Error('chatPreset.stale');
       const data=core.exportNativePreset(doc,controls.options());
-      ui().downloadJson(ui().safeName(doc.name)+'.json',data);
+      downloadNative(ui().safeName(doc.name)+'.json',data);
     };
     if(controls.panel.hidden)return send();
     const box=modal('导出 ST JSON','export',doc.name);
@@ -1132,13 +1137,27 @@
     const btn=[...host.querySelectorAll('[data-cp-block]')].find(el=>same(el.dataset.cpBlock,id));
     btn?.focus({preventScroll:true});btn?.scrollIntoView({block:'nearest'});
   }
+  function transferActions(identity,key,deliver,enabled=true){
+    const load=action('import','导入 ST JSON',()=>importJson(identity));
+    load.title=t('检查文件并另存到书架');
+    const send=action(key,'导出 / 同步到酒馆',deliver);
+    send.disabled=!enabled;
+    return el('div','cp-transfer',load,send);
+  }
   function renderShelf(pane,docs,activeDoc,identity){
     const tools=root.TAChatPresetTools,ctx=context(identity,null,pane);
+    const latest=activeDoc ?? docs[0];
+    const makeQuickCtx=doc=>context(identity,doc,pane);
+    const deliver=doc=>{
+      const target=makeQuickCtx(doc);
+      target.guard();
+      return tools.sync(target);
+    };
     const bar=el('div','cp-hero-actions',
       action('open-templates','母版库',()=>root.TAChatPresetTemplates.open(ctx),true),
       action('open-recipes','规则积木超市',()=>root.TAChatPresetRecipePanel.open(ctx)),
       action('ai-hub','✦ AI 预设助手',()=>root.TAChatPresetAIPanel.open(ctx,'architect')),
-      action('import','导入 ST JSON',()=>importJson(identity)),
+      transferActions(identity,'shelf-deliver',()=>deliver(latest),!!latest),
       action('new','新建预设',()=>newPreset(identity)));
     function migration(){
       if(!lib().promptPresets.length)return;
@@ -1170,9 +1189,8 @@
       render(pane);
       if(after)after();
     };
-    const makeQuickCtx=doc=>context(identity,doc,pane);
     // Continue-editing banner
-    const latest=activeDoc ?? docs[0],lStats=docStats(latest);
+    const lStats=docStats(latest);
     const resumeBtn=el('button','btn btn-small btn-primary',t('进入编辑'));
     resumeBtn.type='button';resumeBtn.dataset.cpOpen=String(latest.id);
     resumeBtn.onclick=()=>openDoc(latest);
@@ -1237,7 +1255,7 @@
         const stitchBtn=action('card-stitch','跨预设借块',()=>{
           const ctx=makeQuickCtx(doc);ctx.guard();return tools.stitch(ctx);
         });
-        const expBtn=action('card-export','导出 ST JSON',()=>download(doc,()=>guard(doc,identity)));
+        const expBtn=action('card-export','导出 / 同步',()=>deliver(doc));
         const remove=action('card-delete','删除',()=>removePreset(makeQuickCtx(doc)));
         remove.classList.add('cp-danger');
         card.append(...[topTags,raw('h3',doc.name),
@@ -1341,14 +1359,13 @@
       action('ai-hub','✦ AI 预设助手',()=>assistant.open(ctx),true),
       action('structure','发送透视',invoke(tools.structure)),
       action('stitch','跨预设借块',invoke(tools.stitch)),
-      action('sync','同步到酒馆',invoke(tools.sync)));
+      transferActions(identity,'sync',invoke(tools.sync)));
     const more=moreTools([
       ['open-recipes','规则积木超市','挑选并组合写作规则',invoke(root.TAChatPresetRecipePanel.open)],
       ['open-templates','母版库','从现成的规则组合开始',invoke(templates.open)],
       doc.meta.isTemplate?['unmark-template','转为普通预设','保留所有规则，移除母版标记',invoke(templates.unmark)]:
         ['save-as-template','存为我的母版','复制整套规则，供下次使用',invoke(templates.saveAs)],
       ['export','导出 ST JSON','下载酒馆可读的文件',invoke(()=>download(doc,ctx.guard))],
-      ['import','导入 ST JSON','检查文件并另存到书架',()=>importJson(identity)],
       ['duplicate','派生副本','在副本上尝试修改',invoke(duplicate)],
       ['history','快照历史','比较或恢复以前的版本',invoke(versions)],
       ['undo','撤销上次更改','还原最近一次保存前的内容',invoke(()=>versions(ctx,true))],
@@ -1395,6 +1412,6 @@
     openAssistant(doc);
   }
   root.TAChatPresetPanel={render,fromFragment,removed,linkedPresetsFor,mountWorkPresetControl,openPreset,helpers:{el,raw,row,group,label,input,menu,check,info,badge,action,panel,modal,pick,report,diff,
-    t,ui,lib,owner,has,toggle,prompt,scope,find,download,protectedCopy,exportControls,sameValue,roleText,scopeLabel,docStats,markerName,triggerChoices,
+    t,ui,lib,owner,has,toggle,prompt,scope,find,download,downloadNative,protectedCopy,exportControls,sameValue,roleText,scopeLabel,docStats,markerName,triggerChoices,
     extensionSummary,scriptSummary}};
 })(globalThis);

@@ -138,9 +138,10 @@
 
   async function exportCharacterPng(character, book, options = {}) {
     const transaction = cardExport(character), filename = UI.safeName(character.name)+'.png';
+    let downloadUrl;
     await UI.downloadBlob(filename, new Blob([await makeCardPng(character,book)], { type: 'image/png' }),
-      {transaction,waitForSave:!!options.waitForSave});
-    return {filename,transaction};
+      {transaction,onUrl:url=>{downloadUrl=url;},waitForSave:!!options.waitForSave});
+    return {filename,transaction,downloadUrl};
   }
 
   async function exportCharacterJson(character,book,includeExpressions) {
@@ -155,7 +156,7 @@
       return;
     }
     const requested = UI.t('export.cardRequested',{format:'JSON'}), message = requested+' '+UI.t(cardImportTip);
-    UI.showExport(filename,message,transaction);
+    UI.showExport(filename,message,transaction,{kind:'character'});
     UI.toast(requested,{kind:'info',transaction});
     if (pack && includeExpressions) await exportStickerFiles(pack,character.name,{filename,message,transaction});
   }
@@ -347,10 +348,10 @@
       if(workLinks){workLinks.remove();workLinks=root.TAWorkPage.editorLinks(toolbar,'character',character);}
     });
     stage.querySelector('[data-act="json"]').onclick = () => exportCharacterJson(character,bookOf(),true);
-    stage.querySelector('[data-act="png"]').onclick = () => exportCharacterPng(character, bookOf()).then(({filename,transaction}) => {
+    stage.querySelector('[data-act="png"]').onclick = () => exportCharacterPng(character, bookOf()).then(({filename,transaction,downloadUrl}) => {
       const message = UI.t('export.cardRequested', {format:'PNG'});
       if(toolbar.isConnected) toolbar.querySelector('.card-portrait-recovery')?.remove();
-      UI.showExport(filename, message+' '+UI.t(cardImportTip),transaction);
+      UI.showExport(filename, message+' '+UI.t(cardImportTip),transaction,{kind:'character',downloadUrl});
       UI.toast(message, {kind:'info',transaction});
     }).catch(error => {
       if(!recoverPortrait(error)) UI.toast(UI.t('export.cardFailed',{reason:UI.t(error.message)}),{kind:'error'});

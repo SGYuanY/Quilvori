@@ -69,7 +69,7 @@
     }, 'btn');
     if (!root.nijanDesktop?.stSyncInspect) return button;
     const buttons = document.createDocumentFragment();
-    buttons.append(button, action(ui().t('一键安装/更新到本机酒馆'), 'install' + suffix,
+    buttons.append(button, action(ui().t('一键安装/更新官方伴侣'), 'install' + suffix,
       () => root.TAStSyncPanel.open({story:true}), 'btn'));
     return buttons;
   }

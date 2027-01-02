@@ -53,7 +53,10 @@ async function modelRequest(payload,onEvent) {
 // Observe only the result of a renderer-created download. The native save dialog
 // and the browser's choice of destination stay untouched.
 const downloadWaiters=new Map();
-ipcRenderer.on('bundles:download-finished',(_event,url,state)=>downloadWaiters.get(url)?.(state));
+ipcRenderer.on('bundles:download-finished',(_event,url,state)=>{
+  downloadWaiters.get(url)?.(state);
+  if (state !== 'completed') forgetReveal(url);
+});
 function waitForBundleDownload(url) {
   if (typeof url!=='string' || !url.startsWith('blob:') || downloadWaiters.has(url)) return Promise.resolve('interrupted');
   return new Promise(resolve=>{
@@ -63,8 +66,43 @@ function waitForBundleDownload(url) {
   });
 }
 
+// Either side can arrive first. Bound both outstanding subscriptions and
+// unclaimed ready events, including downloads with no visible receipt.
+const exportReveals = new Map();
+const isBlobUrl = url => typeof url === 'string' && url.startsWith('blob:');
+const isRevealToken = token => typeof token === 'string' && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(token);
+function forgetReveal(url) {
+  clearTimeout(exportReveals.get(url)?.timer);
+  exportReveals.delete(url);
+}
+function keepReveal(url, entry) {
+  forgetReveal(url);
+  if (exportReveals.size >= 32) forgetReveal(exportReveals.keys().next().value);
+  entry.timer = setTimeout(() => forgetReveal(url), 5 * 60 * 1000);
+  exportReveals.set(url, entry);
+  return () => { if (exportReveals.get(url) === entry) forgetReveal(url); };
+}
+ipcRenderer.on('exports:reveal-ready', (_event, url, token) => {
+  if (!isBlobUrl(url) || !isRevealToken(token)) return;
+  const callback = exportReveals.get(url)?.callback;
+  if (!callback) return keepReveal(url, { token });
+  forgetReveal(url);
+  callback(token);
+});
+function onExportReveal(url, callback) {
+  if (!isBlobUrl(url) || typeof callback !== 'function') return () => {};
+  const token = exportReveals.get(url)?.token;
+  if (!token) return keepReveal(url, { callback });
+  forgetReveal(url);
+  callback(token);
+  return () => {};
+}
+
 contextBridge.exposeInMainWorld('nijanDesktop', {
   waitForBundleDownload,
+  onExportReveal,
+  revealExport: token => isRevealToken(token) ? ipcRenderer.invoke('exports:reveal', token)
+    : Promise.resolve({ ok:false, code:'export-reveal-unavailable' }),
   confirmCaseUnload: language => ipcRenderer.sendSync('dialogue:confirm-unload',language),
   sealModelKey: (id,key) => ipcRenderer.invoke('model-key:seal',id,key),
   openModelKey: (id,blob) => ipcRenderer.invoke('model-key:open',id,blob),

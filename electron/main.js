@@ -4,7 +4,7 @@ const path = require('path');
 const { preserveLegacyProfile } = require('./profile');
 const { createFolderScan, sameFolder } = require('./folder-scan');
 const { downloadRemote } = require('./remote-import');
-const { isTrustedSender, installNavigationPolicy, installDownloadReceipts } = require('./navigation');
+const { isTrustedSender, installNavigationPolicy, installDownloadReceipts, createExportRevealStore } = require('./navigation');
 const {installCaseUnload} = require('./case-unload');
 const {createRestorePoints} = require('./restore-points');
 const { exportExpressions, overwriteOptions } = require('./expression-export');
@@ -22,6 +22,7 @@ const appRoot = path.resolve(__dirname, '..');
 const windowsBrand = process.platform === 'win32' ? require('./windows-brand') : null;
 if(windowsBrand)app.setAppUserModelId(windowsBrand.appId);
 const linkRequests = new Map();
+const exportReveals = createExportRevealStore();
 const modelVault = require('./model-credentials').credentialVault(safeStorage);
 const modelTransport = require('./model-transport').createModelTransport();
 
@@ -57,12 +58,16 @@ function createWindow() {
   });
   mainWindow = win;
   const sender=win.webContents;
-  installDownloadReceipts(win,appRoot);
+  const invalidateDownloads = installDownloadReceipts(win, appRoot, exportReveals);
+  win.once('closed', invalidateDownloads);
   win.once('closed',()=>modelTransport.close(sender));
   if(windowsBrand)win.setAppDetails(windowsBrand.windowDetails(app,shell,appRoot));
   win.on('closed', () => { if (mainWindow === win) {selectedFiles.invalidate();mainWindow = null;} });
   win.webContents.on('did-start-navigation',details=>{
-    if(details.isMainFrame && !details.isSameDocument)selectedFiles.invalidate();
+    if (details.isMainFrame && !details.isSameDocument) {
+      invalidateDownloads();
+      selectedFiles.invalidate();
+    }
   });
   installNavigationPolicy(win.webContents, appRoot, url => shell.openExternal(url));
   win.loadFile(path.join(__dirname, '..', 'index.html'));
@@ -100,6 +105,21 @@ function handleTrusted(channel, handler) {
 function ownsWindow(event, owner) {
   return owner && owner === mainWindow && !owner.isDestroyed() && event.sender === owner.webContents && isTrustedSender(event, appRoot);
 }
+
+handleTrusted('exports:reveal', async (event, token) => {
+  const unavailable = { ok: false, code: 'export-reveal-unavailable' };
+  const owner = mainWindow;
+  try {
+    if (!ownsWindow(event, owner)) return unavailable;
+    const savePath = exportReveals.resolve(token, event.senderFrame);
+    if (!savePath) return unavailable;
+    const stat = await fs.promises.lstat(savePath);
+    if (!stat.isFile() || stat.isSymbolicLink() || !ownsWindow(event, owner)
+        || exportReveals.resolve(token, event.senderFrame) !== savePath) return unavailable;
+    shell.showItemInFolder(savePath);
+    return { ok: true };
+  } catch { return unavailable; }
+});
 
 installCaseUnload(ipcMain,dialog,event=>ownsWindow(event,mainWindow)?mainWindow:null);
 
