@@ -77,6 +77,7 @@ test('legacy overlays share optical layers, disabled contrast and motion guards 
   }
   assert.match(surfaces,/background-image:\s*var\(--qv-panel-layers\)/);
   assert.match(surfaces,/backdrop-filter:\s*var\(--qv-panel-frost\)/);
+  assert.match(surfaces,/}\s*body\.room-theme:not\(\.st-imported-theme\) dialog\.qv-message-center\s*\{\s*background-color:\s*var\(--paper\);/);
   for (const token of ['tint','rim','shadow']) assert.ok(surfaces.includes('var(--qv-panel-'+token+')'));
   assert.match(css,/\.modal\.ws-settings\s*\{[^}]*--ink:\s*inherit/);
   assert.match(css,/\.image-studio, .is-review, #st-sync,[^{}]*::backdrop\s*\{[^}]*backdrop-filter:/);

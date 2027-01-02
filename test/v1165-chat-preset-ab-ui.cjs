@@ -27,6 +27,17 @@ require('../electron/main');
 
 app.whenReady().then(async()=>{
   const win=BrowserWindow.getAllWindows()[0],api=win.webContents.debugger;
+  let expectDiscard=false,confirmations=0;
+  dialog.showMessageBoxSync=(owner,options)=>{
+    // The unload handler catches native errors, so fail the fixture explicitly.
+    try{
+      assert.ok(expectDiscard,'unexpected native confirmation');
+      assert.equal(owner,win);
+      assert.equal(options.defaultId,0);assert.equal(options.cancelId,0);
+      expectDiscard=false;confirmations++;
+      return 1;
+    }catch(error){console.error(error);app.exit(1);throw error;}
+  };
   const run=(fn,...args)=>win.webContents.executeJavaScript('('+fn.toString()+')(...'+JSON.stringify(args)+')',true);
   const wait=(fn,description,...args)=>poll(()=>run(fn,...args),description,180);
   const present=q=>wait(selector=>!!document.querySelector(selector),q,q);
@@ -257,7 +268,12 @@ app.whenReady().then(async()=>{
   await wait(()=>[...document.querySelectorAll('.cp-params [data-sampling-status=saved-inactive]')]
     .some(el=>el.textContent.includes('seed') && el.textContent.includes('responses')),'protocol status refresh');
   await protocol('chat');
-  await open('studio');await model();
+  assert.ok(await run(()=>TAChatPresetPanel.unsaved()));
+  expectDiscard=true;
+  await open('studio');
+  assert.equal(confirmations,1);
+  assert.equal(await run(()=>TAStore.byId(TAUI.state.lib.chatPresets,0).rawParams.top_p),0.3);
+  await model();
   await click('[data-mode=context]');await present('[data-assembler-panel]');
   await edit('[data-assembler-pick=card]','0');
   await edit('[data-assembler-pick=preset]','native:0');

@@ -491,7 +491,8 @@ app.whenReady().then(async()=>{
     await poll(()=>!!response,'loopback request '+key);
     return response;
   };
-  const key='quilvori.chatPresetProposal.v1';
+  const legacyKey='quilvori.chatPresetProposal.v1';
+  const key=legacyKey+':'+await run(()=>TALibraryDB.identity());
   const stored=()=>run(key=>JSON.parse(localStorage.getItem(key) || sessionStorage.getItem(key)),key);
   const unloadBlocked=()=>run(()=>!dispatchEvent(new Event('beforeunload',{cancelable:true})));
   const decide=async id=>{
@@ -882,19 +883,30 @@ app.whenReady().then(async()=>{
   await act('apply-architect');
   assert.equal((await current()).name,plan.name);
   await storageMode(null);
-  assert.ok(await run((key,plan)=>{
+  assert.ok(await run((key,legacyKey,plan)=>{
     const api=TAChatPresetAIPanel;
     const valid={version:1,identity:TALibraryDB.identity(),kind:'architect',savedAt:new Date().toISOString(),
       proposal:plan,links:null,includePrivateSlot:false,dedicated:false};
     const large={...plan,blocks:Array.from({length:20},()=>({...plan.blocks[0],content:'灯'.repeat(10000)}))};
-    const invalid=[{...valid,identity:'other-library'},{...valid,version:2},{...valid,proposal:large},
+    const other={...valid,identity:'other-library'};
+    const invalid=[{...valid,identity:'bad/key'},{...valid,version:2},{...valid,proposal:large},
       {...valid,kind:'diagnose'},{...valid,proposal:{...plan,api_key:'invalid'}},{...valid,proposal:{...plan,blocks:[]}}];
-    for(const value of ['{bad',...invalid.map(record=>JSON.stringify(record))]){
-      localStorage.setItem(key,value);
-      if(api.savedProposalSummary() || localStorage.getItem(key)!==null)return false;
+    for(const slot of [key,legacyKey]){
+      const records=slot===key?[other,...invalid]:invalid;
+      for(const value of ['{bad',...records.map(record=>JSON.stringify(record))]){
+        localStorage.setItem(slot,value);
+        if(api.savedProposalSummary() || localStorage.getItem(slot)!==null)return false;
+      }
     }
+    const text=JSON.stringify(other),foreignKey=legacyKey+':'+other.identity;
+    localStorage.setItem(legacyKey,text);localStorage.setItem(foreignKey,text);
+    if(api.savedProposalSummary())return false;
+    try{api.restoreSavedProposal();return false;}catch(error){if(error.message!=='chatPreset.stale')throw error;}
+    api.clearSaved();
+    if(localStorage.getItem(legacyKey)!==text || localStorage.getItem(foreignKey)!==text)return false;
+    localStorage.removeItem(legacyKey);localStorage.removeItem(foreignKey);
     return true;
-  },key,plan));
+  },key,legacyKey,plan));
   const proposalRequests=requests.length-priorRequests;
   assert.equal(proposalRequests,10);
   console.log('Proposal controls, reload, safe copy, read-only recovery and privacy passed.');
@@ -911,6 +923,7 @@ app.whenReady().then(async()=>{
   }));
   assert.equal(requests.length-proposalRequests,18);
   assert.equal(await stored(),null);
+  for(const legacy of [false,true])await proposalWindows(legacyKey,plan,legacy);
   for(const request of requests)assert.doesNotMatch(request.body,/PRIVATE_DO_NOT_SEND|TEST_DO_NOT_SEND|OMIT_ENTRY|NEVER_SHOW/);
   console.log('Read-only shortcuts, legacy source book, deleted choices, surviving links and library replacement passed.');
 
@@ -918,3 +931,92 @@ app.whenReady().then(async()=>{
   console.log('P10-3 workbench passed. Loopback POSTs:',requests.length,'Reduced motion:',reduced,
     'External requests:',external.length,'Console/CSP errors:',errors.length);
 }).then(()=>{server.close();app.exit(0);},error=>{console.error(error.stack || error,errors);server.close();app.exit(1);});
+
+// The old tab retains L1 in memory after the other tab replaces it with L2.
+// Exercise the same controls with IndexedDB and with the legacy web store.
+async function proposalWindows(key,plan,legacy){
+  const isolated=session.fromPartition('proposal-windows-'+legacy),windows=[];
+  const open=async page=>{
+    const win=new BrowserWindow({show:false,webPreferences:{session:isolated,backgroundThrottling:false}});
+    windows.push(win);
+    if(legacy){
+      await win.loadURL('about:blank');
+      const debug=win.webContents.debugger;
+      debug.attach('1.3');await debug.sendCommand('Page.enable');
+      await debug.sendCommand('Page.addScriptToEvaluateOnNewDocument',{source:'Object.defineProperty(window,"indexedDB",{value:undefined})'});
+    }
+    const run=(fn,...args)=>win.webContents.executeJavaScript('('+fn.toString()+')(...'+JSON.stringify(args)+')',true);
+    await win.loadFile(path.join(__dirname,'../../'+page+'.html'));
+    if(legacy)win.webContents.debugger.detach();
+    await waitForWorkbench(run,page);
+    assert.equal(await run(()=>!!TALibraryDB.database()),!legacy);
+    return run;
+  };
+  const replace=async()=>{
+    const lib=TAStore.emptyLibrary();
+    lib.chatPresets=[TAChatPresets.createDefaultChatPreset('Source')];
+    await TAUI.commitLibrary(lib,[],true);
+    TAUI.renderStage();
+    return TALibraryDB.identity();
+  };
+  const record=id=>JSON.stringify({version:1,identity:id,kind:'architect',savedAt:new Date().toISOString(),
+    proposal:plan,links:null,includePrivateSlot:false,dedicated:false});
+  const read=slot=>localStorage.getItem(slot);
+  const restoreAndEdit=()=>{
+    TAChatPresetAIPanel.restoreSavedProposal();
+    document.querySelector('[data-cp-field=proposal-private-slot]').click();
+  };
+  try{
+    const current=await open('prompts'),first=await current(replace),old=await open('index');
+    assert.equal(await old(()=>TALibraryDB.identity()),first);
+    const prior=record(first),firstSlot=key+':'+first;
+    await current((slot,value)=>localStorage.setItem(slot,value),firstSlot,prior);
+    const unrelated=record('unrelated');
+    await current((key,text)=>localStorage.setItem(key,text),key,unrelated);
+    const second=await current(replace),secondSlot=key+':'+second;
+    assert.notEqual(first,second);assert.equal(await current(read,firstSlot),null);
+    assert.equal(await current(read,key),unrelated);
+
+    // A legitimate pre-upgrade record survives the stale tab visiting and clearing.
+    const bare=record(second);
+    await current((key,text)=>localStorage.setItem(key,text),key,bare);
+    await old(()=>TAUI.go('prompts'));
+    assert.equal(await old(()=>TAChatPresetAIPanel.savedProposalSummary()),null);
+    await old(()=>TAChatPresetAIPanel.clearSaved());
+    assert.equal(await current(read,key),bare);
+    await current(restoreAndEdit);
+    const saved=await current(read,secondSlot);
+    assert.equal(JSON.parse(saved).includePrivateSlot,true);
+    assert.equal(await current(read,key),null);
+
+    // A second reviewer replacing the same slot must survive the first reviewer's edit and dismissal.
+    const newer=JSON.stringify({...JSON.parse(saved),savedAt:'2030-01-01T00:00:00.000Z'});
+    await current((slot,text,previous)=>{
+      localStorage.setItem(slot,text);
+      document.querySelector('[data-cp-field=proposal-private-slot]').click();
+      TAChatPresetAIPanel.clearSaved(previous);
+    },secondSlot,newer,saved);
+    assert.equal(await current(read,secondSlot),newer);
+
+    // An older session-only proposal may still be open in the other window.
+    await old((key,text)=>sessionStorage.setItem(key,text),key,prior);
+    await old(restoreAndEdit);
+    if(legacy){
+      assert.equal(await old(()=>TAStore.legacyRevision()),null);
+      assert.equal(await old(read,firstSlot),null);
+      assert.equal(await old(key=>sessionStorage.getItem(key),key),prior);
+    }
+    await old(()=>TAChatPresetAIPanel.clearSaved());
+    assert.equal(await current(read,secondSlot),newer);
+    windows[0].destroy();
+    const reopened=await open('prompts');
+    assert.equal(await reopened(()=>TALibraryDB.identity()),second);
+    await reopened(()=>document.querySelector('[data-cp=restore-saved-proposal]').click());
+    await poll(()=>reopened(()=>document.querySelector('[data-cp-field=proposal-private-slot]')?.checked),'restored private slot');
+    await reopened(()=>document.querySelector('[data-cp=apply-architect]').click());
+    await poll(()=>reopened(name=>TAUI.state.lib.chatPresets.some(p=>p.name===name && p.meta.noSendIdentifiers.length===1),plan.name),
+      'apply proposal in its original library');
+    assert.equal(await reopened(read,secondSlot),null);
+    console.log('Cross-window proposal isolation, legacy migration and restored application passed:',legacy?'localStorage':'IndexedDB');
+  }finally{for(const win of windows)if(!win.isDestroyed())win.destroy();}
+}

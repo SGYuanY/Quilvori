@@ -875,6 +875,48 @@ test('ST 1.20.2 request overrides never travel with presets, while the token lim
   }
 });
 
+test('nested request body overrides are private on import and invalid in new writes',()=>{
+  const {TAStore:store}=runtime(),stable={u:0,body:'Story',bodyText:'Keep',include_body_text:false};
+  for(const [include,exclude] of [['include_body','exclude_body'],['includeBody','excludeBody'],
+    ['vendor_include_body','vendor_exclude_body'],['vendorIncludeBody','vendorExcludeBody']]){
+    const openai={[include]:'api_key: '+secret,[exclude]:[secret]};
+    const raw={prompts:[],extensions:{stable,vendor:{openai}}};
+    const {preset,stripped}=presets.importNativePreset(raw);
+    assert.deepEqual(stripped,[include,exclude].map(key=>({key,path:'$.extensions.vendor.openai.'+key,reason:'request_body'})));
+    assert.equal(presets.hasSensitiveData(raw),true);
+    const file=presets.exportNativePreset(preset,{excludeUnsafeExtensions:true});
+    assert.equal(presets.hasSensitiveData(file),false);
+    assert.deepEqual(file.extensions,{stable,vendor:{openai:{}}});
+    clean([preset,stripped,file]);
+    const dirty=doc();dirty.rawParams.extensions=raw.extensions;
+    assert.deepEqual(presets.diagnose(dirty),['private']);
+    assert.throws(()=>store.verify({chatPresets:[dirty]}));
+    assert.throws(()=>presets.exportNativePreset(dirty));
+    assert.throws(()=>snapshot(dirty));
+  }
+});
+
+test('old vendor overrides migrate without masking previously forbidden data in a library or snapshot',()=>{
+  const {TAStore:store,TAFormats:formats}=runtime(),old=doc(),stable={u:0,body:'Public'};
+  const overrides={include_body:'api_key: '+secret,excludeBody:[secret],provider_include_body:secret};
+  old.rawParams.extensions={stable,vendor:[overrides]};
+  const library={chatPresets:[old]},workState=withHistory({...snapshot(doc()),value:old});
+  const packet={atelier:'tavern-atelier',backupVersion:2,library,workState};
+  const restored=formats.readBackup(packet);
+  for(const value of [store.parseSaved(JSON.stringify(library)).chatPresets[0],restored.library.chatPresets[0],
+    restored.workState.chatPresetHistory.snapshots[0].value]){
+    assert.deepEqual(plain(value.rawParams.extensions),{stable,vendor:[{}]});
+    clean(value);
+  }
+  for(const poison of [{api_key:secret},{headers:secret},{reverse_proxy:secret},{custom_include_body:secret},
+    {customExcludeBody:secret},'-----BEGIN PRIVATE KEY-----'+secret]){
+    overrides.include_body=[{nested:poison}];
+    assert.throws(()=>presets.stripLegacyCloudFields(old));
+    assert.throws(()=>store.parseSaved(JSON.stringify(library)));
+    assert.throws(()=>formats.readBackup({...packet,library:{chatPresets:[doc()]}}));
+  }
+});
+
 function legacyDoc(){
   const value=doc();
   value.rawParams.vertexai_region=secret;
@@ -923,11 +965,13 @@ test('v7 reads old library, history and device-only baseline without allowing a 
   control('chatPresetSync').value.base=legacyDoc();
   control('chatPresetHistory').value.rawParams.additional_parameters={include_body:secret};
   control('chatPresetSync').value.base.rawParams.custom_provider_state={vendor:secret};
+  control('chatPresetSync').value.base.rawParams.extensions.vendor={openai:{includeBody:secret,exclude_body:[secret],body:0}};
   const stored=[...tables.libraryRecords.values()].find(row=>row.value?.schemaVersion===1 && row.value.prompts);
   stored.value=legacyDoc();
   const live=await open();
   clean([live.lib,await live.h.read(),await live.db.workingState(true),await live.db.readChatPresetSync(0)]);
   assert.equal((await live.db.readChatPresetSync(0)).base.rawParams.extensions.keep,42);
+  assert.deepEqual(plain((await live.db.readChatPresetSync(0)).base.rawParams.extensions.vendor),{openai:{body:0}});
   await live.h.append(snapshot(doc(),4));
   clean(await live.h.read());
   assert.throws(()=>live.store.save({...live.lib,chatPresets:[legacyDoc()]}));

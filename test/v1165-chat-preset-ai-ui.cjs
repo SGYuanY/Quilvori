@@ -549,14 +549,18 @@ app.whenReady().then(async()=>{
   for(const width of [390,1440]){
     await api.sendCommand('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});
     for(const lang of locales){
-      const start=requests.length,tag=lang+' '+width,before=await state();
-      const scheme=await run((lang,width)=>{
+      const start=requests.length,tag=lang+' '+width;
+      const scheme=await run(async(lang,width)=>{
         TAI18n.save({lang});TAI18n.apply();
         const theme=TAUI.ensureTheme();theme.useRoomPalette=false;
         Object.assign(theme.vars,TARoomTheme.presets.find(p=>p.id===(width===390?'ivory-frost':'noir-couture')).vars);
-        TAUI.applyTheme();TAUI.renderStage();return document.body.dataset.pageScheme;
+        TAUI.applyTheme();TAUI.renderStage();
+        await TAUI.flush();
+        return document.body.dataset.pageScheme;
       },lang,width);
       assert.equal(scheme,width===390?'light':'dark');
+      assert.equal(await run(()=>TAUI.state.save),'saved');
+      const before=await state();
       await act('prescribe');await toggle('symptom',1);
       await field('chat-sample','心头一紧，灯灭了。');
       assert.match(await run(()=>document.querySelector('[data-cp-radar]').textContent),/心头一紧 × 1/);

@@ -34,7 +34,7 @@ var TAChatPresets;
     const cloudFields = new Set(['vertexai_region', 'vertexai_express_project_id', 'azure_deployment_name', 'workers_ai_account_id',
         'additional_parameters', 'custom_provider_state']);
     // Normalize only for classification. All retained keys keep their spelling.
-    function privateField(key) {
+    function privateField(key, legacy) {
         if (unsafe.has(key))
             return 'unsafe_key';
         if (pem.test(key))
@@ -52,6 +52,10 @@ var TAChatPresets;
             return 'model';
         if (/^custom_(?:include|exclude)_body$/.test(k))
             return 'request_body';
+        // Only the newly recognized vendor keys can be migrated. The original
+        // custom_* fields above remain forbidden even inside legacy subtrees.
+        if (/(?:^|_)(?:include|exclude)_body$/.test(k))
+            return legacy ? 'cloud_config' : 'request_body';
         if (/(?:^|_)(?:api_?key|secret|password|passwd|private_?key|access_key|secret_key|authorization|bearer|cookies?|service_?account|credentials?|token)$/.test(k) ||
             /(?:^|_)(?:api_?key|access_key|private_?key|service_?account|access_token|refresh_token)_(?:json|file|path|id|key|pem)$/.test(k))
             return 'credential';
@@ -91,7 +95,7 @@ var TAChatPresets;
             else {
                 const out = {};
                 for (const [key, child] of Object.entries(value)) {
-                    const reason = privateField(key) ?? (text(child) && pem.test(child) ? 'private_key' : undefined);
+                    const reason = privateField(key, legacy) ?? (text(child) && pem.test(child) ? 'private_key' : undefined);
                     const field = report && pem.test(key) ? '[redacted]' : key;
                     const address = report ? path + '.' + field : '';
                     if (reason) {

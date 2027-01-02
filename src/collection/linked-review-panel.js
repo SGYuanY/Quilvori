@@ -94,10 +94,8 @@
       const close=s.host?.closest('.modal')?.querySelector('[data-act=close]');
       close?.click();
       const at=p.text.indexOf(quote);if(at<0)throw Error('linked.stale');
-      const text=p.index===null?p.original:p.original[p.index],offset=p.start+at;
-      // Imported fields may retain CRLF, while a textarea's selection uses LF.
-      const from=text.slice(0,offset).replace(/\r\n?/g,'\n').length;
-      await root.TASearch.open({kind:'character',id:p.cardId,field:p.field,index:p.index,from,to:from+quote.replace(/\r\n?/g,'\n').length});
+      const from=p.start+at;
+      await root.TASearch.open({kind:'character',id:p.cardId,field:p.field,index:p.index,from,to:from+quote.length});
     }catch(error){fail(s,error);}
   }
   function selectPassages(s,rows){

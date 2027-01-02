@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import {supportsTavern} from '../scripts/smoke-first-card-tavern.mjs';
 import workshop from '../js/st-pack.js';
+import native from '../js/chat-presets.js';
 import bundle from '../js/st-bundle.js';
 import merge from '../js/st-sync-merge.js';
 import '../js/formats.js';
@@ -73,6 +74,26 @@ const nativeItem=()=>({name:'Harbor',data:{prompts:[{identifier:0,content:'Wind'
   regex_scripts:[{id:'00',scriptName:'Wind',findRegex:'/wind/'}]},
   globalRegexRefs:['extensions.regex_scripts:0','regex_scripts:0']});
 const readers=[workshop,companion];
+test('v2 presets exclude vendor request overrides and restore them only from the original on disk',()=>{
+  const core=native.TAChatPresets;
+  const overrides={include_body:'api_key: QA_LOCAL_FICTITIOUS_ONLY',exclude_body:['QA_LOCAL_FICTITIOUS_ONLY']};
+  const stable={u:0,body:'Story',bodyText:'Keep'};
+  const raw={prompts:[],extensions:{stable,vendor:{openai:overrides}}};
+  const {preset,stripped}=core.importNativePreset(raw);
+  assert.equal(stripped.length,2);
+  const file=core.exportNativePreset(preset,{excludeUnsafeExtensions:true});
+  const source=workshop.serialize({chatPresets:[{name:'Local',data:file}]});
+  assert.doesNotMatch(source,/QA_LOCAL_FICTITIOUS_ONLY|include_body|exclude_body/);
+  for(const reader of readers){
+    const incoming=reader.parse(source).chatPresets[0].data;
+    assert.deepEqual(incoming.extensions.stable,stable);
+    const restored=reader.restorePresetDeviceFields(raw,incoming);
+    assert.deepEqual(restored.extensions.vendor.openai,overrides);
+    assert.deepEqual(incoming.extensions.vendor.openai,{});
+    assert.throws(()=>reader.restorePresetDeviceFields(file,raw),{code:'invalid-preset'});
+  }
+});
+
 test('first card smoke accepts valid SillyTavern versions from 1.20.2 onward',()=>{
   for(const version of ['1.20.2','1.20.3','1.20.10','1.21.0','2.0.0','1.20.2+local.3','1.20.3-rc.0'])
     assert.equal(supportsTavern(version),true,version);
@@ -170,7 +191,8 @@ test('both decoders reject hidden connection data, malformed references and cros
   };
   const item=nativeItem(),data=item.data;
   for(const key of ['api_key','reverse_proxy','headers','custom_model','vertexai_region','vertexai_express_project_id',
-    'azure_deployment_name','workers_ai_account_id','additional_parameters','custom_provider_state','__proto__','constructor','prototype']){
+    'azure_deployment_name','workers_ai_account_id','additional_parameters','custom_provider_state','__proto__','constructor','prototype',
+    'include_body','exclude_body','includeBody','excludeBody','vendor_include_body','vendorExcludeBody']){
     const dirty={...item,data:{...data,vendor:[{[key]:{body:'LOCAL_ONLY'}}]}};
     rejectNative(dirty,{},'invalid-preset');
     assert.throws(()=>workshop.serialize({chatPresets:[dirty]}),{code:'invalid-preset'});

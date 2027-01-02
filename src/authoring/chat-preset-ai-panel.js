@@ -18,6 +18,8 @@
   let active;
   const reviewFirst='请先处理当前提案，或关闭助手后再切换工具。';
   const storageKey='quilvori.chatPresetProposal.v1',maxBytes=512*1024;
+  const validIdentity=id=>typeof id==='string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(id);
+  const slotKey=id=>storageKey+':'+id;
   const stores=['localStorage','sessionStorage'];
   const core=root.TAChatPresets;
   const object=value=>!!value && typeof value==='object' && !Array.isArray(value);
@@ -41,7 +43,7 @@
     return {scopeId,instruction};
   }
   function safeRecord(record,doc){
-    if(!object(record) || record.version!==1 || !record.identity || record.identity!==owner() ||
+    if(!object(record) || record.version!==1 || !validIdentity(record.identity) ||
         typeof record.kind!=='string' || typeof record.savedAt!=='string' || !Number.isFinite(Date.parse(record.savedAt)) ||
         !object(record.proposal) || !ai.safeProposalData(record,doc))return false;
     const common=['version','identity','kind','savedAt','proposal','checked'];
@@ -70,25 +72,41 @@
   function removeBars(){
     root.document?.querySelectorAll?.('[data-cp-saved-proposal]').forEach(node=>node.remove());
   }
-  function clearSaved(expected){
-    for(const store of stores)try{
-      if(expected===undefined || root[store].getItem(storageKey)===expected)root[store].removeItem(storageKey);
+  function decodeSaved(text){
+    if(!withinLimit(text))return;
+    try{
+      const record=JSON.parse(text);
+      if(safeRecord(record))return record;
+    }catch{/* Invalid JSON or proposal structure. */}
+  }
+  function removeIfUnchanged(storage,key,text){
+    try{if(storage.getItem(key)===text)storage.removeItem(key);}
+    catch{/* The browser may deny storage access. */}
+  }
+  function clearSaved(expected,identity=owner()){
+    if(!validIdentity(identity))return;
+    for(const key of [slotKey(identity),storageKey])for(const store of stores)try{
+      const storage=root[store],text=storage.getItem(key);
+      if(text==null || expected!==undefined && text!==expected)continue;
+      if(key===storageKey){
+        const record=decodeSaved(text);
+        if(record && record.identity!==identity)continue;
+      }
+      removeIfUnchanged(storage,key,text);
     }catch{/* The browser may deny storage access. */}
-    removeBars();
+    if(identity===owner())removeBars();
   }
   function readSaved(){
-    for(const store of stores){
-      let text;
-      try{
-        text=root[store].getItem(storageKey);
-        if(text==null)continue;
-        if(withinLimit(text)){
-          const record=JSON.parse(text);
-          if(safeRecord(record))return {record,text};
-        }
-      }catch{/* Ignore unavailable stores and remove malformed records. */}
-      if(text!=null)try{root[store].removeItem(storageKey);}catch{}
-    }
+    const identity=owner();
+    if(!validIdentity(identity))return;
+    // Both scoped stores take precedence over the shared, pre-upgrade key.
+    for(const key of [slotKey(identity),storageKey])for(const store of stores)try{
+      const storage=root[store],text=storage.getItem(key);
+      if(text==null)continue;
+      const record=decodeSaved(text);
+      if(record?.identity===identity)return {record,text,storage,key};
+      if(!record || key!==storageKey)removeIfUnchanged(storage,key,text);
+    }catch{/* Continue with the next available store. */}
   }
   function savedProposalSummary(){
     if(hasPendingProposal())return null;
@@ -98,12 +116,19 @@
   function persist(box,doc,record){
     try{
       const text=JSON.stringify(record);
-      if(!withinLimit(text) || !safeRecord(record,doc))return false;
+      if(record.identity!==owner() || !withinLimit(text) || !safeRecord(record,doc))return false;
+      if(root.TAStore.backend!=='indexedDB' && root.TAStore.legacyRevision?.()===null)return false;
       // A different window may have placed another proposal in this slot.
-      if(readSaved()?.text!==box.savedText)return false;
+      const previous=readSaved(),key=slotKey(record.identity);
+      if(previous?.text!==box.savedText)return false;
       for(const store of stores)try{
-        root[store].setItem(storageKey,text);
-        if(box.savedText && box.savedText!==text)clearSaved(box.savedText);
+        const storage=root[store];
+        const expected=previous?.storage===storage && previous.key===key?previous.text:null;
+        if(storage.getItem(key)!==expected)return false;
+        storage.setItem(key,text);
+        // Migrate only after a successful write, including quota fallback.
+        if(previous && (previous.key!==key || previous.storage!==storage))
+          removeIfUnchanged(previous.storage,previous.key,previous.text);
         box.savedText=text;
         return true;
       }catch{/* Quota or permission denied. Try the session store next. */}
@@ -122,7 +147,7 @@
     const stored=readSaved();
     if(!stored || hasPendingProposal())return;
     if(await ask(discardTitle,'丢弃后无法恢复这份提案。',[keep,discard])==='discard' && !hasPendingProposal()){
-      clearSaved(stored.text);
+      clearSaved(stored.text,stored.record.identity);
     }
   }
   function restoreSavedProposal(origin=root.TAChatPresetPanel.helpers.context(owner(),null)){
@@ -194,7 +219,7 @@
       ui().toast(t(message),{id:'preset-ai-minimized',action:{label:t('立即恢复'),onClick:handle.restore}});
     }
     function forget(){
-      if(box.savedText)clearSaved(box.savedText);
+      if(box.savedText)clearSaved(box.savedText,ctx.identity);
       box.savedText=undefined;
     }
     box.forget=forget;

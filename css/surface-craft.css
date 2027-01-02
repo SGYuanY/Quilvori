@@ -3096,6 +3096,9 @@ body.room-theme dialog.cp-dialog.qv-glass-panel {
   box-shadow: inset 0 1px var(--qv-glass-top, transparent), inset 1px 0 var(--qv-glass-left, transparent),
     inset 0 -1px var(--qv-glass-bot, transparent), var(--qv-panel-shadow);
 }
+body.room-theme:not(.st-imported-theme) dialog.qv-message-center {
+  background-color: var(--paper);
+}
 body.room-theme:not(.st-imported-theme) :is(dialog.image-studio, dialog.is-review, dialog#st-sync) > :is(header, footer),
 body.room-theme:not(.st-imported-theme) #modal-root .ws-settings > :is(.ws-settings-head, .ws-settings-footer),
 body.room-theme .qv-glass-panel > .cp-header {

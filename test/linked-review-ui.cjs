@@ -132,5 +132,40 @@ suite('linked-review',async({open,run,wait,click,input,win})=>{
   await openReview();
   assert.equal(await run(()=>document.querySelectorAll('[data-linked-edit]').length),0);
   assert.equal(await run(()=>TAUI.state.lib.characters[0].description),'The ferry sails at midnight. PRIVATE afterword.');
+  await close();
+
+  // Both navigation paths must agree on the original UTF-16 offsets, even
+  // when the textarea has fewer code units than the imported character.
+  await run(async()=>{
+    const lib=TAStore.emptyLibrary();
+    lib.worldBooks=[{id:0,name:'Quay',entries:[{id:0,comment:'Crossing',content:'Sailing.',keys:['ferry']}]}];
+    lib.characters=[0,'00','two'].map((id,i)=>{
+      const prefix='🌊 Harbor\r\n'.repeat(i);
+      return {id,name:'Pilot '+i,embeddedBookId:'0',description:prefix+'A ferry trip '+i+'.',
+        alternate_greetings:['Hello',prefix+'A ferry ride '+i+'.']};
+    });
+    await TAUI.commitLibrary(TAStore.verify(lib),[],true);
+  });
+  const selection=()=>run(()=>{
+    const node=document.activeElement;
+    return [node.dataset.field ?? node.dataset.greet,node.selectionStart,node.value.slice(node.selectionStart,node.selectionEnd)];
+  });
+  for(const [i,id] of [0,'00','two'].entries())for(const field of ['description','alternate_greetings']){
+    const greeting=field==='alternate_greetings';
+    const expected=[greeting?'1':field,'🌊 Harbor\n'.repeat(i).length+2,'ferry'];
+    const hit=await run((id,field)=>[...TASearch.matches(TAUI.state.lib,'ferry')].find(({target})=>
+      target.id===id && target.field===field).target,id,field);
+    assert.equal(hit.from,'🌊 Harbor\r\n'.repeat(i).length+2);
+    await run(target=>TASearch.open(target),hit);
+    assert.deepEqual(await selection(),expected,'search '+field+' '+i);
+    await run(()=>TASearch.open({kind:'entry',id:0,parentId:'0',field:'content'}));
+    await openReview();
+    await run(text=>{
+      const row=[...document.querySelectorAll('[data-linked-review] article')].find(el=>el.querySelector('blockquote')?.textContent===text);
+      row.querySelector('[data-linked-locate]').click();
+    },'A ferry '+(greeting?'ride ':'trip ')+i+'.');
+    await wait(()=>TAUI.state.route==='characters','linked passage navigation');
+    assert.deepEqual(await selection(),expected,'linked review '+field+' '+i);
+  }
   console.log('Linked cards: last edit and saved snapshot, local scope, intentional wording, one counted request, background result, selective edits, snapshots, undo and exact source navigation.');
 });

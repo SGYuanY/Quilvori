@@ -342,6 +342,24 @@ test('device-only values never cross IPC and survive overwrite by identifier. Ro
   assert.deepEqual(await fs.readFile(name),bytes);
 });
 
+test('vendor request body overrides remain on disk and cannot enter a desktop write over IPC',async t=>{
+  const {sync,target,name,read}=await profile(t);
+  const openai={include_body:'api_key: DEVICE_LOCAL',exclude_body:['DEVICE_EXCLUDE'],includeBody:'DEVICE_ALIAS',
+    vendorExcludeBody:'DEVICE_SETTING',body:'story'};
+  const data={...raw(),extensions:{vendor:{openai},stable:{u:0}}};
+  await fs.writeFile(name,JSON.stringify(data));
+  const current=clean(await read()),payload=overwrite(current);
+  assert.deepEqual(payload.preset.extensions,{vendor:{openai:{body:'story'}},stable:{u:0}});
+  const injected={...payload,preset:data};
+  assert.equal((await sync.planNativePreset(target,injected)).code,'invalid-preset');
+  payload.preset.extensions.vendor.openai.body='updated';
+  const plan=clean(await sync.planNativePreset(target,payload));
+  clean(await sync.applyNativePreset(target,payload,{revision:plan.revision}));
+  const written=JSON.parse(await fs.readFile(name,'utf8'));
+  assert.deepEqual(written.extensions.vendor.openai,{...openai,body:'updated'});
+  assert.deepEqual(clean(await read()).preset,payload.preset);
+});
+
 test('only unchanged unidentified arrays may carry hidden device fields through overwrite',async t=>{
   const {sync,target,name,dir,read}=await profile(t);
   const rows=[{tag:'a',child:[{additional_parameters:{body:'DEVICE_OVERRIDES'}}]},{tag:'b'}];

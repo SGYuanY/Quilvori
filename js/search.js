@@ -33,6 +33,9 @@
     cachedLibrary = undefined;
     searchIndex = undefined;
   }
+  function fieldValue(kind,item,field) {
+    return kind==='chatBlock' && field==='identifier'?String(item.identifier):item[field];
+  }
   function buildIndex(library) {
     const names = [], fields = [];
     function indexItem(kind, item, parent) {
@@ -40,7 +43,7 @@
       if(id==null)return;
       const type = types[kind];
       for (const [field, label] of Object.entries(type.fields)) {
-        const value=kind==='chatBlock' && field==='identifier'?String(id):item[field];
+        const value=fieldValue(kind,item,field);
         const values=Array.isArray(value)?value:[value];
         values.forEach((text, index) => {
           if (typeof text !== 'string' || !text.trim()) return;
@@ -106,8 +109,9 @@
       root.TAStore.byId(owner?.[type.collection],target.id);
     if(!item)return null;
     const resolved={...target,id:block?item.identifier:item.id,...(type.parent?{parentId:owner.id}:{})};
-    if(block && target.field==='content')resolved.source=item.content;
-    if(target.field==='alternate_greetings')resolved.source=item.alternate_greetings?.[target.index ?? 0];
+    const value=fieldValue(target.kind,item,target.field);
+    const source=Array.isArray(value)?value[target.index ?? 0]:value;
+    if(typeof source==='string')resolved.source=source;
     return resolved;
   }
   function href(target) {
