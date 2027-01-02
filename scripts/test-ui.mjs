@@ -132,7 +132,9 @@ export function uiRuns(args) {
   const selected=[];
   let shard;
   for(let i=args[0]==='--'?1:0;i<args.length;i++){
-    const arg=args[i];
+    // The delivery checklist uses the script stem. Keep the existing phase
+    // name for full runs, shards and callers that select it explicitly.
+    const arg=args[i]==='story-turn'?'story-turn-records':args[i];
     if(arg===reduced)continue;
     if(arg!=='--shard' && !arg.startsWith('--shard=')){selected.push(arg);continue;}
     if(shard)throw new Error('Duplicate --shard');

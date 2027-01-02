@@ -4,9 +4,19 @@ import test from 'node:test';
 import vm from 'node:vm';
 import {unzipSync} from 'fflate';
 import storyFiles from '../electron/story-files.js';
+import {uiRuns} from '../scripts/test-ui.mjs';
 
 const read=file=>readFileSync(new URL('../'+file,import.meta.url),'utf8').replaceAll('\r\n','\n');
 const languages=['zh','en','ja','ru','ko','th'];
+test('the delivery checklist selects each registered UI phase exactly once',()=>{
+  const turn=[['story-turn-records','story-turn-ui.cjs']];
+  assert.deepEqual(uiRuns(['story-turn']),turn);
+  assert.deepEqual(uiRuns(['story-turn-records','story-turn']),turn);
+  assert.deepEqual(uiRuns(['v1165-p11-delivery','story-turn']),[
+    ['v1165-p11-delivery','../scripts/ui/v1165-p11-delivery-ui.cjs'],...turn,
+  ]);
+});
+
 test('the installer and downloadable Companion ZIP ship identical allowlisted files at the legacy path',async()=>{
   const manifest=JSON.parse(read('extensions/quilvori-story/manifest.json'));
   assert.equal(manifest.display_name,'Quilvori Companion');
