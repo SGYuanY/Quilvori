@@ -64,6 +64,30 @@ test('surface-craft.css delivers 5-layer optical craft, honors imported themes a
   assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
 });
 
+test('legacy overlays share optical layers, disabled contrast and motion guards outside imported rooms', () => {
+  const css=read('css/surface-craft.css');
+  const surfaces=css.slice(css.indexOf('body.room-theme:not(.st-imported-theme) #modal-root .modal:not('),
+    css.indexOf('/* A disabled control'));
+  const disabled=css.slice(css.indexOf('/* A disabled control'),css.indexOf('/* image-studio.css owns motion'));
+  for (const selector of ['.modal:not([data-copilot-drawer]):not([data-message-center])','.ws-command','.workspace-peek',
+    'dialog.image-studio','dialog.is-review','dialog#st-sync','dialog.qv-message-center','.publication-dialog',
+    '.authoring-presets','.world-blueprint','.bp-confirm','.vision-tool','.qc-card-dialog','.extract-dialog','.resource-dialog']) {
+    assert.ok(surfaces.split('{')[0].includes(selector),selector+' material');
+    assert.ok(disabled.split('{')[0].includes(selector),selector+' disabled controls');
+  }
+  assert.match(surfaces,/background-image:\s*var\(--qv-panel-layers\)/);
+  assert.match(surfaces,/backdrop-filter:\s*var\(--qv-panel-frost\)/);
+  for (const token of ['tint','rim','shadow']) assert.ok(surfaces.includes('var(--qv-panel-'+token+')'));
+  assert.match(css,/\.modal\.ws-settings\s*\{[^}]*--ink:\s*inherit/);
+  assert.match(css,/\.image-studio, .is-review, #st-sync,[^{}]*::backdrop\s*\{[^}]*backdrop-filter:/);
+  assert.match(disabled,/:not\(\.st-imported-theme\)[^{]*#rx-body, #rx-side, \.rx-tool/);
+  assert.match(disabled,/:disabled\s*\{[^}]*opacity: 1;[^}]*var\(--ink\) 72%[^}]*border: 1px dashed[^}]*cursor: not-allowed/);
+  assert.match(disabled,/input\[type="checkbox"\]:disabled[\s\S]*label:has\(> input:disabled\)/);
+  for (const guard of ['html[data-motion="off"]','@media (prefers-reduced-motion: reduce)']) {
+    assert.match(css.slice(css.lastIndexOf(guard)),/#st-sync[^{}]*\.rx-tool[^}]*animation: none !important/);
+  }
+});
+
 test('surface-craft.css fixes light-scheme tinted legibility, frosted dialog headers, session input padding, and mode-tab specificity', async () => {
   const css = read('css/surface-craft.css');
   const roomThemeMod = await import('../js/room-theme.js');

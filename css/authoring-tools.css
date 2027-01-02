@@ -158,6 +158,8 @@
   .publication-dialog {max-height:94dvh;}
 }
 
+.extract-dialog > header h2 {flex:1 1 12rem;min-width:0;overflow-wrap:anywhere;}
+body.room-theme dialog.extract-dialog .btn {max-width:100%;height:auto;white-space:normal;overflow-wrap:anywhere;}
 .extract-dialog .extract-input {margin:1rem 0;padding:.8rem;}
 .extract-dialog [hidden] {display:none !important;}
 .extract-dialog [data-x="review"] {margin-block:1rem;}

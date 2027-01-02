@@ -153,6 +153,7 @@
   }
 
   function open({mode='asset',targetId,opener,worldBookId,themeDraft,onAdopt,prompt=''}={}) {
+    if (current?.task.restore()) return;
     current?.close();
     const ui=root.TAUI, store=root.TAStore, {esc,t}=ui;
     const providers=root.TAImageProviders, client=root.TAImageClient, gallery=root.TAImageGallery, craft=root.TAImagePromptCraft;
@@ -188,6 +189,7 @@
       <header class="is-heading">
         <span class="is-mark">${icon('themes')}</span>
         <div><h2 id="image-studio-title">${label('AI 绘卷工坊')}</h2><p>${label(title)}${work || themeDraft?` · <b data-no-translate>${esc((work || themeDraft).name)}</b>`:''}</p></div>
+        ${button('minimize','收起到后台','btn-small')}
         ${button('close','关闭','btn-small','close')}
       </header>
       <div class="is-scroll" data-is="body">
@@ -323,68 +325,96 @@
     const value=key=>get(key).value.trim(), set=(key,v)=>{get(key).value=v??'';};
     const show=(key,visible)=>{(get(key).closest('label') || get(key)).hidden=!visible;};
     const status=(text='',tone='')=>{get('status').textContent=text; get('status').dataset.tone=tone;};
-    let profile, controller, selected, dismiss, working=false, pickedDraft;
+    let profile, controller, selected, dismiss, working=false, pickedDraft, promptReady=false, saving=false;
     let references=[], latest=new Set(), temporary=[];
     const mounted=()=>dialog.open && dialog.isConnected;
+    const task=root.TABgTaskTray.panel({dialog,opener,button:get('minimize'),label:'AI 绘卷工坊',route,
+      target:route===(character?'characters':'lore')?original:null,
+      detail:()=>get('status').textContent,close,guard:unchanged,
+      onOpen(){
+        warnIfStale();
+        (controller?get('stop'):selected?get('zoom'):get('prompt')).focus();
+      }});
+    const alive=()=>dialog.isConnected && (dialog.open || task.hidden) && owner===identity();
     function live() {
-      if (!mounted() || owner!==identity()) fail('library-changed');
+      if (!alive()) fail('library-changed');
       controller?.signal.throwIfAborted();
+    }
+    function unchanged() {
+      if (!alive()) return false;
+      if (!kind) return !wallpaper || !scene || store.sameValue(store.byId(ui.state.lib.worldBooks,scene.id),scene);
+      return store.sameValue(store.byId(ui.state.lib[kind],original.id),original) &&
+        store.byId(ui.state.lib.assets,oldId)?.dataUrl===oldImage;
+    }
+    function warnIfStale() {
+      const text=get('status').textContent, warning=t('sync.staleWork');
+      if (!task.valid() && !text.includes(warning)) status([text,warning].filter(Boolean).join(' '),'warning');
     }
     function currentTarget() {
       live();
-      const target=store.byId(ui.state.lib[kind],original.id);
-      if (ui.state.route!==route || !(selectedId()===selection || store.sameId(selectedId(),selection)) ||
-          !store.sameValue(target,original) ||
-          store.byId(ui.state.lib.assets,oldId)?.dataUrl!==oldImage) fail('sync.staleWork');
-      return target;
+      const expected=task.restoredId ?? selection;
+      if (!task.valid() || !task.hidden && (ui.state.route!==route ||
+          store.idKey(selectedId())!==store.idKey(expected))) fail('sync.staleWork');
+      return store.byId(ui.state.lib[kind],original.id);
     }
     function close() {
+      if (current?.dialog!==dialog) return;
+      current=null; task.dispose();
       controller?.abort(); dismiss?.();
       if (dialog.open) dialog.close();
-      if (current?.dialog!==dialog) return;
-      current=null; consent.close();
+      consent.close();
       references=[];temporary=[];latest.clear();selected=null;
       for (const key of Object.keys(secrets)) set(key,'');
       dialog.remove();
-      (opener?.isConnected?opener:entry())?.focus({preventScroll:true});
+      if (!task.hidden) (opener?.isConnected?opener:entry())?.focus({preventScroll:true});
     }
     function updateGenerate() {
       get('generate').disabled=working || get('ref-note').dataset.code==='unsupported-reference';
+    }
+    function minimizeState() {
+      task.sync(controller,promptReady || !!selected && latest.size>0,!!dismiss || working && !controller);
     }
     function lock(busy,cancellable=false) {
       working=busy; get('body').inert=busy;
       updateGenerate();
       get('stop').disabled=!cancellable; get('close').disabled=busy && !cancellable;
       dialog.setAttribute('aria-busy',String(busy));
+      minimizeState();
     }
     async function run(action,progress='',cancellable=false) {
       if (working || dismiss || !mounted()) return;
       const focus=document.activeElement;
+      if (cancellable) task.reset();
       controller=cancellable?new AbortController():null;
       lock(true,cancellable); status(progress?t(progress):'');
       if (controller) get('stop').focus({preventScroll:true});
       try {
         live(); await action(controller?.signal);
+        if (cancellable && alive()) {
+          warnIfStale();
+          task.finish(get('status').textContent);
+        }
       } catch (err) {
-        if (!mounted()) return;
+        if (!alive()) return;
         const code=typeof err?.code==='string'?err.code:
           controller?.signal.aborted || err?.name==='AbortError'?'cancelled':String(err?.message || '');
         if (code==='connection-changed') consent.changed();
         if (code==='profile-changed') {
           await client.refresh();
-          if (!mounted()) return;
+          if (!alive()) return;
           loadProfile(client.active());
         }
         const message=code==='profile-changed'?(client.locked()?errors['credential-unavailable']:'生图配置已刷新，请核对后重试。'):errorKey(code);
         status(t(message),
           code==='cancelled'?'':code==='connection-changed'?'warning':'error');
+        if (cancellable) task.fail(get('status').textContent);
         if (/invalid-(url|header|key|service-account|vertex|workflow)|no-model|auth-failed|profile-/.test(code)) {
           get('config').open=true; get('body').scrollTop=0;
         }
       } finally {
-        controller=null;
+        controller=null; saving=false;
+        if (alive()) lock(false);
         if (mounted()) {
-          lock(false);
           if (focus?.isConnected && dialog.contains(focus) && !focus.closest('[hidden]')) focus.focus({preventScroll:true});
           if (!dialog.contains(document.activeElement)) get('close').focus({preventScroll:true});
         }
@@ -412,11 +442,11 @@
         }
         const focus=document.activeElement;
         const finish=accepted=>{
-          dismiss=null; box.close(); box.remove();
+          dismiss=null; box.close(); box.remove(); minimizeState();
           if (focus?.isConnected) focus.focus({preventScroll:true});
           resolve(accepted);
         };
-        dismiss=()=>finish(false);
+        dismiss=()=>finish(false); minimizeState();
         box.oncancel=event=>{event.preventDefault(); finish(false);};
         box.querySelector('[data-is="back"]').onclick=dismiss;
         if (!zoom) box.querySelector('[data-is="confirm"]').onclick=()=>finish(true);
@@ -667,7 +697,9 @@
         entries:scene?chosen('entry').map(id=>store.byId(scene.entries,id)):[],
         style:value('style'),signal,expectedConnection,credentials,
       });
-      live(); verifySource();
+      live();
+      if (!task.active) verifySource();
+      promptReady=true;
       const suffix=wallpaper?(value('style')==='tags'?', ':' ')+t('宽幅构图，环境光影，层次分明，为聊天气泡留出简洁的背景。'):'';
       set('prompt',result.prompt+suffix); set('negativePrompt',result.negativePrompt);
       status(t(result.source==='local'?'已在本机拼装提示词，可继续修改。':'提示词已提炼，可继续修改。'),'ok');
@@ -792,6 +824,7 @@
     function renderGallery(rows,id,unavailable=false) {
       live();
       const drafts=[...rows,...temporary].filter(row=>raster(row.dataUrl));
+      latest=new Set(drafts.filter(row=>latest.has(row.id)).map(row=>row.id));
       const grid=get('gallery');
       grid.replaceChildren(); grid.hidden=!drafts.length;
       get('clear').disabled=!drafts.length; get('empty').hidden=!!drafts.length;
@@ -820,7 +853,8 @@
     async function deliver(images,credentials,partial,total) {
       // A stopped serial request can still have fully decoded earlier frames.
       // The save itself is a separate, non-cancellable step.
-      controller=null; live(); lock(true); status(t('正在保存草稿…'));
+      saving=true; controller=null; live(); lock(true); status(t('正在保存草稿…'));
+      task.update(get('status').textContent);
       await client.assertLibrary(owner); live(); client.assertResults(images);
       let next=[],rows=[],readFailed=false,problem;
       try { next=await gallery.add(images,credentials); }
@@ -877,7 +911,7 @@
       }
       await deliver(images,credentials,partial,params.count);
     },'正在生成图片…',true);
-    get('stop').onclick=()=>{controller?.abort(); get('stop').disabled=true;};
+    get('stop').onclick=()=>{task.reset(); controller?.abort(); get('stop').disabled=true; minimizeState();};
     get('clear').onclick=()=>run(async()=>{
       if (!await review('清空所有生图草稿，包括固定的图片？',[],'',true)) return;
       live(); await gallery.clear(); temporary=[]; latest.clear(); await paintGallery();
@@ -958,6 +992,7 @@
         cover?original.name:t(assetKinds[type]);
       if (!await review(title,preview,detail,false,false,wallpaper?prepared:null)) return;
       const item=await checkedDraft(choice), lib=ui.state.lib;
+      if (!task.valid()) fail('sync.staleWork');
       if (wallpaper) {
         if (!onAdopt || await onAdopt(prepared)===false) fail('wallpaper-stale');
         close(); return;
@@ -994,7 +1029,7 @@
       event.preventDefault();
       if (!working || !get('stop').disabled) close();
     };
-    dialog.onclose=close;
+    dialog.onclose=()=>{if (!task.hidden && !dialog.open) close();};
     dialog.onkeydown=event=>{
       event.stopPropagation();
       if (event.key!=='Tab') return;
@@ -1004,7 +1039,7 @@
         event.preventDefault(); (event.shiftKey?stops.at(-1):stops[0]).focus();
       }
     };
-    current={dialog,close}; document.body.append(dialog); dialog.showModal();
+    current={dialog,close,task,running:()=>!!controller || saving}; document.body.append(dialog); dialog.showModal();
     return run(async()=>{
       await Promise.all([client.refresh(),root.NIJANModel.ready]); live();
       consent.ready();
@@ -1016,5 +1051,5 @@
     });
 
   }
-  root.TAImageStudioPanel={open,close:()=>current?.close(),saved,errorKey,sourceConsent,metrics};
+  root.TAImageStudioPanel={open,running:()=>!!current?.running(),close:()=>current?.close(),saved,errorKey,sourceConsent,metrics};
 })(globalThis);

@@ -484,6 +484,8 @@
         root.TAStatusBuilderPanel?.clear?.();root.TACanonLintPanel?.clear?.();
         root.TAImageStudioPanel?.close?.();
         root.TAImageExpressionPanel?.close?.();
+        root.TAExtractPanel?.close?.();
+        root.TAVisionCardPanel?.close?.();
         root.TAThemeWorkshop?.reset();
         document.querySelector?.('dialog[data-image-crop][open]')?.close();
         // Cancel old work synchronously. Never hold the committed library or

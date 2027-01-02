@@ -61,6 +61,7 @@
     open.lastChild.textContent=task.detail;
     open.lastChild.hidden=!task.detail;
     close.textContent=tr(task.status==='running'?'取消':'关闭');
+    close.disabled=task.status==='running' && !!task.canCancel && !task.canCancel();
     close.setAttribute('aria-label',tr(task.status==='running'?'bgTask.cancel':'bgTask.close',{name:task.label}));
     resize();
   }
@@ -71,7 +72,7 @@
     }
   }
   function minimize(task){
-    if(!current(task) || task.minimized)return;
+    if(!current(task) || task.minimized || (task.canHide && !task.canHide()))return;
     task.minimized=true;
     try{task.onHide?.();}finally{paint(task);}
   }
@@ -97,17 +98,18 @@
       return check?.ok===false && check.reason ? {ok:false,reason:check.reason} : stale();
     }catch{return stale();}
   }
-  function remove(task){
+  function remove(task,release=false){
     if(!current(task))return;
     tasks.delete(task.id);
     task.controller.signal.removeEventListener('abort',task.abort);
     dismissToast(task);
     paint(task);
+    if(release)return;
     try{
       if(task.status==='running'){
         task.controller.abort();
         task.onCancel?.();
-      }
+      }else task.onDismiss?.();
     }finally{
       if(!task.minimized)task.onHide?.();
     }
@@ -143,14 +145,107 @@
       },
       minimize:()=>minimize(task),restore:()=>restore(task),verifyTarget:()=>verifyTarget(task),
       finish:detail=>settle(task,'ready',detail),fail:detail=>settle(task,'error',detail),
-      cancel:()=>remove(task),dismiss:()=>remove(task)};
+      cancel:()=>remove(task),dismiss:()=>remove(task),release:()=>remove(task,true)};
   }
   function each(action){
     for(const task of [...tasks.values()]){
       try{action(task);}catch{/* One panel must not block navigation or other panels' cleanup. */}
     }
   }
-  root.TABgTaskTray=Object.freeze({register,running:()=>[...tasks.values()].some(task=>task.status==='running'),
+  // A native dialog must leave the top layer to release the rest of the page.
+  // Keep it mounted, including an optional workshop that opened this child.
+  const panels=new WeakMap();
+  function panel({dialog,opener,button,label,route,target,guard,close,onOpen,detail}){
+    const parent=panels.get(opener?.closest?.('dialog'));
+    let handle,controller,minimized=false,child,restoredId;
+    function selectTarget(){
+      const ui=root.TAUI, {state}=ui, character=route==='characters';
+      if(!target || !character && route!=='lore')return;
+      const work=root.TAStore.byId(state.lib[character?'characters':'worldBooks'],target.id);
+      if(!work)return;
+      restoredId=work.id;
+      const key=character?'character':'book';
+      if(root.TAStore.sameId(state.sel[key],work.id) && (!character || state.cardView==='edit'))return;
+      state.sel[key]=work.id;
+      if(character)state.cardView='edit';
+      ui.renderStage();
+    }
+    function hide(){
+      if(!dialog.open)return;
+      minimized=true;
+      dialog.close();
+      parent?.suspend(api);
+    }
+    function show(){
+      if(!dialog.isConnected)return;
+      parent?.resume(api);
+      selectTarget();
+      minimized=false;
+      dialog.showModal();
+      onOpen();
+    }
+    function reset(){
+      // Stop and retry keep the sheet and any previously decoded frames.
+      handle?.release();
+      handle=null;
+    }
+    const available=()=>dialog.open && !button.disabled && !button.hidden;
+    button.onclick=()=>{
+      if(!available())return;
+      if(!handle){
+        handle=register({label:tr(label),route,controller,guard,detail:detail(),
+          canHide:available,canCancel:()=>!!controller,onHide:hide,onOpen:show,onCancel:close,onDismiss:close});
+        if(!controller)handle.finish(detail());
+      }
+      handle.minimize();
+    };
+    const api={
+      get hidden(){return minimized || !!child;},
+      get active(){return !!handle;},
+      get restoredId(){return restoredId;},
+      restore(){
+        if(child)return child.restore();
+        if(!minimized)return false;
+        handle.restore();
+        return true;
+      },
+      suspend(nested){
+        if(!dialog.open)return;
+        child=nested;
+        dialog.close();
+        parent?.suspend(api);
+      },
+      resume(nested){
+        if(child!==nested || !dialog.isConnected)return;
+        parent?.resume(api);
+        child=null;
+        selectTarget();
+        dialog.showModal();
+      },
+      sync(request,ready,blocked=false){
+        controller=request;
+        button.hidden=!controller && !ready;
+        button.disabled=blocked || button.hidden || !!controller?.signal.aborted;
+      },
+      update:message=>handle?.update(message),
+      finish:message=>handle?.finish(message),
+      fail:message=>handle?.fail(message),
+      valid(){
+        try{return handle?handle.verifyTarget().ok:guard();}
+        catch{return false;}
+      },
+      reset,
+      dispose(){
+        reset();
+        panels.delete(dialog);
+        if(minimized)parent?.drop(api);
+      },
+      drop(nested){if(child===nested)close();},
+    };
+    panels.set(dialog,api);
+    return api;
+  }
+  root.TABgTaskTray=Object.freeze({register,panel,running:()=>[...tasks.values()].some(task=>task.status==='running'),
     restore:id=>tasks.has(String(id)) && restore(tasks.get(String(id))),verifyTarget:id=>verifyTarget(tasks.get(String(id))),
     hideForNavigation:()=>each(minimize),clear:()=>each(remove)});
 })(globalThis);

@@ -12,6 +12,7 @@ export function uiRuns(args) {
     'v1165-p11-ia-loop':'../scripts/ui/v1165-p11-ia-loop-ui.cjs',
     'v1165-p11-delivery':'../scripts/ui/v1165-p11-delivery-ui.cjs',
     'v1165-p12-infra-greetings':'../scripts/ui/v1165-p12-infra-greetings-ui.cjs',
+    'v1165-p12-bg-glass':'../scripts/ui/v1165-p12-bg-glass-ui.cjs',
     'v1165-chat-presets':'v1165-chat-presets-ui.cjs',
     'v1165-chat-preset-ai':'v1165-chat-preset-ai-ui.cjs',
     'v1165-chat-preset-ab':'v1165-chat-preset-ab-ui.cjs',

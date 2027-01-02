@@ -76,6 +76,9 @@ dialog.image-studio :is(button,.btn) {
   border-bottom:1px solid var(--line);
   background:linear-gradient(115deg,var(--accent-soft),transparent 68%);
 }
+.image-studio .is-heading:has(> :is([data-is="minimize"],[data-ix="minimize"]):not([hidden])) {
+  grid-template-columns:auto minmax(0,1fr) auto auto;
+}
 .image-studio .is-heading::after {
   content:"";
   position:absolute;
@@ -588,6 +591,11 @@ dialog.ix-review > .is-stack {padding:.8rem;border-radius:10px;background:var(--
   dialog.image-studio {width:100vw;height:100dvh;border-radius:0;border:none;}
   .image-studio .is-scroll {scrollbar-gutter:auto;}
   .image-studio .is-heading {gap:.5rem;padding-block:.75rem;}
+  .image-studio .is-heading:has(> :is([data-is="minimize"],[data-ix="minimize"]):not([hidden])) {
+    grid-template-columns:auto minmax(0,1fr) auto;
+    & > div {grid-column:2/-1;}
+    & > :is([data-is="minimize"],[data-ix="minimize"]) {grid-column:1/3;justify-self:end;}
+  }
   .image-studio .is-heading h2 {font-size:1.3em;}
   .image-studio .is-mark {width:36px;height:36px;}
   .image-studio .is-config-body {padding:0 .75rem .75rem;}

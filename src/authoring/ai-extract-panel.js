@@ -49,12 +49,17 @@
     };
   }
 
-  function dialogFor(title, opener, formMarkup) {
+  const sessions=new Map();
+  function dialogFor(title, opener, formMarkup, target) {
+    if (sessions.get(title)?.restore()) return;
+    sessions.get(title)?.close();
     const ui=root.TAUI, model=root.NIJANModel, {t}=ui;
     const dialog=document.createElement('dialog');
     dialog.className='publication-dialog extract-dialog';
-    dialog.setAttribute('aria-labelledby','extract-title');
-    dialog.innerHTML=`<header><h2 id="extract-title">${label(title)}</h2>
+    const heading='extract-'+root.crypto.randomUUID();
+    dialog.setAttribute('aria-labelledby',heading);
+    dialog.innerHTML=`<header><h2 id="${heading}">${label(title)}</h2>
+      <button class="btn" type="button" data-x="minimize">${label('收起到后台')}</button>
       <button class="btn" type="button" data-x="close">${label('关闭')}</button></header>
       <fieldset class="extract-input studio-stack" data-x="form">${formMarkup}</fieldset>
       <p data-x="hint" class="help" aria-live="polite"></p>
@@ -70,6 +75,25 @@
     document.body.append(dialog);
     const get=key=>dialog.querySelector('[data-x="'+key+'"]');
     let hooks, controller, readSelection, saving=false, inSettings=false;
+    const owner=root.TALibraryDB.identity(), route=ui.state.route;
+    const alive=()=>dialog.isConnected && (dialog.open || task.hidden) && root.TALibraryDB.identity()===owner;
+    const task=root.TABgTaskTray.panel({dialog,opener,button:get('minimize'),label:title,route,target,close,
+      detail:()=>get('status').textContent || get('count').textContent,
+      guard(){if (!alive()) return false; hooks.check(); return true;},
+      onOpen(){
+        refresh();
+        if (!task.valid()) get('status').textContent=t('sync.staleWork');
+        get(controller?'stop':readSelection && !get('apply').disabled?'apply':'close').focus();
+      }});
+    function close() {
+      if (!dialog.isConnected) return;
+      sessions.delete(title); task.dispose(); controller?.abort();
+      dialog.close(); dialog.remove();
+      if (task.hidden || document.activeElement!==document.body) return;
+      const fallback=opener?.dataset.act && document.querySelector('#stage [data-act="'+CSS.escape(opener.dataset.act)+'"]');
+      (opener?.isConnected?opener:fallback)?.focus({preventScroll:true});
+    }
+    sessions.set(title,{close,restore:task.restore,running:()=>!!controller || saving});
     function updateSelection() {
       if (!readSelection) return;
       const {fields:patch,entries}=readSelection(), fieldCount=Object.keys(patch).length;
@@ -86,17 +110,18 @@
       get('run').disabled=!!controller || saving || !configured || !!error;
       get('stop').hidden=!controller;
       get('close').disabled=saving;
+      task.sync(controller,!!readSelection,saving);
       get('review').inert=saving;
       get('review').hidden=get('apply').hidden=!readSelection;
       updateSelection();
     }
     function invalidate() {
-      readSelection=null;
+      task.reset(); readSelection=null;
       get('items').replaceChildren(); get('status').textContent='';
       refresh();
     }
     function report(error) {
-      if (dialog.open) get('status').textContent=t(error.message==='资料库已变化，请重新打开。'?'sync.staleWork':error.message);
+      if (alive()) get('status').textContent=t(error.message==='资料库已变化，请重新打开。'?'sync.staleWork':error.message);
     }
     function start(actions) {
       hooks=actions;
@@ -112,49 +137,51 @@
         inSettings=true;dialog.close();
         ui.openSettings({returnFocus:()=>{
           inSettings=false;
-          if (!opener.isConnected) {dialog.remove();return null;}
+          if (!dialog.isConnected || root.TALibraryDB.identity()!==owner) {close();return null;}
           dialog.showModal();refresh();return get('run').disabled ? get('close') : get('run');
         }});
       };
       get('run').onclick=async()=>{
-        if (saving || controller || hooks.problem() || !model.configured()) return;
+        if (!dialog.open || saving || controller || hooks.problem() || !model.configured()) return;
         invalidate();
         const request=new AbortController();controller=request;
         refresh();get('status').textContent=t('正在等待模型…');
         try {
-          hooks.check();
+          if (!task.valid()) throw new Error('sync.staleWork');
           const result=await hooks.request(request.signal);
-          if (request.signal.aborted || !dialog.open) return;
-          hooks.check();
-          readSelection=hooks.preview(get('items'),result);get('status').textContent='';
-        } catch (error) { if (!request.signal.aborted) report(error); }
-        finally { controller=null;if (dialog.open) refresh(); }
+          if (request.signal.aborted || !alive()) return;
+          readSelection=hooks.preview(get('items'),result);
+          get('status').textContent=task.valid()?'':t('sync.staleWork');
+          updateSelection();
+          task.finish(get('status').textContent || get('count').textContent);
+        } catch (error) {
+          if (!request.signal.aborted) {report(error);task.fail(get('status').textContent);}
+        } finally {controller=null;if (alive()) refresh();}
       };
       get('stop').onclick=()=>{
-        controller?.abort();get('status').textContent=t('已停止，原稿已保留。');
+        task.reset();controller?.abort();refresh();get('status').textContent=t('已停止，原稿已保留。');
       };
       get('apply').onclick=async()=>{
-        if (!readSelection || saving || controller || get('apply').disabled) return;
+        if (!dialog.open || !readSelection || saving || controller || get('apply').disabled) return;
         saving=true;refresh();
         try {
-          hooks.check();
+          if (!task.valid()) throw new Error('sync.staleWork');
           const selection=readSelection();
           const after=await hooks.commit(selection);
-          dialog.close();after();ui.toast(t('已应用所选内容'),{kind:'success'});
+          if (!alive()) return;
+          close();after();ui.toast(t('已应用所选内容'),{kind:'success'});
         } catch (error) {report(error);}
         finally {saving=false;if (dialog.open) refresh();}
       };
-      get('close').onclick=()=>dialog.close();
+      get('close').onclick=close;
       dialog.oncancel=event=>{if (saving) event.preventDefault();};
-      dialog.onclose=()=>{
-        if (inSettings || dialog.open) return;
-        controller?.abort();dialog.remove();
-        if (opener.isConnected) opener.focus();
-      };
+      dialog.onclose=()=>{if (!task.hidden && !inSettings && !dialog.open) close();};
       dialog.showModal();refresh();
       model.ready.then(()=>{if (dialog.open) refresh();});
     }
     return {dialog,get,start,invalidate,refresh,report};
   }
-  root.TAExtractPanel={dialogFor,fields,label,authored};
+  root.TAExtractPanel={dialogFor,fields,label,authored,
+    running:()=>[...sessions.values()].some(session=>session.running()),
+    close:()=>sessions.forEach(session=>session.close())};
 })(globalThis);

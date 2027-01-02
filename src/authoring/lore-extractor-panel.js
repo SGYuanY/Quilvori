@@ -20,7 +20,8 @@
       <div class="studio-pair">${destination('card','角色卡目标',lib.characters,card,['新建角色卡','合入已有角色卡','本次不拆角色卡'])}
         ${destination('book','世界书目标',lib.worldBooks,book,['新建世界书','追加到已有世界书','本次不拆世界书'])}</div>
       <label class="check" data-x="link-row"><input type="checkbox" data-x="link">${label('将新世界书关联到角色卡')}</label>
-      <label class="field">${label('拆卡偏好（可选）')}<textarea rows="2" data-x="preference" data-no-translate></textarea></label>`);
+      <label class="field">${label('拆卡偏好（可选）')}<textarea rows="2" data-x="preference" data-no-translate></textarea></label>`,origin);
+    if (!panel) return;
     const {get,dialog}=panel, mode=key=>get(key+'-mode').value;
     const table={card:'characters',book:'worldBooks'}, expected={};
     let fileRevision=0, reading=false;
@@ -41,8 +42,9 @@
     linkDefault();
     function check() {
       const current=ui.state.sel[route==='characters'?'character':'book'];
-      if (!opener.isConnected || ui.state.route!==route || route==='characters' && ui.state.cardView==='gallery' ||
-          (origin ? !store.sameId(current,origin.id) : !!ui.state.lib[route==='characters'?'characters':'worldBooks'].length))
+      if (dialog.open && (ui.state.route!==route || route==='characters' && ui.state.cardView==='gallery' ||
+          (origin && !store.sameId(current,origin.id))) ||
+          (!origin && ui.state.lib[route==='characters'?'characters':'worldBooks'].length))
         throw new Error('sync.staleWork');
       for (const key of ['card','book']) if (mode(key)==='existing') {
         if (!expected[key]) throw new Error('sync.staleWork');

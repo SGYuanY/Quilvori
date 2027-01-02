@@ -486,6 +486,8 @@
         root.TAStatusBuilderPanel?.clear?.();root.TACanonLintPanel?.clear?.();
         root.TAImageStudioPanel?.close?.();
         root.TAImageExpressionPanel?.close?.();
+        root.TAExtractPanel?.close?.();
+        root.TAVisionCardPanel?.close?.();
         root.TAThemeWorkshop?.reset();
         document.querySelector?.('dialog[data-image-crop][open]')?.close();
         // Cancel old work synchronously. Never hold the committed library or
@@ -1923,6 +1925,8 @@
       document.getElementById('modal-root')?.flushSettings?.();
       const keys=root.NIJANModel?.credentialStatus();
       let blocked=!!((keys?.pending && !keys.issue) || root.TAThemeWorkshop?.unsaved() || root.TATaskActivity?.pending() ||
+        root.TAImageStudioPanel?.running?.() || root.TAImageExpressionPanel?.running?.() ||
+        root.TAExtractPanel?.running?.() || root.TAVisionCardPanel?.running?.() ||
         root.NIJANStudio?.running() || root.NIJANOrganizePanel?.running() || root.TABgTaskTray?.running());
       const unsavedCase=root.TAContextPanel?.guardCaseUnload?.() || root.TAStoryEditor?.guardUnload?.() ||
         root.TAChatPresetPanel?.unsaved?.();

@@ -1920,80 +1920,43 @@ body.room-theme:not(.st-imported-theme) .folds > .fold.on {
   box-shadow: inset 0 1px 0 var(--sc-ridge-soft), 0 10px 24px -12px rgba(3, 5, 16, 0.36);
 }
 
-/* Keep Settings modal dark-graphite tokens self-contained even over light page schemes */
-body.room-theme:not(.st-imported-theme) .modal.ws-settings {
-  --sc-gold: color-mix(in srgb, var(--qv-edge-mid) 78%, var(--brass, #c8b4da));
-  --sc-gold-hi: color-mix(in srgb, var(--qv-edge-warm) 46%, #ffffff);
-  --sc-ridge: rgba(255, 255, 255, 0.14);
-  --sc-ridge-soft: rgba(255, 255, 255, 0.08);
-  --sc-plate-hi: color-mix(in srgb, var(--paper-2, #272335) 92%, #ffffff 8%);
-  --sc-plate-mid: var(--paper, #1d1a28);
-  --sc-plate-lo: color-mix(in srgb, var(--paper, #1d1a28) 88%, #0b0912 12%);
-  --sc-well: rgba(10, 8, 18, 0.56);
-  --sc-well-deep: rgba(7, 5, 14, 0.72);
-  --sc-dock: rgba(11, 9, 20, 0.72);
-  --sc-dock-deep: rgba(7, 5, 14, 0.88);
-  --sc-sill: #07050e;
-  --sc-btn-shadow: 0 6px 14px rgba(3, 5, 16, 0.28);
-  --sc-btn-shadow-hover: 0 11px 22px color-mix(in srgb, var(--brass) 24%, rgba(3, 5, 16, 0.36));
-  --sc-btn-shadow-sm: 0 4px 10px rgba(3, 5, 16, 0.24);
-  --sc-btn-shadow-sm-hover: 0 8px 16px color-mix(in srgb, var(--brass) 20%, rgba(3, 5, 16, 0.32));
-  --sc-btn-inset-lo: rgba(0, 0, 0, 0.16);
-  --sc-shadow-well: inset 0 3px 10px rgba(0, 0, 0, 0.44), inset 0 -1px 0 rgba(255, 255, 255, 0.07);
-  --sc-shadow-dock: inset 0 8px 18px -12px rgba(0, 0, 0, 0.56), inset 0 1px 0 color-mix(in srgb, var(--qv-edge-warm) 16%, rgba(255, 255, 255, 0.09));
-  --sc-mat-outer: rgba(8, 6, 16, 0.36);
-  --sc-mat-line: color-mix(in srgb, var(--sc-gold) 15%, transparent);
-  --sc-lattice-a: color-mix(in srgb, var(--qv-edge-mid) 3.5%, transparent);
-  --sc-chev-url: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNCIgaGVpZ2h0PSIxNCIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJub25lIiBzdHJva2U9IiNlOGUyZjgiIHN0cm9rZS13aWR0aD0iMi4yIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPjxwYXRoIGQ9Ik02IDlsNiA2IDYtNiIvPjwvc3ZnPg==");
+/* Settings had its own dark palette. Keep the type and controls on the
+   same room palette as the translucent surface, including in light rooms. */
+body.room-theme:not(.st-imported-theme) #modal-root .modal.ws-settings {
+  --bg: inherit;
+  --paper: inherit;
+  --paper-2: inherit;
+  --control-bg: inherit;
+  --ink: inherit;
+  --foam: inherit;
+  --ink-soft: inherit;
+  --muted: inherit;
+  --line: inherit;
+  --accent-soft: inherit;
+  --accent-line: inherit;
 }
 
-/* 4B. Native <dialog> & Overlay Modals — Frosted Archival Plate + Sculpted Footer
-       (Deliberately excludes [data-copilot-drawer], [data-message-center], and dialog.image-studio animation) */
-body.room-theme:not(.st-imported-theme) dialog:is(
-  .publication-dialog,
-  .authoring-presets,
-  .world-blueprint,
-  .bp-confirm,
-  .vision-tool,
-  .qc-card-dialog,
-  .extract-dialog,
-  .cp-dialog
-),
-body.room-theme:not(.st-imported-theme) .modal:not([data-copilot-drawer]):not([data-message-center]) {
-  background-color: var(--paper);
-  background-image:
-    linear-gradient(
-      142deg,
-      rgba(255, 255, 255, 0.072) 0%,
-      transparent 34%,
-      transparent 68%,
-      color-mix(in srgb, var(--sc-gold) 8%, transparent) 100%
-    ),
-    radial-gradient(360px circle at 12% 0%, color-mix(in srgb, var(--brass, #7da6ff) 18%, transparent), transparent 64%),
-    radial-gradient(300px circle at 92% 98%, color-mix(in srgb, var(--sc-gold) 13%, transparent), transparent 66%),
-    repeating-linear-gradient(45deg, var(--sc-lattice-a) 0 1px, transparent 1px 19px),
-    linear-gradient(164deg, var(--sc-plate-hi), var(--sc-plate-mid) 56%, var(--sc-plate-lo));
-  border: 1px solid color-mix(in srgb, var(--sc-gold) 34%, var(--line));
-  box-shadow:
-    inset 0 1px 0 var(--sc-ridge),
-    0 28px 80px -12px rgba(3, 5, 16, 0.64);
-  backdrop-filter: blur(18px);
+body.room-theme:not(.st-imported-theme) :is(
+  .ws-settings-tabs > button, dialog.qv-message-center .qv-message-filters button,
+  dialog.resource-dialog .resource-detail-actions .btn
+) {
+  min-width: 0;
+  height: auto;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
-body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) dialog:is(
-  .publication-dialog,
-  .authoring-presets,
-  .world-blueprint,
-  .bp-confirm,
-  .vision-tool,
-  .qc-card-dialog,
-  .extract-dialog,
-  .cp-dialog
-),
-body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) .modal:not([data-copilot-drawer]):not([data-message-center]):not(.ws-settings) {
-  box-shadow:
-    inset 0 1px 0 #ffffff,
-    0 24px 64px -14px color-mix(in srgb, var(--brass, #6d47c2) 22%, rgba(36, 28, 64, 0.24));
+body.room-theme:not(.st-imported-theme) :is(.ws-command-result b, .workspace-peek .ws-peek-content) {
+  color: var(--ink);
+}
+body.room-theme:not(.st-imported-theme) :is(
+  .ws-command-result small, .ws-command-label, .ws-command > footer, .ws-command-empty,
+  .workspace-peek .ws-address, .workspace-peek .ws-peek-meta
+) {
+  color: var(--ink-soft);
+}
+body.room-theme:not(.st-imported-theme) :is(.ws-command, .workspace-peek) > footer {
+  flex-wrap: wrap;
 }
 
 body.room-theme:not(.st-imported-theme) dialog:is(
@@ -2004,6 +1967,7 @@ body.room-theme:not(.st-imported-theme) dialog:is(
   .vision-tool,
   .qc-card-dialog,
   .extract-dialog,
+  .resource-dialog, .qv-message-center, .image-studio, .is-review, #st-sync,
   .cp-dialog
 )::backdrop {
   background: radial-gradient(circle at 50% 42%, color-mix(in srgb, var(--lacquer, #0b0e1a) 58%, transparent), rgba(4, 6, 16, 0.78));
@@ -2018,6 +1982,7 @@ body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) dialog:is(
   .vision-tool,
   .qc-card-dialog,
   .extract-dialog,
+  .resource-dialog, .qv-message-center, .image-studio, .is-review, #st-sync,
   .cp-dialog
 )::backdrop {
   background: radial-gradient(circle at 50% 42%, rgba(36, 30, 52, 0.24), rgba(24, 20, 38, 0.48));
@@ -3077,6 +3042,16 @@ body.room-theme[data-page-scheme="light"] {
   --qv-panel-shadow: 0 22px 65px -16px rgba(51, 37, 92, .32);
 }
 body.room-theme.st-imported-theme { --qv-panel-tint: var(--paper); }
+body.room-theme:not(.st-imported-theme) #modal-root .modal:not([data-copilot-drawer]):not([data-message-center]),
+body.room-theme:not(.st-imported-theme) :is(.ws-command, .workspace-peek),
+body.room-theme:not(.st-imported-theme) dialog.image-studio,
+body.room-theme:not(.st-imported-theme) dialog.is-review,
+body.room-theme:not(.st-imported-theme) dialog#st-sync,
+body.room-theme:not(.st-imported-theme) dialog.qv-message-center,
+body.room-theme:not(.st-imported-theme) dialog:is(
+  .publication-dialog, .authoring-presets, .world-blueprint, .bp-confirm,
+  .vision-tool, .qc-card-dialog, .extract-dialog, .resource-dialog
+),
 body.room-theme .qv-glass-panel,
 body.room-theme dialog.cp-dialog.qv-glass-panel {
   color: var(--ink);
@@ -3088,40 +3063,71 @@ body.room-theme dialog.cp-dialog.qv-glass-panel {
   box-shadow: inset 0 1px var(--qv-glass-top, transparent), inset 1px 0 var(--qv-glass-left, transparent),
     inset 0 -1px var(--qv-glass-bot, transparent), var(--qv-panel-shadow);
 }
+body.room-theme:not(.st-imported-theme) :is(dialog.image-studio, dialog.is-review, dialog#st-sync) > :is(header, footer),
+body.room-theme:not(.st-imported-theme) #modal-root .ws-settings > :is(.ws-settings-head, .ws-settings-footer),
 body.room-theme .qv-glass-panel > .cp-header {
   background: color-mix(in srgb, var(--qv-panel-tint) 88%, transparent);
   backdrop-filter: var(--qv-panel-frost);
 }
-body.room-theme[data-page-scheme] :is(.qv-glass-panel, .cp-native) button.btn.btn-primary:disabled,
-body.room-theme :is(.qv-glass-panel, .cp-native) :is(button.btn, input, textarea, select):disabled {
-  opacity: 1;
-  filter: none;
-  color: color-mix(in srgb, var(--ink) 72%, var(--paper));
-  background: color-mix(in srgb, var(--ink) 6%, var(--qv-panel-tint));
-  border: 1px dashed color-mix(in srgb, var(--ink) 36%, var(--paper));
-  box-shadow: none;
-  text-shadow: none;
-  cursor: not-allowed;
+/* The light room's tinted ink needs more weight for 4.5:1 on pale controls. */
+body.room-theme[data-page-scheme="light"]:not(.st-imported-theme) {
+  --qv-disabled-ink: color-mix(in srgb, var(--ink) 84%, var(--paper));
 }
-body.room-theme :is(.qv-glass-panel, .cp-native) input[type="checkbox"]:disabled {
-  outline: 1px dashed currentColor;
-  outline-offset: 2px;
-  accent-color: var(--ink-soft);
+/* A disabled control should stay legible even inside a disabled fieldset. */
+body.room-theme:not(.st-imported-theme) :is(
+  .modal:not([data-copilot-drawer]):not([data-message-center]), .ws-command, .workspace-peek,
+  dialog.image-studio, dialog.is-review, dialog#st-sync, dialog.qv-message-center,
+  dialog.publication-dialog, dialog.authoring-presets, dialog.world-blueprint, dialog.bp-confirm,
+  dialog.vision-tool, dialog.qc-card-dialog, dialog.extract-dialog, dialog.resource-dialog,
+  #rx-body, #rx-side, .rx-tool
+),
+body.room-theme :is(.qv-glass-panel, .cp-native) {
+  & :is(button, input, textarea, select):disabled {
+    opacity: 1;
+    filter: none;
+    color: var(--qv-disabled-ink, color-mix(in srgb, var(--ink) 72%, var(--paper)));
+    background: color-mix(in srgb, var(--ink) 6%, var(--qv-panel-tint));
+    border: 1px dashed color-mix(in srgb, var(--ink) 36%, var(--paper));
+    box-shadow: none;
+    text-shadow: none;
+    cursor: not-allowed;
+    -webkit-text-fill-color: currentColor;
+  }
+  & input[type="checkbox"]:disabled {
+    outline: 1px dashed currentColor;
+    outline-offset: 2px;
+    accent-color: var(--ink-soft);
+  }
+  & label:has(> input:disabled) {
+    color: var(--qv-disabled-ink, color-mix(in srgb, var(--ink) 76%, var(--paper)));
+    opacity: 1;
+    cursor: not-allowed;
+  }
 }
-body.room-theme .qv-glass-panel label:has(> input:disabled) {
-  color: color-mix(in srgb, var(--ink) 76%, var(--paper));
-  opacity: 1;
-}
-html[data-motion="off"] .qv-glass-panel,
-html[data-motion="off"] .qv-glass-panel * {
-  animation: none !important;
-  transition: none !important;
-  scroll-behavior: auto !important;
-}
-@media (prefers-reduced-motion: reduce) {
-  .qv-glass-panel, .qv-glass-panel * {
+/* image-studio.css owns motion for its dialog, reviews and busy sweep. */
+html[data-motion="off"] body.room-theme:not(.st-imported-theme) :is(
+    #modal-root .modal, .ws-command, .workspace-peek, #st-sync, .qv-message-center,
+    .publication-dialog, .authoring-presets, .world-blueprint, .bp-confirm, .vision-tool,
+    .qc-card-dialog, .extract-dialog, .resource-dialog, #rx-body, #rx-side, .rx-tool
+  ),
+html[data-motion="off"] .qv-glass-panel {
+  &, & *, & *::before, & *::after {
     animation: none !important;
     transition: none !important;
     scroll-behavior: auto !important;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  body.room-theme:not(.st-imported-theme) :is(
+    #modal-root .modal, .ws-command, .workspace-peek, #st-sync, .qv-message-center,
+    .publication-dialog, .authoring-presets, .world-blueprint, .bp-confirm, .vision-tool,
+    .qc-card-dialog, .extract-dialog, .resource-dialog, #rx-body, #rx-side, .rx-tool
+  ),
+  .qv-glass-panel {
+    &, & *, & *::before, & *::after {
+      animation: none !important;
+      transition: none !important;
+      scroll-behavior: auto !important;
+    }
   }
 }

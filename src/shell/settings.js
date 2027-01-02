@@ -465,6 +465,8 @@
       document.getElementById('modal-root')?.flushSettings?.();
       const keys=root.NIJANModel?.credentialStatus();
       let blocked=!!((keys?.pending && !keys.issue) || root.TAThemeWorkshop?.unsaved() || root.TATaskActivity?.pending() ||
+        root.TAImageStudioPanel?.running?.() || root.TAImageExpressionPanel?.running?.() ||
+        root.TAExtractPanel?.running?.() || root.TAVisionCardPanel?.running?.() ||
         root.NIJANStudio?.running() || root.NIJANOrganizePanel?.running() || root.TABgTaskTray?.running());
       const unsavedCase=root.TAContextPanel?.guardCaseUnload?.() || root.TAStoryEditor?.guardUnload?.() ||
         root.TAChatPresetPanel?.unsaved?.();

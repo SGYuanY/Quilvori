@@ -3185,7 +3185,7 @@ const TAImageExpressions = (() => {
     ["采样器","Sampler","サンプラー","Сэмплер","샘플러","ตัวสุ่มตัวอย่าง"],
     ["采样步数","Sampling steps","サンプリング回数","Шаги сэмплирования","샘플링 단계","จำนวนขั้นตอนสุ่มตัวอย่าง"],
     ["提示词引导系数","Guidance (CFG)","ガイダンス（CFG）","Сила подсказки (CFG)","가이던스(CFG)","ระดับการชี้นำ (CFG)"],
-    ["随机种子","Seed","シード","Начальное число","시드","ค่าซีด"],
+    ["随机种子","Seed","乱数シード","Зерно генератора","시드","ค่าตั้งต้นสุ่ม"],
     ["每次随机","Random on each run","毎回ランダム","Каждый раз случайно","매번 무작위","สุ่มทุกครั้ง"],
     ["锁定种子","Lock seed","シードを固定","Зафиксировать число","시드 고정","ล็อกค่าซีด"],
     ["提示模型使用透明背景","Request a transparent background","透明背景を指示","Запросить прозрачный фон","투명 배경 요청","ขอพื้นหลังโปร่งใส"],
@@ -3291,7 +3291,7 @@ const TAImageExpressions = (() => {
     ["常用 6 表情","6 essentials","基本の 6 種","6 основных","기본 6종","6 สีหน้าพื้นฐาน"],
     ["情绪扩展 12 表情","12 expanded","拡張 12 種","12 расширенных","확장 12종","ชุดขยาย 12 สีหน้า"],
     ["全部 28 标准表情","All 28 standard expressions","標準 28 種すべて","Все 28 стандартных","표준 28종 전체","สีหน้ามาตรฐานทั้ง 28 แบบ"],
-    ["清空选择","Clear selection","選択を解除","Снять выделение","선택 해제","ล้างการเลือก"],
+    ["清空选择","Clear selection","選択を解除","Снять выбор","선택 해제","ล้างการเลือก"],
     ["移除标签","Remove label","ラベルを削除","Удалить метку","태그 삭제","ลบป้ายกำกับ"],
     ["批量预览与采纳","Review and apply","一括プレビューと採用","Просмотр и применение","일괄 검토 및 적용","ตรวจสอบและนำไปใช้"],
     ["单张微调","Fine-tune","個別調整","Настроить","개별 조정","ปรับเฉพาะภาพ"],
@@ -3505,6 +3505,7 @@ const TAImageExpressions = (() => {
   }
 
   function open({mode='asset',targetId,opener,worldBookId,themeDraft,onAdopt,prompt=''}={}) {
+    if (current?.task.restore()) return;
     current?.close();
     const ui=root.TAUI, store=root.TAStore, {esc,t}=ui;
     const providers=root.TAImageProviders, client=root.TAImageClient, gallery=root.TAImageGallery, craft=root.TAImagePromptCraft;
@@ -3540,6 +3541,7 @@ const TAImageExpressions = (() => {
       <header class="is-heading">
         <span class="is-mark">${icon('themes')}</span>
         <div><h2 id="image-studio-title">${label('AI 绘卷工坊')}</h2><p>${label(title)}${work || themeDraft?` · <b data-no-translate>${esc((work || themeDraft).name)}</b>`:''}</p></div>
+        ${button('minimize','收起到后台','btn-small')}
         ${button('close','关闭','btn-small','close')}
       </header>
       <div class="is-scroll" data-is="body">
@@ -3675,68 +3677,96 @@ const TAImageExpressions = (() => {
     const value=key=>get(key).value.trim(), set=(key,v)=>{get(key).value=v??'';};
     const show=(key,visible)=>{(get(key).closest('label') || get(key)).hidden=!visible;};
     const status=(text='',tone='')=>{get('status').textContent=text; get('status').dataset.tone=tone;};
-    let profile, controller, selected, dismiss, working=false, pickedDraft;
+    let profile, controller, selected, dismiss, working=false, pickedDraft, promptReady=false, saving=false;
     let references=[], latest=new Set(), temporary=[];
     const mounted=()=>dialog.open && dialog.isConnected;
+    const task=root.TABgTaskTray.panel({dialog,opener,button:get('minimize'),label:'AI 绘卷工坊',route,
+      target:route===(character?'characters':'lore')?original:null,
+      detail:()=>get('status').textContent,close,guard:unchanged,
+      onOpen(){
+        warnIfStale();
+        (controller?get('stop'):selected?get('zoom'):get('prompt')).focus();
+      }});
+    const alive=()=>dialog.isConnected && (dialog.open || task.hidden) && owner===identity();
     function live() {
-      if (!mounted() || owner!==identity()) fail('library-changed');
+      if (!alive()) fail('library-changed');
       controller?.signal.throwIfAborted();
+    }
+    function unchanged() {
+      if (!alive()) return false;
+      if (!kind) return !wallpaper || !scene || store.sameValue(store.byId(ui.state.lib.worldBooks,scene.id),scene);
+      return store.sameValue(store.byId(ui.state.lib[kind],original.id),original) &&
+        store.byId(ui.state.lib.assets,oldId)?.dataUrl===oldImage;
+    }
+    function warnIfStale() {
+      const text=get('status').textContent, warning=t('sync.staleWork');
+      if (!task.valid() && !text.includes(warning)) status([text,warning].filter(Boolean).join(' '),'warning');
     }
     function currentTarget() {
       live();
-      const target=store.byId(ui.state.lib[kind],original.id);
-      if (ui.state.route!==route || !(selectedId()===selection || store.sameId(selectedId(),selection)) ||
-          !store.sameValue(target,original) ||
-          store.byId(ui.state.lib.assets,oldId)?.dataUrl!==oldImage) fail('sync.staleWork');
-      return target;
+      const expected=task.restoredId ?? selection;
+      if (!task.valid() || !task.hidden && (ui.state.route!==route ||
+          store.idKey(selectedId())!==store.idKey(expected))) fail('sync.staleWork');
+      return store.byId(ui.state.lib[kind],original.id);
     }
     function close() {
+      if (current?.dialog!==dialog) return;
+      current=null; task.dispose();
       controller?.abort(); dismiss?.();
       if (dialog.open) dialog.close();
-      if (current?.dialog!==dialog) return;
-      current=null; consent.close();
+      consent.close();
       references=[];temporary=[];latest.clear();selected=null;
       for (const key of Object.keys(secrets)) set(key,'');
       dialog.remove();
-      (opener?.isConnected?opener:entry())?.focus({preventScroll:true});
+      if (!task.hidden) (opener?.isConnected?opener:entry())?.focus({preventScroll:true});
     }
     function updateGenerate() {
       get('generate').disabled=working || get('ref-note').dataset.code==='unsupported-reference';
+    }
+    function minimizeState() {
+      task.sync(controller,promptReady || !!selected && latest.size>0,!!dismiss || working && !controller);
     }
     function lock(busy,cancellable=false) {
       working=busy; get('body').inert=busy;
       updateGenerate();
       get('stop').disabled=!cancellable; get('close').disabled=busy && !cancellable;
       dialog.setAttribute('aria-busy',String(busy));
+      minimizeState();
     }
     async function run(action,progress='',cancellable=false) {
       if (working || dismiss || !mounted()) return;
       const focus=document.activeElement;
+      if (cancellable) task.reset();
       controller=cancellable?new AbortController():null;
       lock(true,cancellable); status(progress?t(progress):'');
       if (controller) get('stop').focus({preventScroll:true});
       try {
         live(); await action(controller?.signal);
+        if (cancellable && alive()) {
+          warnIfStale();
+          task.finish(get('status').textContent);
+        }
       } catch (err) {
-        if (!mounted()) return;
+        if (!alive()) return;
         const code=typeof err?.code==='string'?err.code:
           controller?.signal.aborted || err?.name==='AbortError'?'cancelled':String(err?.message || '');
         if (code==='connection-changed') consent.changed();
         if (code==='profile-changed') {
           await client.refresh();
-          if (!mounted()) return;
+          if (!alive()) return;
           loadProfile(client.active());
         }
         const message=code==='profile-changed'?(client.locked()?errors['credential-unavailable']:'生图配置已刷新，请核对后重试。'):errorKey(code);
         status(t(message),
           code==='cancelled'?'':code==='connection-changed'?'warning':'error');
+        if (cancellable) task.fail(get('status').textContent);
         if (/invalid-(url|header|key|service-account|vertex|workflow)|no-model|auth-failed|profile-/.test(code)) {
           get('config').open=true; get('body').scrollTop=0;
         }
       } finally {
-        controller=null;
+        controller=null; saving=false;
+        if (alive()) lock(false);
         if (mounted()) {
-          lock(false);
           if (focus?.isConnected && dialog.contains(focus) && !focus.closest('[hidden]')) focus.focus({preventScroll:true});
           if (!dialog.contains(document.activeElement)) get('close').focus({preventScroll:true});
         }
@@ -3764,11 +3794,11 @@ const TAImageExpressions = (() => {
         }
         const focus=document.activeElement;
         const finish=accepted=>{
-          dismiss=null; box.close(); box.remove();
+          dismiss=null; box.close(); box.remove(); minimizeState();
           if (focus?.isConnected) focus.focus({preventScroll:true});
           resolve(accepted);
         };
-        dismiss=()=>finish(false);
+        dismiss=()=>finish(false); minimizeState();
         box.oncancel=event=>{event.preventDefault(); finish(false);};
         box.querySelector('[data-is="back"]').onclick=dismiss;
         if (!zoom) box.querySelector('[data-is="confirm"]').onclick=()=>finish(true);
@@ -4019,7 +4049,9 @@ const TAImageExpressions = (() => {
         entries:scene?chosen('entry').map(id=>store.byId(scene.entries,id)):[],
         style:value('style'),signal,expectedConnection,credentials,
       });
-      live(); verifySource();
+      live();
+      if (!task.active) verifySource();
+      promptReady=true;
       const suffix=wallpaper?(value('style')==='tags'?', ':' ')+t('宽幅构图，环境光影，层次分明，为聊天气泡留出简洁的背景。'):'';
       set('prompt',result.prompt+suffix); set('negativePrompt',result.negativePrompt);
       status(t(result.source==='local'?'已在本机拼装提示词，可继续修改。':'提示词已提炼，可继续修改。'),'ok');
@@ -4144,6 +4176,7 @@ const TAImageExpressions = (() => {
     function renderGallery(rows,id,unavailable=false) {
       live();
       const drafts=[...rows,...temporary].filter(row=>raster(row.dataUrl));
+      latest=new Set(drafts.filter(row=>latest.has(row.id)).map(row=>row.id));
       const grid=get('gallery');
       grid.replaceChildren(); grid.hidden=!drafts.length;
       get('clear').disabled=!drafts.length; get('empty').hidden=!!drafts.length;
@@ -4172,7 +4205,8 @@ const TAImageExpressions = (() => {
     async function deliver(images,credentials,partial,total) {
       // A stopped serial request can still have fully decoded earlier frames.
       // The save itself is a separate, non-cancellable step.
-      controller=null; live(); lock(true); status(t('正在保存草稿…'));
+      saving=true; controller=null; live(); lock(true); status(t('正在保存草稿…'));
+      task.update(get('status').textContent);
       await client.assertLibrary(owner); live(); client.assertResults(images);
       let next=[],rows=[],readFailed=false,problem;
       try { next=await gallery.add(images,credentials); }
@@ -4229,7 +4263,7 @@ const TAImageExpressions = (() => {
       }
       await deliver(images,credentials,partial,params.count);
     },'正在生成图片…',true);
-    get('stop').onclick=()=>{controller?.abort(); get('stop').disabled=true;};
+    get('stop').onclick=()=>{task.reset(); controller?.abort(); get('stop').disabled=true; minimizeState();};
     get('clear').onclick=()=>run(async()=>{
       if (!await review('清空所有生图草稿，包括固定的图片？',[],'',true)) return;
       live(); await gallery.clear(); temporary=[]; latest.clear(); await paintGallery();
@@ -4310,6 +4344,7 @@ const TAImageExpressions = (() => {
         cover?original.name:t(assetKinds[type]);
       if (!await review(title,preview,detail,false,false,wallpaper?prepared:null)) return;
       const item=await checkedDraft(choice), lib=ui.state.lib;
+      if (!task.valid()) fail('sync.staleWork');
       if (wallpaper) {
         if (!onAdopt || await onAdopt(prepared)===false) fail('wallpaper-stale');
         close(); return;
@@ -4346,7 +4381,7 @@ const TAImageExpressions = (() => {
       event.preventDefault();
       if (!working || !get('stop').disabled) close();
     };
-    dialog.onclose=close;
+    dialog.onclose=()=>{if (!task.hidden && !dialog.open) close();};
     dialog.onkeydown=event=>{
       event.stopPropagation();
       if (event.key!=='Tab') return;
@@ -4356,7 +4391,7 @@ const TAImageExpressions = (() => {
         event.preventDefault(); (event.shiftKey?stops.at(-1):stops[0]).focus();
       }
     };
-    current={dialog,close}; document.body.append(dialog); dialog.showModal();
+    current={dialog,close,task,running:()=>!!controller || saving}; document.body.append(dialog); dialog.showModal();
     return run(async()=>{
       await Promise.all([client.refresh(),root.NIJANModel.ready]); live();
       consent.ready();
@@ -4368,7 +4403,7 @@ const TAImageExpressions = (() => {
     });
 
   }
-  root.TAImageStudioPanel={open,close:()=>current?.close(),saved,errorKey,sourceConsent,metrics};
+  root.TAImageStudioPanel={open,running:()=>!!current?.running(),close:()=>current?.close(),saved,errorKey,sourceConsent,metrics};
 })(globalThis);
 (function(root) {
   'use strict';
@@ -4471,6 +4506,7 @@ const TAImageExpressions = (() => {
   }
 
   function open({collection,targetId,otherId,opener}={}) {
+    if (current?.task.restore()) return;
     current?.close();
     const ui=root.TAUI, {esc,t}=ui, store=root.TAStore, engine=root.TAImageExpressions;
     const client=root.TAImageClient, craft=root.TAImagePromptCraft, tools=root.TAWorkEditorTools;
@@ -4502,6 +4538,7 @@ const TAImageExpressions = (() => {
       <header class="is-heading">
         <span class="is-mark">${icon('characters')}</span>
         <div><h2 id="ix-title">${label('AI 批量生成表情/贴纸')}</h2><p data-no-translate>${esc(owner.name)}</p></div>
+        ${button('minimize','收起到后台')}
         ${button('close','关闭','btn-small','close')}
       </header>
       <div class="is-scroll" data-ix="body">
@@ -4587,57 +4624,89 @@ const TAImageExpressions = (() => {
     const mounted=()=>dialog.open && dialog.isConnected;
     const items=new Map(), custom=new Set(), selected=new Set();
     let busy=false, controller, batch, stopped=false, dismiss, profile, reference, invalidReference=false;
-    let character, mode='sprites', configDialog, tileSerial=0;
+    let character, avatar, mode='sprites', configDialog, tileSerial=0, promptReady=false;
+    const task=root.TABgTaskTray.panel({dialog,opener,button:get('minimize'),label:'AI 批量生成表情/贴纸',route,
+      target:route===(world?'lore':'characters')?owner:null,
+      detail:()=>get('status').textContent || get('summary').textContent,close,guard:unchanged,
+      onOpen(){
+        if (!task.valid()) status(t('sync.staleWork'),'warning');
+        (controller?get('stop'):!get('adopt').disabled?get('adopt'):get('prompt')).focus();
+      }});
+    const alive=()=>dialog.isConnected && (dialog.open || task.hidden) && epoch===identity();
     function live() {
-      if (!mounted() || epoch!==identity()) changed();
+      if (!alive()) changed();
       controller?.signal.throwIfAborted();
-      if (ui.state.route!==route || store.idKey(selection())!==store.idKey(initial) ||
-          !store.sameValue(store.byId(ui.state.lib[kind],owner.id),owner)) fail('sync.staleWork');
+    }
+    function unchanged() {
+      const library=ui.state.lib;
+      return alive() && store.sameValue(store.byId(library[kind],owner.id),owner) &&
+        store.sameValue(store.byId(library.stickerPacks,owner.stickerPackId),original) &&
+        (!character || store.sameValue(store.byId(library.characters,character.id),character) &&
+          store.byId(library.assets,character.avatarAssetId)?.dataUrl===avatar) &&
+        (reference?.id==null || store.byId(library.assets,reference.id)?.dataUrl===reference.source);
+    }
+    function checkTarget() {
+      live();
+      const expected=task.restoredId ?? initial;
+      if (!task.valid() || ui.state.route!==route || store.idKey(selection())!==store.idKey(expected)) fail('sync.staleWork');
     }
     function close() {
+      if (current?.dialog!==dialog) return;
+      current=null; task.dispose();
       controller?.abort(); batch?.stop(); dismiss?.();
       if (configDialog?.open) root.TAImageStudioPanel.close();
       if (dialog.open) dialog.close();
-      if (current?.dialog!==dialog) return;
-      current=null; consent.close(); items.clear(); selected.clear(); reference=null; dialog.remove();
-      (opener?.isConnected?opener:entry())?.focus({preventScroll:true});
+      consent.close(); items.clear(); selected.clear(); reference=null; dialog.remove();
+      if (!task.hidden) (opener?.isConnected?opener:entry())?.focus({preventScroll:true});
+    }
+    function minimizeState() {
+      task.sync(controller,promptReady || [...items.values()].some(row=>row.output),!!dismiss || busy && (stopped || !controller));
     }
     function lock(working,canStop=false) {
       busy=working; get('body').inert=busy;
       dialog.setAttribute('aria-busy',String(busy));
       get('stop').disabled=!canStop; get('close').disabled=busy && !canStop;
-      actions();
+      minimizeState(); actions();
     }
     async function run(action,canStop=false) {
       if (busy || dismiss || !mounted()) return;
+      if (canStop) task.reset();
       controller=canStop?new AbortController():null;
       stopped=false;
       const focus=document.activeElement;
       status(); lock(true,canStop);
       if (canStop) get('stop').focus({preventScroll:true});
       try {
-        live(); await action(controller?.signal);
+        if (canStop) checkTarget(); else live();
+        await action(controller?.signal);
+        if (canStop && alive()) {
+          if (!task.valid()) status(t('sync.staleWork'),'warning');
+          const detail=get('status').textContent;
+          if (batch && batch.items.every(row=>row.status!=='done')) task.fail(detail);
+          else task.finish(detail);
+        }
       } catch (error) {
-        if (!mounted()) return;
+        if (!dialog.isConnected) return;
         if (epoch!==identity()) {close(); return;}
         const code=typeof error?.code==='string'?error.code:
           controller?.signal.aborted || error?.name==='AbortError'?'cancelled':error?.message;
         if (code==='work-locked' && error.lockedSkipped?.length) {
-          status(root.TAWorkLocks.blocked(error.lockedSkipped).message,'error'); return;
+          status(root.TAWorkLocks.blocked(error.lockedSkipped).message,'error'); task.fail(get('status').textContent); return;
         }
         if (code==='connection-changed') consent.changed();
         if (code==='profile-changed') {
           await client.refresh();
-          if (!mounted()) return;
+          if (!alive()) return;
           profiles();
         }
         const message=code==='profile-changed'?(client.locked()?errorKey('credential-unavailable'):'生图配置已刷新，请核对后重试。'):errorKey(code);
         status(t(message),
           code==='cancelled'?'':code==='connection-changed'?'warning':'error');
+        if (canStop) task.fail(get('status').textContent);
       } finally {
         batch=null; controller=null;
+        if (alive()) lock(false);
         if (mounted()) {
-          lock(false);
           if (focus?.isConnected && dialog.contains(focus) && !focus.closest('[hidden]')) focus.focus({preventScroll:true});
           if (!dialog.contains(document.activeElement)) get('close').focus({preventScroll:true});
         }
@@ -4657,11 +4726,11 @@ const TAImageExpressions = (() => {
         if (content) box.lastElementChild.before(content);
         const finish=accepted=>{
           if (!dismiss) return;
-          dismiss=null; box.close(); box.remove();
+          dismiss=null; box.close(); box.remove(); minimizeState();
           if (focus?.isConnected) focus.focus({preventScroll:true});
           resolve(accepted);
         };
-        dismiss=()=>finish(false);
+        dismiss=()=>finish(false); minimizeState();
         box.oncancel=event=>{event.preventDefault(); event.stopPropagation(); finish(false);};
         get('back',box).onclick=dismiss;
         if (confirm) {
@@ -4693,7 +4762,10 @@ const TAImageExpressions = (() => {
       configDialog=box;
       // The native close event is queued. Keep the outer operation busy until
       // its refresh has finished so it cannot erase a later adoption warning.
-      const closed=new Promise(resolve=>box.addEventListener('close',resolve,{once:true}));
+      const closed=new Promise(resolve=>box.addEventListener('close',function done(){
+        if (box.isConnected) return;
+        box.removeEventListener('close',done); resolve();
+      }));
       await ready;
       if (box.open) {
         box.querySelector('[data-is="config"]').open=true;
@@ -4767,6 +4839,7 @@ const TAImageExpressions = (() => {
     const checks=get('checks');
     async function portrait() {
       character=world?structuredClone(store.byId(ui.state.lib.characters,value('target'))):owner;
+      avatar=store.byId(ui.state.lib.assets,character?.avatarAssetId)?.dataUrl;
       checks.innerHTML=(character?.description?check('description','角色描述'):'')+sources.map(row=>
         `<label class="is-check"><input type="checkbox" data-writing="${esc(row.id)}"><span data-no-translate>${esc(row.name)}</span></label>`).join('');
       if (get('description')) get('description').checked=true;
@@ -4789,7 +4862,7 @@ const TAImageExpressions = (() => {
       });
       status(t('正在提炼提示词…'));
       const result=await craft.craft({character,fields,writingReferences,signal,expectedConnection});
-      live(); set('prompt',result.prompt); set('negative',result.negativePrompt);
+      live(); promptReady=true; set('prompt',result.prompt); set('negative',result.negativePrompt);
       status(t(result.source==='local'?'已在本机拼装提示词，可继续修改。':'提示词已提炼，可继续修改。'),'ok');
     },true);
 
@@ -4996,7 +5069,6 @@ const TAImageExpressions = (() => {
       return run(async signal=>{
         if (!profile) fail('no-profile');
         if (invalidReference) fail('bad-reference');
-        if (reference?.id!=null && store.byId(ui.state.lib.assets,reference.id)?.dataUrl!==reference.source) fail('sync.staleWork');
         const queue=single?[single]:chosen();
         if (!queue.length) fail('no-selection');
         const requests=queue.map(({label,tile})=>{
@@ -5006,17 +5078,18 @@ const TAImageExpressions = (() => {
         });
         if (!single && queue.some(row=>row.output) &&
             !await review('重新生成会替换已有预览，继续吗？','',null,'确认',true)) return;
-        live();
+        checkTarget();
         batch=engine.createBatch({
           config:profile.config,profileId:profile.id,revision:profile.revision,mode,transparent:transparent(),base:value('prompt').trim(),
           template:value('template').trim(),negativePrompt:value('negative').trim(),reference:reference?.dataUrl,signal,
           items:requests,onChange:item=>{
-            if (!mounted() || epoch!==identity()) return;
+            if (!alive()) return;
             const row=items.get(item.label);
             row.status=item.status; row.code=item.code;
             if (item.output) {row.output=item.output; row.accepted=true;}
             paintTile(row); updateProgress(); status(get('summary').textContent);
-            if (item.status==='running') {
+            task.update(get('summary').textContent);
+            if (mounted() && item.status==='running') {
               const grid=get('review'), tile=row.tile.getBoundingClientRect(), bounds=grid.getBoundingClientRect();
               if (tile.top<bounds.top || tile.bottom>bounds.bottom) grid.scrollTop+=tile.top-bounds.top;
             }
@@ -5038,7 +5111,7 @@ const TAImageExpressions = (() => {
     }
     get('generate').onclick=()=>generate();
     get('stop').onclick=()=>{
-      stopped=true;
+      task.reset(); stopped=true; minimizeState();
       if (batch) batch.stop(); else controller?.abort();
       get('stop').disabled=true;
     };
@@ -5100,6 +5173,7 @@ const TAImageExpressions = (() => {
     }
 
     async function adopt() {
+      checkTarget();
       const library=ui.state.lib, revision=ui.editingRevision(), pack=destination();
       const target=store.byId(library[other],value('target')), outputMode=value('pack-mode');
       const link=get('link').checked && outputMode!=='sprites';
@@ -5114,9 +5188,8 @@ const TAImageExpressions = (() => {
       const impact=previewImpact(library,pack,planned);
       const relations=structuredClone(connections(library,packId));
       function guard() {
-        live();
+        checkTarget();
         if (library!==ui.state.lib || ui.editingRevision()!==revision ||
-            !store.sameValue(store.byId(library.stickerPacks,owner.stickerPackId),original) ||
             !store.sameValue(store.byId(library.stickerPacks,packId),pack) ||
             !store.sameValue(connections(library,packId),relations) ||
             (impact && !store.sameValue(impact,previewImpact(library,pack,planned))) ||
@@ -5175,7 +5248,7 @@ const TAImageExpressions = (() => {
       event.preventDefault();
       if (!busy || !get('stop').disabled) close();
     };
-    dialog.onclose=close;
+    dialog.onclose=()=>{if (!task.hidden && !dialog.open) close();};
     dialog.onkeydown=event=>{
       event.stopPropagation();
       if (event.key!=='Tab') return;
@@ -5184,7 +5257,7 @@ const TAImageExpressions = (() => {
         event.preventDefault(); (event.shiftKey?stops.at(-1):stops[0]).focus();
       }
     };
-    current={dialog,close};
+    current={dialog,close,task,running:()=>!!controller};
     set('target',store.byId(options,preferred)?.id);
     set('name',[owner.name,t('一套表情')].filter(Boolean).join(' · '));
     preset('common'); layout(original?.mode);
@@ -5195,5 +5268,5 @@ const TAImageExpressions = (() => {
     });
   }
 
-  root.TAImageExpressionPanel={open,close:()=>current?.close()};
+  root.TAImageExpressionPanel={open,running:()=>!!current?.running(),close:()=>current?.close()};
 })(globalThis);

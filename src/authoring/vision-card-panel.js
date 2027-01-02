@@ -50,17 +50,18 @@
           <p class="studio-spec" data-x="size"></p></div></div>
       <fieldset><legend>${label('生成栏位')}</legend>${core.fields.map(key=>`<label class="check">
         <input type="checkbox" data-target="${key}" ${key==='personality'?'':'checked'}>${label(root.NIJANAI.CARD_FIELDS[key])}</label>`).join('')}</fieldset>
-      <label class="field">${label('风格或补充要求（可选）')}<textarea data-x="style" data-no-translate rows="2"></textarea></label>`);
+      <label class="field">${label('风格或补充要求（可选）')}<textarea data-x="style" data-no-translate rows="2"></textarea></label>`,original);
+    if (!panel) return;
     const {get,dialog}=panel;
-    let image, loading=false, sourceIsAsset=false, revision=0;
+    let image, loading=false, revision=0;
     const fields=()=>Array.from(dialog.querySelectorAll('[data-target]:checked'),el=>el.dataset.target);
     function check() {
-      if (!opener.isConnected || ui.state.route!=='characters' || ui.state.cardView==='gallery' || !store.sameId(ui.state.sel.character,original.id) ||
-          sourceIsAsset && store.byId(ui.state.lib.assets,original.avatarAssetId)?.dataUrl!==originalUrl) throw new Error('sync.staleWork');
+      if (dialog.open && (ui.state.route!=='characters' || ui.state.cardView==='gallery' || !store.sameId(ui.state.sel.character,original.id)) ||
+          store.byId(ui.state.lib.assets,original.avatarAssetId)?.dataUrl!==originalUrl) throw new Error('sync.staleWork');
       return root.TAExtractFields.current(ui.state.lib.characters,original);
     }
-    async function load(source,name,isAsset) {
-      const id=++revision;image=null;loading=true;sourceIsAsset=isAsset;
+    async function load(source,name) {
+      const id=++revision;image=null;loading=true;
       get('image').hidden=true;get('image').removeAttribute('src');
       get('filename').textContent=name || '';get('size').textContent='';panel.invalidate();
       try {
@@ -73,7 +74,7 @@
     }
     get('file').onclick=async()=>{
       const file=await ui.pickFile(accept);
-      if (file && dialog.open && !get('form').disabled) load(file,file.name,false);
+      if (file && dialog.open && !get('form').disabled) load(file,file.name);
     };
     panel.start({
       problem:()=>loading?'正在读取立绘…':!image?'请选择一张立绘开始分析。':!fields().length?'请至少选择一个要生成的角色栏位。':'',
@@ -94,12 +95,16 @@
         return ()=>ui.renderStage();
       }
     });
-    if (originalUrl) load(originalUrl,asset.name,true);
+    if (originalUrl) load(originalUrl,asset.name);
   }
   const titles={prompt:'看图反推生图提示词',appearance:'精准外貌与穿搭档案拆解',consistency:'图文一致性核对'};
   const states={match:'图文相符',conflict:'图文冲突',missing_in_image:'画面未能确认'};
   const identity=()=>root.TALibraryDB.identity();
+  const tools=new Map();
   function openTool(kind,options) {
+    const previous=tools.get(kind);
+    if (previous?.restore()) return previous.dialog;
+    previous?.close();
     const {opener,card,onSaved,onApply,onRedraw}=options;
     const ui=root.TAUI, store=root.TAStore, model=root.NIJANModel, core=root.TAVisionCard;
     const {label,authored}=root.TAExtractPanel, {t}=ui, owner=identity(), route=ui.state.route;
@@ -114,7 +119,7 @@
     dialog.setAttribute('aria-label',t(titles[kind]));
     const button=(id,key,primary=false)=>'<button type="button" class="btn'+(primary?' btn-primary':'')+
       '" data-x="'+id+'">'+label(key)+'</button>';
-    dialog.innerHTML='<header><h2>'+label(titles[kind])+'</h2>'+button('close','关闭')+'</header>'+
+    dialog.innerHTML='<header><h2>'+label(titles[kind])+'</h2>'+button('minimize','收起到后台')+button('close','关闭')+'</header>'+
       '<fieldset class="extract-input studio-stack" data-x="form">'+
       (original?'<strong data-no-translate>'+authored(original.name)+'</strong>':'')+
       (prompt?'<small data-no-translate>'+authored(core.toolInput(task,context).engine)+'</small>':'')+
@@ -130,21 +135,33 @@
       '<div class="studio-stack" data-x="items"></div><div class="extract-actions" data-x="actions"></div></section>';
     const get=key=>dialog.querySelector('[data-x="'+key+'"]');
     const review=get('review'), items=get('items'), actions=get('actions');
-    let profileId=options.profileId ?? '', image, generation=0, loading=false, assetSource=false, controller, saving=false;
+    let profileId=options.profileId ?? '', image, generation=0, loading=false, controller, saving=false;
     const picker=root.TAProfilePicker.create({profileId,onChange:id=>{profileId=id;invalidate();}});
     get('form').prepend(picker);
     const mounted=()=>dialog.open && dialog.isConnected;
+    const alive=()=>dialog.isConnected && (dialog.open || background.hidden) && owner===identity();
+    const background=root.TABgTaskTray.panel({dialog,opener,button:get('minimize'),label:titles[kind],route,
+      target:route==='characters'?original:null,detail:()=>get('status').textContent,close,
+      guard(){
+        if (!alive() || dialog.open && route!==ui.state.route ||
+            (onApply || onRedraw) && opener && !opener.isConnected ||
+            original && store.byId(ui.state.lib.assets,original.avatarAssetId)?.dataUrl!==portrait) return false;
+        options.check?.();
+        if (original) root.TAExtractFields.current(ui.state.lib.characters,original);
+        return true;
+      },
+      onOpen(){
+        connection();
+        if (!background.valid()) get('status').textContent=t('sync.staleWork');
+        (controller?get('stop'):actions.querySelector('button:enabled') || get('close')).focus();
+      }});
     function check() {
-      if (!mounted() || owner!==identity() || route!==ui.state.route || (opener && !opener.isConnected) ||
-          (assetSource && store.byId(ui.state.lib.assets,original.avatarAssetId)?.dataUrl!==portrait))
-        throw new Error('sync.staleWork');
-      options.check?.();
-      if (original) return root.TAExtractFields.current(ui.state.lib.characters,original);
+      if (!background.valid()) throw new Error('sync.staleWork');
     }
     async function ready() {
       check();
       await root.TAImageClient.assertLibrary(owner);
-      return check();
+      check();
     }
     function problem() {
       if (consistency && !original?.description?.trim()) return '请先填写角色描述，再核对立绘。';
@@ -157,18 +174,19 @@
       get('hint').textContent=[!configured && t('先在设置里连接，并选一个模型。'),hint && t(hint)].filter(Boolean).join(' ');
       get('form').disabled=busy; get('run').disabled=busy || !configured || !!hint;
       get('stop').hidden=!controller; get('close').disabled=saving; review.inert=busy;
+      background.sync(controller,!review.hidden,saving);
     }
     function invalidate() {
-      get('status').textContent=''; review.hidden=true;
+      background.reset(); get('status').textContent=''; review.hidden=true;
       items.replaceChildren(); actions.replaceChildren(); refresh();
     }
     function report(error) {
       const changed=['sync.staleWork','library-changed','library-revision'].includes(error.code || error.message);
-      if (mounted()) get('status').textContent=t(changed?'sync.staleWork':error.message);
+      if (alive()) get('status').textContent=t(changed?'sync.staleWork':error.message);
     }
-    async function load(source,name,asset=false) {
+    async function load(source,name) {
       const revision=++generation;
-      assetSource=asset; image=null; loading=true;
+      image=null; loading=true;
       get('image').hidden=true; get('image').removeAttribute('src');
       get('filename').textContent=name || ''; get('size').textContent=''; invalidate();
       try {
@@ -202,8 +220,10 @@
         if (!mounted() || saving || controller || review.hidden) return;
         saving=true; refresh();
         try {
-          const live=await ready(), after=await handler(live);
-          dialog.close();
+          await ready();
+          const after=await handler();
+          if (!alive()) return;
+          close();
           await after?.();
         } catch (error) {
           if (mounted()) report(error);
@@ -239,7 +259,8 @@
         await root.TAHistory.commitWorks({...lib,writingReferences:next},[]);
         return async()=>{
           if (owner!==identity()) return;
-          await onSaved?.(changed[0],verbatim);
+          if (onSaved && opener && !opener.isConnected) ui.toast(t('sync.staleWork'),{kind:'warning'});
+          else await onSaved?.(changed[0],verbatim);
           ui.toast(t('writing.saved',{count:1}),{kind:'success'});
         };
       },true);
@@ -301,44 +322,57 @@
       });
     }
     get('run').onclick=async()=>{
-      if (controller || saving || problem() || !model.configured(profileId)) return;
+      if (!mounted() || controller || saving || problem() || !model.configured(profileId)) return;
       const request=controller=new AbortController(), {signal}=request;
       invalidate(); get('status').textContent=t('正在等待模型…');
       try {
         await ready(); signal.throwIfAborted();
         const {mimeType,data,width,height}=image;
         const result=await model.runTask(task,context,{profileId,images:[{mimeType,data,width,height}],signal});
-        signal.throwIfAborted(); await ready(); signal.throwIfAborted();
+        signal.throwIfAborted();
+        if (!alive()) return;
         if (prompt) promptResult(result);
         else if (appearance) appearanceResult(result);
         else consistencyResult(result);
-        review.hidden=false; get('status').textContent=''; review.scrollIntoView({block:'nearest'});
-      } catch (error) { if (!signal.aborted) report(error); }
-      finally {controller=null; if (mounted()) refresh();}
+        review.hidden=false;
+        get('status').textContent=background.valid()?'':t('sync.staleWork');
+        if (mounted()) review.scrollIntoView({block:'nearest'});
+        background.finish(get('status').textContent);
+      } catch (error) {
+        if (!signal.aborted) {report(error);background.fail(get('status').textContent);}
+      } finally {controller=null; if (alive()) refresh();}
     };
-    get('stop').onclick=()=>{controller?.abort(); get('status').textContent=t('已停止，原稿已保留。');};
-    get('close').onclick=()=>dialog.close();
+    get('stop').onclick=()=>{
+      background.reset(); controller?.abort(); refresh(); get('status').textContent=t('已停止，原稿已保留。');
+    };
+    get('close').onclick=close;
     dialog.oncancel=event=>{if (saving) event.preventDefault();};
     function connection() {if (mounted()) {root.TAProfilePicker.refresh(picker,profileId);refresh();}}
-    dialog.onclose=()=>{
+    function close() {
+      if (!dialog.isConnected) return;
+      tools.delete(kind); background.dispose();
       controller?.abort(); root.removeEventListener('quilvori-credential-status',connection);
-      dialog.remove();
-      if (opener?.isConnected && document.activeElement===document.body) opener.focus({preventScroll:true});
-    };
+      dialog.close(); dialog.remove();
+      if (!background.hidden && opener?.isConnected && document.activeElement===document.body) opener.focus({preventScroll:true});
+    }
+    tools.set(kind,{dialog,close,restore:background.restore,running:()=>!!controller || saving});
+    dialog.onclose=()=>{if (!background.hidden && !dialog.open) close();};
     dialog.onkeydown=event=>event.stopPropagation();
     document.body.append(dialog); dialog.showModal();
     root.addEventListener('quilvori-credential-status',connection); model.ready.then(connection);
     const choices=[...(options.sources || [])];
-    if (portrait) choices.push({dataUrl:portrait,name:avatar.name,label:'用当前头像',asset:true});
+    if (portrait) choices.push({dataUrl:portrait,name:avatar.name,label:'用当前头像'});
     const initial=choices.find(source=>!source.manual);
     for (const [index,source] of choices.entries()) {
-      const select=()=>load(source.dataUrl,source.name,source.asset);
+      const select=()=>load(source.dataUrl,source.name);
       control(get('sources'),'source-'+index,source.label,select);
       if (source===initial) select();
     }
     refresh(); return dialog;
   }
   root.TAVisionCardPanel={open,
+    running:()=>[...tools.values()].some(tool=>tool.running()),
+    close:()=>tools.forEach(tool=>tool.close()),
     openPrompt:options=>openTool('prompt',options),
     openAppearance:options=>openTool('appearance',options),
     openConsistency:options=>openTool('consistency',options)};
