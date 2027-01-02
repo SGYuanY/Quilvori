@@ -88,17 +88,73 @@ test('count only missing reasoning, including thought-only Gemini, Chat proxies 
   }
 });
 
+async function checkMeasured(profile,response,expected,task='create:character'){
+  const {model,truncate}=fixture({...config,...profile});
+  await truncate(response,task);
+  assert.equal(model.history().at(-1).usageStats.outputTokens,expected);
+  assert.deepEqual(plain(model.observedOutput()),{kind:'measured',tokens:expected,measured:expected,estimated:0});
+  assert.equal(model.outputBudget(task).wireMaxOutput,expected);
+}
+
+for(const task of [explain,'create:character']){
+  test('Gemini Chinese thought summaries preserve the measured 2048-token stop for '+task,async()=>{
+    const parts=[{thought:true,text:'思'.repeat(1500)},{text:'正'.repeat(60)}];
+    await checkMeasured({protocol:'gemini',model:'gemini-3.7-flash'},
+      {usageMetadata:geminiUsage,candidates:[{finishReason:'MAX_TOKENS',content:{parts}}]},2048,task);
+  });
+}
+
+test('Claude output_tokens includes Chinese thinking blocks even when their text estimate is much larger',async()=>{
+  const content=[{type:'thinking',thinking:'思'.repeat(3000)},{type:'text',text:'正'.repeat(3000)}];
+  for(const output_tokens of [6000,2500]){
+    await checkMeasured({protocol:'anthropic'},{content,stop_reason:'max_tokens',usage:{input_tokens:2000,output_tokens}},output_tokens);
+  }
+});
+
+for(const detailed of [true,false]){
+  test('DeepSeek Chinese reasoning preserves measured usage '+(detailed?'with':'without')+' a breakdown',async()=>{
+    const message={reasoning_content:'思'.repeat(2000),content:'正'.repeat(2000)};
+    const usage={prompt_tokens:1000,completion_tokens:4096,total_tokens:5096,
+      ...(detailed && {completion_tokens_details:{reasoning_tokens:2000}})};
+    await checkMeasured({providerId:'deepseek',model:'deepseek-reasoner'},{choices:[{message,finish_reason:'length'}],usage},4096);
+  });
+}
+
+test('positive reasoning counters outrank even a large text estimate, but never a gap in total usage',async()=>{
+  const message={reasoning_content:'思'.repeat(200),content:'正'};
+  const choices=[{message,finish_reason:'length'}];
+  for(const details of [{thoughtsTokenCount:60},{reasoning_tokens:60},
+    {completion_tokens_details:{reasoning_tokens:60}},{output_tokens_details:{reasoning_tokens:60}}]){
+    const usage={prompt_tokens:1000,completion_tokens:78,total_tokens:1078,...details};
+    await checkMeasured({},{choices,usage},78);
+    const {model,truncate}=fixture();
+    await truncate({choices,usage:{...usage,total_tokens:3048}});
+    assert.equal(model.observedOutputLimit(),0);
+  }
+});
+
+test('without a breakdown the text estimate must exceed three times the reported output',async()=>{
+  const response=length=>({choices:[{message:{reasoning_content:'思'.repeat(length),content:'正'.repeat(60)},
+    finish_reason:'length'}],usage:{completion_tokens:100}});
+  // 214 CJK characters and the separator estimate to exactly 300 tokens.
+  await checkMeasured({},response(154),100);
+  const {model,truncate}=fixture();
+  await truncate(response(155),'create:character');
+  assert.equal(model.observedOutput().kind,'estimated');
+});
+
 test('unreported reasoning in SSE or hidden in the total cannot impose a measured cap',async()=>{
   const reasoning='思考'.repeat(800);
-  function stream(){
+  function stream(details){
     const frames=[{choices:[{delta:{reasoning_content:reasoning}}]},
-      {choices:[{delta:{content:'cut'},finish_reason:'length'}]},{choices:[],usage:{completion_tokens:78}}];
+      {choices:[{delta:{content:'cut'},finish_reason:'length'}]},{choices:[],usage:{completion_tokens:78,...details}}];
     return new Response(frames.map(frame=>'data: '+JSON.stringify(frame)+'\n\n').join('')+'data: [DONE]\n\n',
       {headers:{'Content-Type':'text/event-stream'}});
   }
-  for(const hidden of [false,true]){
+  for(const details of [{},{reasoning_tokens:0},{completion_tokens_details:{reasoning_tokens:0}},null]){
+    const hidden=details===null;
     const {model,inspect,truncate,providers}=fixture();
-    const answer=()=>hidden?{...reply(78),usage:{prompt_tokens:1841,completion_tokens:78,total_tokens:3889}}:stream();
+    const answer=()=>hidden?{...reply(78),usage:{prompt_tokens:1841,completion_tokens:78,total_tokens:3889}}:stream(details);
     await truncate(answer());
     assert.equal(model.history().at(-1).usageStats.outputTokens,78);
     assert.equal(model.observedOutputLimit(),0);

@@ -683,8 +683,14 @@
     const inputTokens=tokenLimit(stream.usageStats?.inputTokens);
     const totalDelta=inputTokens && rawTotal>inputTokens ? rawTotal-inputTokens : 0;
     const payloadEstimate=estimateOutput(stream);
-    const underReported=measured>0 && ((stream.reasoning.trim() && payloadEstimate>measured) ||
-      measured<Math.floor(totalDelta*.9));
+    const reportedReasoning=tokenLimit(rawUsage?.thoughtsTokenCount,rawUsage?.reasoning_tokens,
+      rawUsage?.completion_tokens_details?.reasoning_tokens,rawUsage?.output_tokens_details?.reasoning_tokens);
+    const totalGap=totalDelta>0 && measured<Math.floor(totalDelta*.9);
+    // Anthropic includes thinking in output_tokens. For other protocols
+    // without a breakdown, allow for CJK estimates up to ~2.8x actual usage.
+    const reasoningGap=!reportedReasoning && stream.protocol!=='anthropic' && !!stream.reasoning.trim() &&
+      payloadEstimate>measured*3;
+    const underReported=measured>0 && (totalGap || reasoningGap);
     const effectiveMeasured=underReported?0:measured;
     // A local cap only reveals a lower gateway ceiling when usage confirms
     // the response stopped well short of the requested token count.
