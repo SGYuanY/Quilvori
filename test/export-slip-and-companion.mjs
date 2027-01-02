@@ -173,6 +173,33 @@ test('only the latest matching blob can add a reveal button, with a localized fa
   await assert.rejects(ui.downloadJson(file,{},{waitForSave:true}),{code:'download-cancelled'});
   assert.equal(events.length,4);assert.equal(host.find('exportReveal'),undefined);
 });
+test('an expression report can refresh only its own card JSON receipt, before or after the token',async()=>{
+  for(const early of [false,true]){
+    const listeners=new Map(),opened=[];
+    const {ui,host}=fixture({desktop:{
+      onExportReveal(url,callback){listeners.set(url,callback);return ()=>{};},
+      async revealExport(token){opened.push(token);return {ok:true};},
+    }});
+    const file='same.json',transaction={};
+    const report=(downloadUrl,summary)=>ui.showExport(file,summary,transaction,{kind:'character',downloadUrl});
+    ui.downloadJson(file,{});
+    report('blob:1','Card');
+    if(early)listeners.get('blob:1')('first');
+    report('blob:1','Card and stickers');
+    if(!early)listeners.get('blob:1')('first');
+    assert.equal(host.children[0].children[1].textContent,'Card and stickers');
+    assert.equal(host.find('exportSteps').dataset.exportSteps,'character');
+    await host.find('exportReveal').click();
+    ui.downloadJson(file,{});
+    report('blob:2','New card');
+    report('blob:1','Older sticker result');
+    assert.equal(host.find('exportReveal'),undefined);
+    assert.equal(host.children[0].children[1].textContent,'New card');
+    listeners.get('blob:2')('second');await host.find('exportReveal').click();
+    assert.deepEqual(opened,['first','second']);
+  }
+});
+
 test('a standalone shell keeps escaped legacy receipts and the translated system message',()=>{
   const {env,ui,host,reports}=fixture({legacy:true});
   const close={};host.querySelector=selector=>{assert.equal(selector,'[data-close]');return close;};

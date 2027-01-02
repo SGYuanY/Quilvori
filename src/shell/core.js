@@ -291,8 +291,11 @@
     const tr = (text) => (root.TAI18n ? root.TAI18n.t(text) : text);
     const unsavedCase=state.save==='saved' && root.TAContextPanel?.hasUnsavedCases?.();
     const unsavedStory=state.save==='saved' && root.TAStoryEditor?.firstPending?.();
-    const map = { saved: tr(unsavedStory?'story.unsaved':unsavedCase?'dialogue.unsavedDraft':state.persistent ? '已保存到本机' : '仅本次打开可用'), dirty: tr('待写入'), saving: tr('正在写入…'), error: tr('未能写入') };
-    pill.className = `pill${state.save === 'error' ? ' err' : state.save === 'saved' && state.persistent && !unsavedCase && !unsavedStory ? '' : ' dirty'}`;
+    const unsavedPreset=state.save==='saved' && root.TAChatPresetPanel?.unsaved?.();
+    const draftLabel=unsavedPreset?'chatPreset.unsaved':unsavedStory?'story.unsaved':unsavedCase?'dialogue.unsavedDraft':null;
+    const map = { saved: tr(draftLabel || (state.persistent ? '已保存到本机' : '仅本次打开可用')),
+      dirty: tr('待写入'), saving: tr('正在写入…'), error: tr('未能写入') };
+    pill.className = `pill${state.save === 'error' ? ' err' : state.save === 'saved' && state.persistent && !draftLabel ? '' : ' dirty'}`;
     pill.innerHTML = `<i></i>${esc(map[state.save] || map.saved)}`;
     const review=document.getElementById('review-window-edits');
     if(review){
@@ -488,7 +491,10 @@
         void retireImageGallery(oldOwner);
       }
       state.lib = candidate; state.save = 'saved';
-      if(replacement)root.TAEditorCopilotPanel?.reset?.();
+      if(replacement){
+        root.TAChatPresetPanel?.unsaved?.();
+        root.TAEditorCopilotPanel?.reset?.();
+      }
       if(replacement && !clearVersions && transfer?.mode!=='replace'){
         root.TAStudioDrafts?.detachReferences?.();
         root.NIJANStudio?.resetAfterClear?.({worksOnly:true});

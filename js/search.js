@@ -17,12 +17,16 @@
       fields: { name: '预设名' } },
     block: { parent: 'preset', collection: 'blocks', route: 'prompts', label: '提示词块', title: 'name',
       fields: { name: '块名称', content: '内容', role: '角色', kind: '类型' } },
+    chatPreset: { collection: 'chatPresets', route: 'prompts', selection: 'chatPreset', label: '对话预设', title: 'name',
+      fields: { name: '预设名' } },
+    chatBlock: { parent: 'chatPreset', collection: 'prompts', route: 'prompts', label: '预设规则块', title: 'name',
+      fields: { name: '块名称', content: '内容', identifier: '标识', role: '角色' } },
     regex: { collection: 'regexScripts', route: 'regex', selection: 'regex', label: '正则脚本', title: 'scriptName',
       fields: { scriptName: '名称', findRegex: '查找', replaceString: '替换', trimStrings: '裁剪字符串' } },
   };
-  const childType = { book: 'entry', preset: 'block' };
+  const childType = { book: 'entry', preset: 'block', chatPreset: 'chatBlock' };
   const routes = { characters: 'character', personas: 'persona', lore: 'book', prompts: 'preset', regex: 'regex' };
-  const subtypeParam = { entry: 'entry', block: 'block' };
+  const subtypeParam = { entry: 'entry', block: 'block', chatBlock: 'prompt' };
   let cachedLibrary, searchIndex, pending;
 
   function invalidate() {
@@ -32,17 +36,19 @@
   function buildIndex(library) {
     const names = [], fields = [];
     function indexItem(kind, item, parent) {
-      if (item?.id==null) return;
+      const id=kind==='chatBlock'?item?.identifier:item?.id;
+      if(id==null)return;
       const type = types[kind];
       for (const [field, label] of Object.entries(type.fields)) {
-        const value = item[field], values = Array.isArray(value) ? value : [value];
+        const value=kind==='chatBlock' && field==='identifier'?String(id):item[field];
+        const values=Array.isArray(value)?value:[value];
         values.forEach((text, index) => {
           if (typeof text !== 'string' || !text.trim()) return;
-          const target = { kind, id: item.id, field };
+          const target = { kind, id, field };
           if (parent) target.parentId = parent.id;
           if (Array.isArray(value)) target.index = index;
           (field === type.title ? names : fields).push({
-            target, title: item[type.title] || '',
+            target, title: item[type.title] || (kind==='chatBlock'?String(id):''),
             parentTitle: kind === 'persona' ? [item.profile, item.avatarKey].join(' · ') : parent?.name || '',
             label, text,
           });
@@ -95,11 +101,18 @@
     if (!type || !Object.hasOwn(types, target.kind) || !Object.hasOwn(type.fields, target.field)) return null;
     let owner = library;
     if (type.parent) owner = root.TAStore.byId(library[types[type.parent].collection],target.parentId);
-    const item=root.TAStore.byId(owner?.[type.collection],target.id);
-    return item ? {...target,id:item.id,...(type.parent?{parentId:owner.id}:{})} : null;
+    const block=target.kind==='chatBlock';
+    const item=block?owner?.prompts.find(row=>root.TAStore.sameId(row.identifier,target.id)):
+      root.TAStore.byId(owner?.[type.collection],target.id);
+    if(!item)return null;
+    const resolved={...target,id:block?item.identifier:item.id,...(type.parent?{parentId:owner.id}:{})};
+    if(block && target.field==='content')resolved.source=item.content;
+    if(target.field==='alternate_greetings')resolved.source=item.alternate_greetings?.[target.index ?? 0];
+    return resolved;
   }
   function href(target) {
     const type = types[target.kind], params = new URLSearchParams();
+    if(target.kind==='chatPreset' || target.kind==='chatBlock')params.set('tab','native');
     if (!target.selectOnly) params.set('field', target.field);
     if (type.parent) params.set(subtypeParam[target.kind], target.id);
     for (const key of ['index', 'from', 'to']) if (Number.isSafeInteger(target[key]) && target[key] >= 0) params.set(key, String(target[key]));
@@ -107,7 +120,7 @@
     return type.route + '.html' + (query ? '?' + query : '') + '#' + encodeURIComponent(type.parent ? target.parentId : target.id);
   }
   function address(route, url) {
-    const parent = routes[route];
+    const parent = route==='prompts' && url?.searchParams.get('tab')==='native'?'chatPreset':routes[route];
     if (!parent || !url.hash || !Object.hasOwn(routes, route)) return null;
     let id;
     try { id = decodeURIComponent(url.hash.slice(1)); } catch (_) { return null; }
@@ -130,7 +143,9 @@
     const type = types[target.kind], owner = type.parent ? types[type.parent] : type;
     state.sel[owner.selection] = type.parent ? target.parentId : target.id;
     state.openFold ||= {};
-    if (target.kind === 'character') {
+    if(owner===types.chatPreset){
+      root.TAChatPresetPanel?.selectSearch(state.sel.chatPreset,type.parent?target.id:undefined);
+    }else if (target.kind === 'character') {
       state.cardView = 'edit';
       if (!target.selectOnly) state.openFold.char = target.field === 'alternate_greetings' ? 'greetings' : target.field;
     } else if (type.route === 'lore') {
@@ -164,6 +179,13 @@
     let selector;
     if (kind === 'book') selector = '[data-book-field="' + field + '"]';
     else if (kind === 'block') selector = '[data-block="' + escape(target.id) + '"][data-key="' + field + '"]';
+    else if (kind==='chatPreset') selector='[data-prompts-pane="native"] [data-cp-field="name"]';
+    else if (kind==='chatBlock'){
+      const key=field==='name'?'block-name':field;
+      const editor='[data-prompts-pane="native"] .cp-block-editor [data-cp-field="'+key+'"]';
+      const control=stage.querySelector(editor);
+      selector=control && !control.matches(':disabled')?editor:'[data-cp-block="'+escape(String(target.id))+'"]';
+    }
     else if (field === 'alternate_greetings') selector = '[data-greet="' + (index ?? 0) + '"]';
     else if (field === 'trimStrings') selector = '[data-trim-index="' + (index ?? 0) + '"]';
     else if (['tags', 'keys', 'secondaryKeys'].includes(field)) {
@@ -175,11 +197,19 @@
     }
     const fieldNode = stage.querySelector(selector);
     if (!fieldNode) return;
+    if(field==='alternate_greetings')
+      fieldNode.closest('.greeting-card')?.querySelector('[data-toggle-greet][aria-expanded="false"]')?.click();
     for (let details = fieldNode.closest('details'); details; details = details.parentElement?.closest('details')) details.open = true;
     const node = fieldNode.matches('select') ? (fieldNode.closest('.dark-select')?.querySelector('.dark-select-value') || fieldNode) : fieldNode;
     node.focus({ preventScroll: true });
     if (typeof target.from === 'number' && typeof target.to === 'number' && (node.matches('textarea,input[type="text"],input:not([type])'))) {
-      node.setSelectionRange(target.from, target.to);
+      // URLs and matches count UTF-16 units in the original text. Textareas
+      // display CRLF as one newline, so convert only at the DOM boundary.
+      const source=target.source;
+      if(typeof source==='string' && source.includes('\r\n')){
+        const offset=pos=>source.slice(0,pos).replaceAll('\r\n','\n').length;
+        node.setSelectionRange(offset(target.from),offset(target.to));
+      }else node.setSelectionRange(target.from, target.to);
     }
     node.scrollIntoView({ block: 'center', inline: 'nearest' });
   }

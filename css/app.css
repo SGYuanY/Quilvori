@@ -679,6 +679,17 @@ input[type="color"] { width: 46px; height: 32px; padding: 0; border: 0; backgrou
   overflow: hidden;
 }
 .len i b { display: block; height: 100%; width: 0; background: var(--brass); }
+#greetings .greeting-head { flex-wrap: wrap; justify-content: flex-start; gap: 6px; }
+#greetings .greeting-head label { margin-inline-end: auto; }
+#greetings .greeting-card .greeting-head .btn, #greetings [data-toggle-all-greets] {
+  max-width: 100%; min-width: 0; height: auto; white-space: normal; overflow-wrap: anywhere;
+}
+#greetings [data-toggle-all-greets] { align-self: flex-start; }
+#greetings .greeting-edit { min-width: 0; }
+#greetings .greeting-summary { display: flex; gap: .6rem; min-width: 0; align-items: center; }
+#greetings .greeting-summary span { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#greetings .greeting-summary small { color: var(--ink-soft); max-width: 48%; overflow-wrap: anywhere; }
+#greetings [hidden] { display: none; }
 .export-slip {
   margin: 0 28px 10px;
   display: flex;

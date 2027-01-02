@@ -4,6 +4,24 @@
   const languages=['zh','en','ja','ru','ko','th'];
   const phrases={
     'chatPreset.pageTitle':["对话预设","Chat Presets","会話プリセット","Пресеты чата","대화 프리셋","พรีเซ็ตแชต"],
+    'chatPreset.unsaved':["对话预设未保存","Unsaved chat presets","会話プリセットに未保存の変更あり","Пресеты чата не сохранены","저장하지 않은 대화 프리셋","ยังไม่ได้บันทึกพรีเซ็ตแชต"],
+    '草稿只在当前窗口保留。离开前要保存所有预设修改吗？':["草稿只在当前窗口保留。离开前要保存所有预设修改吗？","Drafts stay in this window only. Save all preset changes before leaving?","下書きはこのウィンドウ内でのみ保持されます。移動前にすべての変更を保存しますか？","Черновики хранятся только в этом окне. Сохранить все изменения пресетов перед переходом?","초안은 이 창에만 남습니다. 이동하기 전에 프리셋 변경 사항을 모두 저장할까요?","ฉบับร่างจะอยู่ในหน้าต่างนี้เท่านั้น ต้องการบันทึกการเปลี่ยนแปลงพรีเซ็ตทั้งหมดก่อนออกไหม"],
+    '保存并离开':["保存并离开","Save and leave","保存して移動","Сохранить и перейти","저장하고 이동","บันทึกแล้วออก"],
+    '保留草稿并离开':["保留草稿并离开","Keep drafts and leave","下書きを残して移動","Перейти, оставив черновики","초안을 유지하고 이동","เก็บฉบับร่างแล้วออก"],
+    '放弃修改并离开':["放弃修改并离开","Discard changes and leave","変更を破棄して移動","Отменить изменения и перейти","변경 사항을 버리고 이동","ทิ้งการเปลี่ยนแปลงแล้วออก"],
+    '留在当前页':["留在当前页","Stay on this page","このページに留まる","Остаться на странице","현재 페이지에 머물기","อยู่ที่หน้านี้"],
+    '无法读取该文件。':["无法读取该文件。","Cannot read this file.","ファイルを読み取れません。","Не удалось прочитать файл.","파일을 읽을 수 없습니다.","อ่านไฟล์นี้ไม่ได้"],
+    '无法解析 JSON。':["无法解析 JSON。","Invalid JSON.","JSON を解析できません。","Ошибка разбора JSON.","JSON을 해석할 수 없습니다.","แยกวิเคราะห์ JSON ไม่ได้"],
+    '松开以预览导入的预设':["松开以预览导入的预设","Drop to preview presets","ドロップしてプリセットを確認","Отпустите для просмотра пресетов","놓아서 프리셋 미리 보기","วางเพื่อดูตัวอย่างพรีเซ็ต"],
+    '批量导入预设':["批量导入预设","Import multiple presets","プリセットを一括読み込み","Массовый импорт пресетов","프리셋 일괄 가져오기","นำเข้าหลายพรีเซ็ต"],
+    '待导入':["待导入","Ready to import","読み込み可能","К импорту","가져올 항목","พร้อมนำเข้า"],
+    '独立脚本':["独立脚本","Standalone script","単独スクリプト","Отдельный скрипт","독립 스크립트","สคริปต์แยก"],
+    '只读查看脚本':["只读查看脚本","Inspect script (read only)","スクリプトを閲覧（読み取り専用）","Просмотреть скрипт без запуска","스크립트 보기 (읽기 전용)","ดูสคริปต์แบบอ่านอย่างเดียว"],
+    '同时去除内嵌脚本（纯净提取原生规则）':["同时去除内嵌脚本（纯净提取原生规则）","Remove embedded scripts from all presets and keep native rules","すべての埋め込みスクリプトを除去し、ネイティブルールを抽出","Убрать встроенные скрипты из всех пресетов и оставить нативные правила","모든 프리셋의 내장 스크립트를 제거하고 기본 규칙만 추출","ลบสคริปต์ที่ฝังในทุกพรีเซ็ตและเก็บกฎดั้งเดิม"],
+    '确认导入':["确认导入","Confirm import","読み込みを確定","Подтвердить импорт","가져오기 확인","ยืนยันการนำเข้า"],
+    'chatPreset.batchSummary':["预设 {count} 份 · 独立脚本 {scripts} 份 · 跳过 {skipped} 份","Presets {count} · Standalone scripts {scripts} · Skipped {skipped}","プリセット {count} 件 · 単独スクリプト {scripts} 件 · スキップ {skipped} 件","Пресеты {count} · Отдельные скрипты {scripts} · Пропущено {skipped}","프리셋 {count}개 · 독립 스크립트 {scripts}개 · 건너뜀 {skipped}개","พรีเซ็ต {count} ชุด · สคริปต์แยก {scripts} รายการ · ข้าม {skipped} ไฟล์"],
+    'chatPreset.embeddedCount':["内嵌脚本 {count} 个","Embedded scripts {count}","埋め込みスクリプト {count} 件","Встроенные скрипты {count}","내장 스크립트 {count}개","สคริปต์ที่ฝัง {count} รายการ"],
+    'chatPreset.importedCount':["已导入 {count} 份预设。","Presets imported: {count}.","プリセットを {count} 件読み込みました。","Импортировано пресетов: {count}.","프리셋 {count}개를 가져왔습니다.","นำเข้าพรีเซ็ตแล้ว {count} ชุด"],
     '搜预设、规则块':["搜预设、规则块","Search presets and rule blocks","プリセットやルールを検索","Поиск пресетов и блоков правил","프리셋 및 규칙 블록 검색","ค้นหาพรีเซ็ตและบล็อกกฎ"],
     '返回对话预设':["返回对话预设","Back to chat presets","会話プリセットに戻る","Назад к пресетам чата","대화 프리셋으로 돌아가기","กลับไปที่พรีเซ็ตแชต"],
     '查看旧提示词块':["查看旧提示词块","View legacy blocks","旧プロンプトブロックを見る","Старые блоки промптов","기존 프롬프트 블록 보기","ดูบล็อกพรอมต์เดิม"],
@@ -927,16 +945,19 @@
     return {dialog,body,notice,button,signal:abort.signal,close:dismiss};
   }
   const modal=(title,kind,subtitle)=>panel(title,kind,subtitle);
+  async function readSource(file){
+    if(file.size>16*1024*1024)throw Error('chatPreset.size');
+    let text,json;
+    try{text=await ui().readText(file);}catch{throw Error('无法读取该文件。');}
+    try{json=JSON.parse(text.replace(/^\uFEFF/,''));}
+    catch{throw Error('无法解析 JSON。');}
+    return {json,name:file.name.replace(/\.json$/i,'')};
+  }
   async function pick(onSelect){
     const file=await ui().pickFile('.json,application/json',false);
     if(!file)return;
     onSelect?.();
-    if(file.size>16*1024*1024)throw Error('chatPreset.size');
-    const text=await ui().readText(file);
-    let json;
-    try{json=JSON.parse(text.replace(/^\uFEFF/,''));}
-    catch{throw Error('chatPreset.invalid');}
-    const name=file.name.replace(/\.json$/i,'');
+    const {json,name}=await readSource(file);
     // All JSON pickers, including temporary stitch sources and offline
     // comparisons, must stop before an independent script reaches the library.
     if(root.TAStScriptInspector.isStandaloneScript(json)){
@@ -1045,10 +1066,51 @@
     })));
   }
   const drafts=new Map();
+  let reportedDirty=false;
   let pending,library,selected,feedback,queued,recentPair,view='shelf',mode='easy',shelfQuery='',shelfFilter='all';
   function reset(){
     if(library!==owner()){
       library=owner();drafts.clear();pending=selected=feedback=queued=recentPair=undefined;view='shelf';mode='easy';shelfQuery='';shelfFilter='all';
+      notifyDrafts();
+    }
+  }
+  function liveDrafts(){
+    return [...drafts.values()].filter(d=>d.dirty && find(lib().chatPresets,d.base.id));
+  }
+  function unsaved(){
+    reset();
+    return liveDrafts().length>0;
+  }
+  function notifyDrafts(){
+    const dirty=liveDrafts().length>0;
+    if(dirty===reportedDirty)return;
+    reportedDirty=dirty;
+    root.dispatchEvent(new Event('quilvori-preset-drafts'));
+  }
+  function discardUnsaved(){
+    reset();
+    for(const [key,draft] of drafts)if(draft.dirty)drafts.delete(key);
+    notifyDrafts();
+    const pane=document.querySelector('[data-prompts-pane="native"]');
+    if(pane)render(pane);
+  }
+  async function saveUnsaved(){
+    reset();
+    const identity=library,items=liveDrafts();
+    // Check every draft before writing the first one, including hidden editors.
+    if(document.querySelector('[data-prompts-pane="native"] :invalid') ||
+       items.some(d=>!core.valid(d.value)))throw Error('chatPreset.invalid');
+    for(const draft of items)guard(draft.base,identity);
+    const before=lib();
+    try{
+      for(const draft of items){
+        await save(draft.value,draft.base,'保存预设',identity,{quiet:true});
+        if(identity!==owner())throw Error('chatPreset.stale');
+      }
+    }finally{
+      // A later write can fail after earlier drafts were committed. Rebind the
+      // editor to the current library while retaining the unsaved copies.
+      if(identity===owner() && lib()!==before && ui().state.route==='prompts')ui().renderStage();
     }
   }
   function guard(expected,identity){
@@ -1056,7 +1118,7 @@
     if(identity!==owner() || !live || !sameValue(live,expected))throw Error('chatPreset.stale');
     return live;
   }
-  async function save(next,expected,reason,identity,notice,scopeId){
+  async function save(next,expected,reason,identity,{notice,scopeId,quiet=false}={}){
     if(identity!==owner())throw Error('chatPreset.stale');
     const live=expected?guard(expected,identity):null;
     if(!core.valid(next) || live && !same(live.id,next.id) || !live && find(lib().chatPresets,next.id))
@@ -1076,7 +1138,9 @@
         beforeScopeId:scopeId ?? scope(before)?.character_id,scopeId:scopeId ?? scope(saved)?.character_id,
         after:root.TAAbPlaytest.freezePresetSnapshot(saved)}):undefined;
     }
-    drafts.delete(String(doc.id));selected=doc.id;feedback=notice;view='editor';
+    drafts.delete(String(doc.id));notifyDrafts();
+    if(quiet)return;
+    selected=doc.id;feedback=notice;view='editor';
     if(ui().state.route==='prompts')ui().renderStage();
     ui().toast(t('预设已保存。'),{kind:'success'});
   }
@@ -1189,7 +1253,7 @@
     return root.TAIntegrityPanel.remove('chatPresets',ctx.doc,'',ctx.guard);
   }
   function removed(id){
-    drafts.delete(String(id));
+    drafts.delete(String(id));notifyDrafts();
     if(same(recentPair?.presetId,id))recentPair=null;
     if(same(selected,id)){selected=feedback=queued=undefined;view='shelf';}
   }
@@ -1228,7 +1292,7 @@
       // The editor may have changed while a library-level wizard was open.
       currentEditor:()=>context(identity,view==='editor'?find(lib().chatPresets,selected):null),
       create(next,reason){current();return save(next,null,reason,identity);},
-      commit(next,reason,scopeId){current();return save(next,doc,reason,identity,null,scopeId);},
+      commit(next,reason,scopeId){current();return save(next,doc,reason,identity,{scopeId});},
       convertTemplate(source){
         current(source);
         const next=structuredClone(source);
@@ -1279,17 +1343,91 @@
     };
     return el('div','cp-more',trigger,list);
   }
-  async function importJson(identity){
-    const data=await pick();if(!data || identity!==owner())return;
-    const result=core.classifyImport(data.json,{name:data.name});
-    if(result.kind!=='preset')throw Error('chatPreset.invalid');
+  async function pickFiles(identity){
+    const files=await ui().pickFile('.json,application/json',true);
+    if(files)return importFiles(Array.isArray(files)?files:[files],identity);
+  }
+  function mountDrop(pane,identity){
+    pane.ondragover=event=>{
+      if(!Array.from(event.dataTransfer.types).includes('Files'))return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect='copy';
+      pane.dataset.cpDrop=t('松开以预览导入的预设');
+    };
+    pane.ondragleave=event=>{
+      if(!pane.contains(event.relatedTarget))delete pane.dataset.cpDrop;
+    };
+    pane.ondrop=event=>{
+      delete pane.dataset.cpDrop;
+      const files=Array.from(event.dataTransfer.files);
+      if(!files.length)return;
+      event.preventDefault();event.stopPropagation();
+      importFiles(files,identity).catch(warn);
+    };
+  }
+  async function importFiles(files,identity){
+    const valid=[],standalone=[],skipped=[];
+    for(const file of files){
+      if(identity!==owner())throw Error('chatPreset.stale');
+      let data;
+      try{data=await readSource(file);}
+      catch(error){skipped.push({file:file.name,reason:error.message});continue;}
+      if(root.TAStScriptInspector.isStandaloneScript(data.json)){
+        standalone.push({file:file.name,json:data.json});continue;
+      }
+      const result=core.classifyImport(data.json,{name:data.name});
+      if(result.kind==='preset')valid.push(result);
+      else skipped.push({file:file.name,reason:'chatPreset.invalid'});
+    }
+    if(!files.length || identity!==owner())return;
+    if(files.length>1)return batchImport(identity,valid,standalone,skipped);
+    if(standalone.length)return root.TAChatPresetTools.inspectScript(standalone[0].json);
+    if(skipped.length)throw Error(skipped[0].reason);
+    return importJson(valid[0],identity);
+  }
+  function batchImport(identity,valid,standalone,skipped){
+    const box=modal('批量导入预设','batch-import');
+    const stripped=valid.flatMap(item=>item.stripped),warnings=valid.flatMap(item=>item.warnings);
+    box.body.append(info('chatPreset.batchSummary',{count:valid.length,scripts:standalone.length,skipped:skipped.length}));
+    for(const {preset,scripts} of valid){
+      const count=scripts.reduce((sum,item)=>sum+item.count,0);
+      box.body.append(row(badge(t('待导入'),'ok'),raw('strong',preset.name+'.json'),
+        scripts.length?badge(t('chatPreset.embeddedCount',{count}),'warn'):null));
+    }
+    if(valid.length)box.body.append(report(stripped,warnings));
+    let clean=false;
+    if(valid.some(item=>item.scripts.length))
+      box.body.append(check('batch-clean','同时去除内嵌脚本（纯净提取原生规则）',false,on=>{clean=on;}));
+    for(const {file,json} of standalone)
+      box.body.append(row(badge(t('独立脚本'),'soft'),raw('strong',file),
+        box.button('inspect-script','只读查看脚本',()=>root.TAChatPresetTools.inspectScript(json))));
+    for(const {file,reason} of skipped)
+      box.body.append(row(badge(t('已跳过'),'warn'),raw('strong',file),info(reason)));
+    if(!valid.length)return;
+    const submit=box.button('batch-confirm','确认导入',async()=>{
+      if(identity!==owner())throw Error('chatPreset.stale');
+      const docs=valid.map(({preset})=>clean?core.stripExtensionScripts(preset).preset:preset);
+      const chatPresets=[...docs,...lib().chatPresets];
+      if(new Set(chatPresets.map(doc=>String(doc.id))).size!==chatPresets.length)throw Error('chatPreset.stale');
+      const chatPresetSnapshots=docs.map(doc=>history.createSnapshot(doc,t('批量导入预设')));
+      await ui().commitLibrary({...lib(),chatPresets},[],false,null,{chatPresetSnapshots});
+      box.close();
+      if(identity!==owner())return;
+      selected=docs[0].id;view='shelf';shelfQuery='';shelfFilter='all';
+      feedback={stripped,warnings};
+      if(ui().state.route==='prompts')ui().renderStage();
+      ui().toast(t('chatPreset.importedCount',{count:docs.length}),{kind:'success'});
+    },true);
+    box.body.append(el('div','cp-dialog-foot',submit));
+  }
+  function importJson(result,identity){
     const {preset,stripped,warnings,scripts,active,regex}=result;
     const box=modal('导入 ST JSON','import',preset.name);
     box.body.append(raw('strong',preset.name),report(stripped,warnings),info('chatPreset.assets',{active,regex}));
     if(scripts.length)box.body.append(scriptSummary(scripts));
     const submit=async clean=>{
       const copy=clean?core.stripExtensionScripts(preset).preset:preset;
-      await save(copy,null,'导入',identity,{stripped,warnings});box.close();
+      await save(copy,null,'导入',identity,{notice:{stripped,warnings}});box.close();
     };
     box.body.append(el('div','cp-dialog-foot',
       scripts.length?box.button('import-clean','纯净提取原生规则',()=>submit(true)):null,
@@ -1951,7 +2089,7 @@
     btn?.focus({preventScroll:true});btn?.scrollIntoView({block:'nearest'});
   }
   function transferActions(identity,key,deliver,enabled=true){
-    const load=action('import','导入 ST JSON',()=>importJson(identity));
+    const load=action('import','导入 ST JSON',()=>pickFiles(identity));
     load.title=t('检查文件并另存到书架');
     const send=action(key,'导出 / 同步到酒馆',deliver);
     send.disabled=!enabled;
@@ -2083,13 +2221,21 @@
     paintCards();
     migration();
   }
+  // Search restores the address before the prompts view is mounted.
+  function selectSearch(presetId,blockId){
+    reset();
+    queued=null;
+    pending={identity:library,presetId,blockId};
+  }
   function render(pane,locateId){
     reset();
     const identity=owner(),docs=lib().chatPresets;
+    mountDrop(pane,identity);
     const jump=pending?.identity===identity?pending:null;
     pending=null;
     if(jump){
       selected=jump.presetId;
+      locateId=jump.blockId ?? locateId;
       view=selected==null?'shelf':'editor';
     }
     const doc=find(docs,selected) ?? docs[0];
@@ -2126,7 +2272,7 @@
     if(!draft || !sameValue(draft.base,doc)){
       if(draft?.dirty)warn(Error('chatPreset.stale'));
       draft={base:structuredClone(doc),value:structuredClone(doc),focus:draft?.focus};
-      drafts.set(key,draft);
+      drafts.set(key,draft);notifyDrafts();
     }
     if(core.isId(locateId)){draft.focus=locateId;draft.filter=null;}
     const ctx=context(identity,draft.base,pane);
@@ -2147,7 +2293,7 @@
     modeToggle.setAttribute('role','group');
 
     const status=el('span','cp-status');status.setAttribute('role','status');
-    const discard=action('discard','放弃编辑',()=>{drafts.delete(key);render(pane);});
+    const discard=action('discard','放弃编辑',()=>{drafts.delete(key);notifyDrafts();render(pane);});
     const submit=action('save','保存预设',async()=>{
       if(!core.valid(draft.value) || pane.querySelector('input:invalid'))throw Error('chatPreset.invalid');
       await save(draft.value,draft.base,'保存预设',identity);
@@ -2157,7 +2303,10 @@
       status.dataset.dirty=String(!!draft.dirty);
       discard.disabled=submit.disabled=!draft.dirty;
     }
-    function changed(){draft.dirty=true;update();}
+    function changed(){
+      if(!draft.dirty){draft.dirty=true;notifyDrafts();}
+      update();
+    }
     name.oninput=()=>{draft.value.name=name.value;changed();};update();
 
     const invoke=fn=>()=>{ctx.guard();return fn(ctx);};
@@ -2224,7 +2373,7 @@
     }else if(queued)pane.append(info('请先保存或放弃编辑。'));
     openAssistant(doc);
   }
-  root.TAChatPresetPanel={render,fromFragment,removed,linkedPresetsFor,mountWorkPresetControl,openPreset,helpers:{el,raw,row,group,label,input,menu,check,info,badge,action,panel,modal,pick,report,diff,
+  root.TAChatPresetPanel={render,selectSearch,unsaved,saveUnsaved,discardUnsaved,fromFragment,removed,linkedPresetsFor,mountWorkPresetControl,openPreset,helpers:{el,raw,row,group,label,input,menu,check,info,badge,action,panel,modal,pick,report,diff,
     t,ui,lib,owner,has,toggle,prompt,scope,find,download,downloadNative,protectedCopy,exportControls,sameValue,roleText,scopeLabel,docStats,markerName,triggerChoices,
     extensionSummary,scriptSummary}};
 })(globalThis);

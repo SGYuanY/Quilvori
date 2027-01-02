@@ -49,6 +49,7 @@
       const candidates = [
         ...cards.map(item => ({ kind: 'character', item, ts: String(item.updatedAt || item.createdAt || '') })),
         ...books.map(item => ({ kind: 'book', item, ts: String(item.updatedAt || item.createdAt || '') })),
+        ...(lib.chatPresets || []).map(item=>({kind:'preset',item,ts:String(item.meta?.updatedAt || item.meta?.createdAt || '')})),
       ];
       if (!candidates.length) return null;
       candidates.sort((a, b) => b.ts.localeCompare(a.ts));
@@ -57,24 +58,25 @@
     const resumeMarkup = (() => {
       if (!resumeTarget) return '';
       const { kind, item } = resumeTarget;
-      const isChar = kind === 'character';
-      const rName = esc(root.TAIntegrityPanel.displayName(item));
+      const isChar=kind==='character',isPreset=kind==='preset';
+      const rName=esc(isPreset?item.name:root.TAIntegrityPanel.displayName(item));
+      const noScope=isPreset && !item.prompt_order.length;
       const imgId = isChar ? item.avatarAssetId : item.coverAssetId;
       const thumb = imgId != null && imgId !== '' && assetsById.get(String(imgId));
-      const sub = isChar
+      const sub = isPreset ? tr('chatPreset.shelfMeta',root.TAChatPresetPanel.helpers.docStats(item)) : isChar
         ? (item.tags?.length ? item.tags.slice(0, 3).join(' · ') : (item.description || '').trim().slice(0, 64))
         : `${(item.entries || []).length} ${tr('条设定')}`;
       return `<aside class="qv-resume-banner" aria-label="${esc(tr('继续上次创作'))}">
         <div class="qv-resume-inner">
           <span class="qv-resume-thumb" aria-hidden="true">${thumb ? `<img src="${esc(UI.imageUrl(thumb))}" alt="">` : '<img src="img/emblem-small.svg" alt="" class="qv-resume-emblem">'}</span>
           <div class="qv-resume-meta">
-            <span class="qv-resume-kicker"><i class="qv-pulse-dot" aria-hidden="true"></i>${tr('继续上次创作')} · ${tr(isChar ? '角色卡' : '世界书')}</span>
+            <span class="qv-resume-kicker"><i class="qv-pulse-dot" aria-hidden="true"></i>${tr('继续上次创作')} · ${tr(isPreset?'对话预设':isChar ? '角色卡' : '世界书')}</span>
             <strong data-no-translate>${rName}</strong>
-            ${sub ? `<small ${isChar ? 'data-no-translate' : ''}>${esc(sub)}</small>` : ''}
+            ${sub ? `<small ${isChar || isPreset ? 'data-no-translate' : ''}>${esc(sub)}</small>` : ''}
           </div>
           <div class="qv-resume-actions">
             <button type="button" class="btn btn-primary btn-small" data-resume-edit="${esc(item.id)}" data-resume-kind="${kind}">${icon('arrow')}<span>${tr('继续编辑')}</span></button>
-            <button type="button" class="btn btn-small" data-resume-studio="${esc(item.id)}" data-resume-kind="${kind}">${icon('studio')}<span>${tr('去沙盒试聊')}</span></button>
+            <button type="button" class="btn btn-small" ${noScope?'disabled title="'+esc(tr('请先添加作用域。'))+'"':''} data-resume-studio="${esc(item.id)}" data-resume-kind="${kind}">${icon('studio')}<span>${tr(noScope?'请先添加作用域。':'去沙盒试聊')}</span></button>
             ${showFirstStart ? '' : '<span class="qv-first-resume-slot" data-first-resume-slot></span>'}
           </div>
         </div>
@@ -202,12 +204,23 @@
       if (button.hasAttribute('data-collection-import')) document.querySelector(`[data-shell="import-${button.dataset.collectionImport}"]`)?.click();
       if (button.hasAttribute('data-resume-edit')) {
         const kind = button.dataset.resumeKind;
+        if(kind==='preset')return root.TAChatPresetPanel.openPreset(button.dataset.resumeEdit);
         const item = Store.byId(kind === 'character' ? lib.characters : lib.worldBooks, button.dataset.resumeEdit);
         if (item) root.TAWorkspace.openEntity({ kind, id: item.id });
         return;
       }
       if (button.hasAttribute('data-resume-studio')) {
         const kind = button.dataset.resumeKind;
+        if(kind==='preset'){
+          const preset=Store.byId(lib.chatPresets,button.dataset.resumeStudio);
+          if(!preset?.prompt_order.length)return;
+          const links=preset.meta.linkedWorks;
+          const linked=(rows,ids)=>ids?.map(id=>Store.byId(rows,id)).find(Boolean)?.id;
+          return root.NIJANStudio.openPlaytest({presetKind:'native',presetId:preset.id,
+            scopeId:preset.meta.activeScopeId ?? preset.prompt_order[0].character_id,
+            cardId:linked(lib.characters,links?.characterIds),bookId:linked(lib.worldBooks,links?.worldBookIds),
+            personaId:linked(lib.personas,links?.personaIds)});
+        }
         const item = Store.byId(kind === 'character' ? lib.characters : lib.worldBooks, button.dataset.resumeStudio);
         if (item) root.NIJANStudio.openPlaytest({kind,id:item.id});
         return;

@@ -293,8 +293,11 @@
     const tr = (text) => (root.TAI18n ? root.TAI18n.t(text) : text);
     const unsavedCase=state.save==='saved' && root.TAContextPanel?.hasUnsavedCases?.();
     const unsavedStory=state.save==='saved' && root.TAStoryEditor?.firstPending?.();
-    const map = { saved: tr(unsavedStory?'story.unsaved':unsavedCase?'dialogue.unsavedDraft':state.persistent ? '已保存到本机' : '仅本次打开可用'), dirty: tr('待写入'), saving: tr('正在写入…'), error: tr('未能写入') };
-    pill.className = `pill${state.save === 'error' ? ' err' : state.save === 'saved' && state.persistent && !unsavedCase && !unsavedStory ? '' : ' dirty'}`;
+    const unsavedPreset=state.save==='saved' && root.TAChatPresetPanel?.unsaved?.();
+    const draftLabel=unsavedPreset?'chatPreset.unsaved':unsavedStory?'story.unsaved':unsavedCase?'dialogue.unsavedDraft':null;
+    const map = { saved: tr(draftLabel || (state.persistent ? '已保存到本机' : '仅本次打开可用')),
+      dirty: tr('待写入'), saving: tr('正在写入…'), error: tr('未能写入') };
+    pill.className = `pill${state.save === 'error' ? ' err' : state.save === 'saved' && state.persistent && !draftLabel ? '' : ' dirty'}`;
     pill.innerHTML = `<i></i>${esc(map[state.save] || map.saved)}`;
     const review=document.getElementById('review-window-edits');
     if(review){
@@ -490,7 +493,10 @@
         void retireImageGallery(oldOwner);
       }
       state.lib = candidate; state.save = 'saved';
-      if(replacement)root.TAEditorCopilotPanel?.reset?.();
+      if(replacement){
+        root.TAChatPresetPanel?.unsaved?.();
+        root.TAEditorCopilotPanel?.reset?.();
+      }
       if(replacement && !clearVersions && transfer?.mode!=='replace'){
         root.TAStudioDrafts?.detachReferences?.();
         root.NIJANStudio?.resetAfterClear?.({worksOnly:true});
@@ -743,7 +749,38 @@
     return id === 'home' ? 'index.html' : `${id}.html`;
   }
 
+  let choosingPresetExit=false;
+  async function confirmPresetExit(url,push){
+    const panel=root.TAChatPresetPanel,identity=root.TALibraryDB?.identity?.(),t=root.TAUI.t;
+    choosingPresetExit=true;
+    try{
+      const choice=await ask({title:t('chatPreset.unsaved'),body:t('草稿只在当前窗口保留。离开前要保存所有预设修改吗？'),actions:[
+        {id:'save',label:t('保存并离开'),kind:'btn-primary'},
+        {id:'keep',label:t('保留草稿并离开')},
+        {id:'discard',label:t('放弃修改并离开'),kind:'btn-danger'},
+        {id:'stay',label:t('留在当前页')},
+      ]});
+      if(state.route!=='prompts' || root.TALibraryDB?.identity?.()!==identity)return;
+      if(choice==='save')await panel.saveUnsaved();
+      else if(choice==='discard')panel.discardUnsaved();
+      else if(choice!=='keep')return;
+      if(state.route==='prompts' && root.TALibraryDB?.identity?.()===identity)navigateNow(url,push);
+    }catch(error){toast(t(error.message || 'chatPreset.invalid'),{kind:'error'});}
+    finally{choosingPresetExit=false;}
+  }
   function openAddress(value, push = true) {
+    if(choosingPresetExit)return false;
+    if(state.route==='prompts' && root.TAChatPresetPanel?.unsaved?.()){
+      const url=new URL(value,location.href),file=url.pathname.split('/').pop() || 'index.html';
+      const target=ROUTES.find(row=>pageHref(row.id)===file);
+      if(target && target.id!=='prompts' && new URL('.',url).href===new URL('.',location.href).href){
+        void confirmPresetExit(url,push);
+        return false;
+      }
+    }
+    return navigateNow(value,push);
+  }
+  function navigateNow(value,push){
     const address=setAddress(value,push);
     if(!address)return false;
     visitAddress(address.route,address.url);
@@ -1872,6 +1909,7 @@
     window.addEventListener('quilvori-drafts',()=>document.getElementById('stage')?.refreshDraftShelf?.());
     window.addEventListener('quilvori-case-drafts',paintSave);
     window.addEventListener('quilvori-story-drafts',paintSave);
+    window.addEventListener('quilvori-preset-drafts',paintSave);
     window.addEventListener('hashchange',followLocation);
     window.addEventListener('popstate',followLocation);
     window.addEventListener('pagehide',rememberShelf);
@@ -1879,14 +1917,15 @@
       if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
       const link=event.target.closest?.('a[href]');
       if (!link || link.hasAttribute('download') || link.target && link.target !== '_self') return;
-      if (openAddress(link.href)) event.preventDefault();
+      if (openAddress(link.href) || choosingPresetExit) event.preventDefault();
     });
     window.addEventListener('beforeunload', event => {
       document.getElementById('modal-root')?.flushSettings?.();
       const keys=root.NIJANModel?.credentialStatus();
       let blocked=!!((keys?.pending && !keys.issue) || root.TAThemeWorkshop?.unsaved() || root.TATaskActivity?.pending() ||
         root.NIJANStudio?.running() || root.NIJANOrganizePanel?.running() || root.TABgTaskTray?.running());
-      const unsavedCase=root.TAContextPanel?.guardCaseUnload?.() || root.TAStoryEditor?.guardUnload?.();
+      const unsavedCase=root.TAContextPanel?.guardCaseUnload?.() || root.TAStoryEditor?.guardUnload?.() ||
+        root.TAChatPresetPanel?.unsaved?.();
       if(state.save!=='saved'){
         if(TAStore.backend!=='indexedDB' && !TAStore.hasLegacyLocks() && !replacing){
           try{TAStore.save(state.lib);state.save='saved';}catch{/* Retain the window for a failed save. */}

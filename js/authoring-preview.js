@@ -5510,7 +5510,8 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
     if(list)guide(slip,list);
     host.replaceChildren(slip);
 
-    if(!record || record.slip || record.file!==file || mismatched)return;
+    // Only an explicit match can refresh an existing card receipt after the sticker export.
+    if(!record || record.file!==file || mismatched || (record.slip && !options?.downloadUrl))return;
     record.slip=slip;
     record.attach=()=>{
       if(current!==record || slip.parentNode!==host)return;

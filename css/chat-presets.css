@@ -52,6 +52,21 @@ body.room-theme .cp-more-menu button.btn[data-cp="delete-preset"] {
 .cp-header { flex-wrap: wrap; justify-content: space-between; }
 .cp-header h2, .cp-native h2, .cp-native h3, .cp-dialog h2, .cp-dialog h3 { font-family: var(--serif); margin: 0; }
 .cp-native, .cp-dialog, section.authoring-presets { min-width: 0; overflow-wrap: anywhere; }
+.cp-native[data-cp-drop] { outline: 2px dashed var(--brass); outline-offset: -2px; }
+.cp-native[data-cp-drop]::before {
+  content: attr(data-cp-drop);
+  position: sticky;
+  top: .4rem;
+  z-index: 6;
+  padding: .75rem;
+  border-radius: var(--radius);
+  background: var(--paper);
+  color: var(--ink);
+  text-align: center;
+  pointer-events: none;
+}
+.cp-dialog[data-cp-dialog="batch-import"] .cp-actions > strong { flex: 1 1 10rem; }
+body.room-theme .cp-dialog[data-cp-dialog="batch-import"] .btn { white-space: normal; }
 :where(.cp-native, .cp-dialog, section.authoring-presets) :where(label, div, fieldset, article, section, details, select, textarea, input, button, span, strong, small, p, pre) {
   min-width: 0;
   max-width: 100%;

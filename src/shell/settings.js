@@ -451,6 +451,7 @@
     window.addEventListener('quilvori-drafts',()=>document.getElementById('stage')?.refreshDraftShelf?.());
     window.addEventListener('quilvori-case-drafts',paintSave);
     window.addEventListener('quilvori-story-drafts',paintSave);
+    window.addEventListener('quilvori-preset-drafts',paintSave);
     window.addEventListener('hashchange',followLocation);
     window.addEventListener('popstate',followLocation);
     window.addEventListener('pagehide',rememberShelf);
@@ -458,14 +459,15 @@
       if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
       const link=event.target.closest?.('a[href]');
       if (!link || link.hasAttribute('download') || link.target && link.target !== '_self') return;
-      if (openAddress(link.href)) event.preventDefault();
+      if (openAddress(link.href) || choosingPresetExit) event.preventDefault();
     });
     window.addEventListener('beforeunload', event => {
       document.getElementById('modal-root')?.flushSettings?.();
       const keys=root.NIJANModel?.credentialStatus();
       let blocked=!!((keys?.pending && !keys.issue) || root.TAThemeWorkshop?.unsaved() || root.TATaskActivity?.pending() ||
         root.NIJANStudio?.running() || root.NIJANOrganizePanel?.running() || root.TABgTaskTray?.running());
-      const unsavedCase=root.TAContextPanel?.guardCaseUnload?.() || root.TAStoryEditor?.guardUnload?.();
+      const unsavedCase=root.TAContextPanel?.guardCaseUnload?.() || root.TAStoryEditor?.guardUnload?.() ||
+        root.TAChatPresetPanel?.unsaved?.();
       if(state.save!=='saved'){
         if(TAStore.backend!=='indexedDB' && !TAStore.hasLegacyLocks() && !replacing){
           try{TAStore.save(state.lib);state.save='saved';}catch{/* Retain the window for a failed save. */}

@@ -148,17 +148,18 @@
     const transaction = cardExport(character);
     const filename = UI.safeName(character.name)+'.json';
     const pack = Store.byId(UI.state.lib.stickerPacks,character.stickerPackId);
+    let downloadUrl;
     try {
       const card = F.characterToCard(character,book);
-      UI.downloadJson(filename,card,{transaction});
+      UI.downloadJson(filename,card,{transaction,onUrl:url=>{downloadUrl=url;}});
     } catch (error) {
       UI.toast(UI.t('export.cardFailed',{reason:UI.t(error.message)}),{kind:'error',transaction});
       return;
     }
     const requested = UI.t('export.cardRequested',{format:'JSON'}), message = requested+' '+UI.t(cardImportTip);
-    UI.showExport(filename,message,transaction,{kind:'character'});
+    UI.showExport(filename,message,transaction,{kind:'character',downloadUrl});
     UI.toast(requested,{kind:'info',transaction});
-    if (pack && includeExpressions) await exportStickerFiles(pack,character.name,{filename,message,transaction});
+    if (pack && includeExpressions) await exportStickerFiles(pack,character.name,{filename,message,transaction,downloadUrl});
   }
 
   function portraitRecovery(toolbar,character,bookOf) {
@@ -206,6 +207,146 @@
       panel.focus({preventScroll:true}); panel.scrollIntoView({block:'nearest'});
       return true;
     };
+  }
+
+  // Folding belongs to the current editor, never to the exported card.
+  const greetingFolds=new WeakMap();
+  function mountGreetings(form,card,refresh){
+    const host=form.querySelector('#greetings'),first=form.querySelector('textarea[data-field="first_mes"]');
+    const lines=card.alternate_greetings,locks=root.TAWorkLocks;
+    // HTML parsing removes a leading newline after a textarea start tag.
+    first.value=card.first_mes ?? '';
+    const folded=greetingFolds.get(lines) || lines.map(()=>false);
+    greetingFolds.set(lines,folded);
+    const t=key=>UI.t(key),long=line=>line.length>=180;
+    const blocked=fields=>{
+      const live=Store.byId(UI.state.lib.characters,card.id);
+      const hits=fields.filter(field=>locks.locked(live,field)).map(field=>({target:'character',id:card.id,field}));
+      if(hits.length){UI.toast(locks.blocked(hits).message,{kind:'warning'});return true;}
+      if(live!==card || !Store.sameId(UI.state.sel.character,card.id) || UI.state.route!=='characters'){
+        UI.toast(t('开场白或当前角色已变化，未覆盖新内容。'),{kind:'warning'});
+        return true;
+      }
+      return false;
+    };
+    const editable=()=>!blocked(['alternate_greetings']);
+    function changed(){
+      card.updatedAt=stamp();
+      if(host.isConnected)refresh();
+      else UI.renderStage();
+      UI.markDirty('characters',card.id);
+    }
+    function swap(index){
+      [card.first_mes,lines[index]]=[lines[index],card.first_mes];
+      if(host.isConnected){
+        first.value=card.first_mes;
+        const meter=first.nextElementSibling;
+        if(meter?.classList.contains('len'))meter.textContent=root.TAContextPanel.sizeText(UI.estimateLength(first.value));
+        first.dispatchEvent(new Event('change',{bubbles:true}));
+        paint();
+      }
+      changed();
+    }
+    function promote(index){
+      const fields=['first_mes','alternate_greetings'];
+      if(blocked(fields))return;
+      swap(index);
+      const primary=card.first_mes,alternate=lines[index];
+      host.querySelector('[data-promote-greet="'+index+'"]').focus();
+      UI.toast(t('已与主开场白互换。'),{kind:'success',id:'promote-greeting',action:{label:t('撤销'),onClick(){
+        if(blocked(fields))return;
+        if(card.first_mes!==primary || card.alternate_greetings!==lines || lines[index]!==alternate)
+          return UI.toast(t('开场白或当前角色已变化，未覆盖新内容。'),{kind:'warning'});
+        swap(index);
+      }}});
+    }
+    function move(index,step){
+      const dest=index+step;
+      if(dest<0 || dest>=lines.length || !editable())return;
+      [lines[index],lines[dest]]=[lines[dest],lines[index]];
+      [folded[index],folded[dest]]=[folded[dest],folded[index]];
+      paint();changed();
+      const row=host.querySelectorAll('.greeting-card')[dest];
+      const direction=row.querySelector(step<0?'[data-move-greet=up]':'[data-move-greet=down]');
+      (direction.disabled?row.querySelector('[data-move-greet]:enabled'):direction).focus();
+    }
+    function button(attr,value,label,click,disabled=false){
+      const node=document.createElement('button');
+      node.type='button';node.className='btn btn-small';
+      node.dataset[attr]=String(value);node.textContent=t(label);
+      node.disabled=disabled;node.onclick=click;
+      return node;
+    }
+    const all=button('toggleAllGreets','','',()=>{
+      const expand=folded.some(Boolean),onlyLong=lines.some(long);
+      lines.forEach((line,i)=>{folded[i]=!expand && (!onlyLong || long(line));});
+      host.querySelectorAll('.greeting-card').forEach(paintFold);
+      paintAll();
+    });
+    function paintAll(){
+      const hasLong=lines.some(long),expand=folded.some(Boolean);
+      all.hidden=lines.length<2 && !hasLong && !expand;
+      all.textContent=t(expand?'展开全部':hasLong?'折叠全部长开场':'折叠全部');
+    }
+    function paintFold(row,index){
+      const closed=!!folded[index],line=lines[index],toggle=row.querySelector('[data-toggle-greet]');
+      toggle.textContent=t(closed?'展开':'收起');
+      toggle.setAttribute('aria-expanded',String(!closed));
+      toggle.setAttribute('aria-label',toggle.textContent+' · '+row.querySelector('label').textContent);
+      row.querySelector('.greeting-edit').hidden=closed;
+      const summary=row.querySelector('.greeting-summary');
+      summary.hidden=!closed;
+      if(closed){
+        summary.querySelector('span').textContent=line.replace(/\s+/g,' ').trim();
+        summary.querySelector('small').textContent=UI.t('editor.greetingLength',{count:line.length});
+      }
+    }
+    function paint(){
+      const locked=locks.locked(card,'alternate_greetings');
+      host.replaceChildren(all);
+      lines.forEach((line,index)=>{
+        const row=document.createElement('article');
+        row.className='greeting-card';
+        row.innerHTML='<div class="greeting-head"><label></label></div>'+
+          '<div class="greeting-summary"><span data-no-translate></span><small></small></div>'+
+          '<div class="greeting-edit"><textarea data-no-translate rows="3"></textarea></div>';
+        const area=row.querySelector('textarea'),head=row.querySelector('.greeting-head'),label=head.querySelector('label');
+        area.id=label.htmlFor='greeting-'+index;
+        area.dataset.greet=String(index);area.value=line;area.readOnly=locked;
+        label.textContent=UI.t('editor.greetingNumber',{index:index+1});
+        area.oninput=()=>{
+          if(!editable())return;
+          lines[index]=area.value;paintAll();changed();
+        };
+        const toggle=button('toggleGreet',index,'',()=>{
+          folded[index]=!folded[index];paintFold(row,index);paintAll();
+        });
+        const remove=button('dropGreet',index,'删除',()=>{
+          if(!editable())return;
+          lines.splice(index,1);folded.splice(index,1);paint();changed();
+        },locked);
+        remove.classList.add('btn-danger');
+        head.append(toggle);
+        for(const [direction,step,key] of [['up',-1,'上移'],['down',1,'下移']]){
+          const arrow=button('moveGreet',direction,key,()=>move(index,step),locked || index+step<0 || index+step>=lines.length);
+          arrow.title=t(key);arrow.textContent=step<0?'↑':'↓';head.append(arrow);
+        }
+        head.append(button('promoteGreet',index,'设为主开场白',()=>promote(index),
+          locked || locks.locked(card,'first_mes')),remove);
+        for(const btn of head.querySelectorAll('button:not([data-toggle-greet])'))
+          btn.setAttribute('aria-label',(btn.title || btn.textContent)+' · '+label.textContent);
+        paintFold(row,index);host.append(row);
+      });
+      const add=button('addGreet','','添加备用开场',()=>{
+        if(!editable())return;
+        lines.push('');folded.push(false);paint();changed();
+        host.querySelector('[data-greet="'+(lines.length-1)+'"]').focus();
+      },locked);
+      add.id='add-greet';host.append(add);
+      paintAll();UI.mountLengths(host);
+      host.dispatchEvent(new Event('change',{bubbles:true}));
+    }
+    paint();
   }
 
   function characters(stage) {
@@ -527,42 +668,11 @@
       if (switcher && (key==='name' || key==='avatarAssetId')) root.TACollectionControls.currentCard(switcher,character);
     },['characters',character.id]);
     mountChips(body.querySelector('#char-tags'), character.tags, '添加标签', paintPreview,['characters',character.id]);
-    const greetHost = body.querySelector('#greetings');
-    const paintGreetings = () => {
-      greetHost.innerHTML = character.alternate_greetings.map((line,index)=>{
-        const label=UI.esc(UI.t('editor.greetingNumber',{index:index+1}));
-        return `<article class="greeting-card"><div class="greeting-head"><label for="greeting-${index}">${label}</label>
-          <button type="button" class="btn btn-small btn-danger" data-drop-greet="${index}" aria-label="${UI.esc(UI.t('删除'))} · ${label}">${UI.esc(UI.t('删除'))}</button></div>
-          <textarea data-no-translate id="greeting-${index}" data-greet="${index}" rows="3">${UI.esc(line)}</textarea></article>`;
-      }).join('')+`<button type="button" class="btn btn-small" id="add-greet">${UI.esc(UI.t('添加备用开场'))}</button>`;
-      greetHost.querySelectorAll('textarea').forEach((area) => {
-        area.addEventListener('input', () => {
-          character.alternate_greetings[Number(area.dataset.greet)] = area.value;
-          macroPreview.refresh();
-          character.updatedAt = stamp();
-          UI.markDirty('characters',character.id);
-        });
-      });
-      greetHost.querySelectorAll('[data-drop-greet]').forEach((button) => {
-        button.onclick = () => {
-          character.alternate_greetings.splice(Number(button.dataset.dropGreet), 1);
-          character.updatedAt = stamp();
-          paintPreview();
-          UI.markDirty('characters',character.id);
-          paintGreetings();
-        };
-      });
-      greetHost.querySelector('#add-greet').onclick = () => {
-        character.alternate_greetings.push('');
-        UI.markDirty('characters',character.id);
-        paintGreetings();
-      };
-      UI.mountLengths(greetHost);
-      macroPreview.refresh();
-    };
-    paintGreetings();
     const form=body.querySelector('#char-form');
+    mountGreetings(form,character,()=>{paintPreview();macroPreview.refresh();});
     root.TAWorkLocks.mountCard(form,character);
+    // Read-only authors can still expand and collapse previews.
+    form.querySelectorAll('[data-toggle-greet],[data-toggle-all-greets]').forEach(btn=>{btn.disabled=false;});
     UI.mountLengths(body);
     root.TAContextPanel.mountCharacter(body,character);
     const charCtx = body.querySelector(':scope > .ctx-panel');

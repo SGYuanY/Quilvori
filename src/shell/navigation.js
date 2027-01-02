@@ -191,7 +191,38 @@
     return id === 'home' ? 'index.html' : `${id}.html`;
   }
 
+  let choosingPresetExit=false;
+  async function confirmPresetExit(url,push){
+    const panel=root.TAChatPresetPanel,identity=root.TALibraryDB?.identity?.(),t=root.TAUI.t;
+    choosingPresetExit=true;
+    try{
+      const choice=await ask({title:t('chatPreset.unsaved'),body:t('草稿只在当前窗口保留。离开前要保存所有预设修改吗？'),actions:[
+        {id:'save',label:t('保存并离开'),kind:'btn-primary'},
+        {id:'keep',label:t('保留草稿并离开')},
+        {id:'discard',label:t('放弃修改并离开'),kind:'btn-danger'},
+        {id:'stay',label:t('留在当前页')},
+      ]});
+      if(state.route!=='prompts' || root.TALibraryDB?.identity?.()!==identity)return;
+      if(choice==='save')await panel.saveUnsaved();
+      else if(choice==='discard')panel.discardUnsaved();
+      else if(choice!=='keep')return;
+      if(state.route==='prompts' && root.TALibraryDB?.identity?.()===identity)navigateNow(url,push);
+    }catch(error){toast(t(error.message || 'chatPreset.invalid'),{kind:'error'});}
+    finally{choosingPresetExit=false;}
+  }
   function openAddress(value, push = true) {
+    if(choosingPresetExit)return false;
+    if(state.route==='prompts' && root.TAChatPresetPanel?.unsaved?.()){
+      const url=new URL(value,location.href),file=url.pathname.split('/').pop() || 'index.html';
+      const target=ROUTES.find(row=>pageHref(row.id)===file);
+      if(target && target.id!=='prompts' && new URL('.',url).href===new URL('.',location.href).href){
+        void confirmPresetExit(url,push);
+        return false;
+      }
+    }
+    return navigateNow(value,push);
+  }
+  function navigateNow(value,push){
     const address=setAddress(value,push);
     if(!address)return false;
     visitAddress(address.route,address.url);
