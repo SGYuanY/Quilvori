@@ -790,7 +790,7 @@
         th: "泰语",
       }[root.TAI18n?.prefs?.lang || "zh"] || "中文";
     text += chatPresetTask(mode)
-      ? `\n用${language}撰写解说、诊断、摘要、理由与目录标题。规则正文语言严格遵循本次任务指令与 ruleLanguage 约定（未指定改写语言时沿用各块原文语言）。逐字引用原文，保留 JSON 字段名。`
+      ? `\n用${language}撰写解说、诊断、摘要、理由与目录标题。规则正文语言严格遵循本次任务指令与 ruleLanguage 约定（未指定改写语言时沿用各块原文语言）。逐字引用原文，保留 JSON 字段名，严禁新增本次契约未列出的 JSON 键。`
       : mode==='pair-review' || mode==='pair-review:plan' || mode==='persona-revise' || mode==='preset:adapt' || isCopilot(mode)
       ? `\n用${language}撰写审阅意见，修改后的字段沿用各自原文的语言，除非用户要求翻译。逐字引用原文，保留 JSON 字段名。`
       : `\n默认用${language}填写新正文、沟通答复和检查报告；用户明确指定语言时以用户要求为准。引用原文保持原样，JSON 字段名保持任务规定的格式。`;

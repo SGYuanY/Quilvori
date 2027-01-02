@@ -2215,3 +2215,194 @@ test('serialized prescriptions and organizers recover validated writable selecti
     assert.throws(()=>ai.restoreTargetProposal('organize',doc,options,forged));
   assert.throws(()=>ai.restoreTargetProposal('diagnose',doc,options,config));
 });
+
+// Exercise the last line exactly as a provider reply. Use the original
+// projection for normalization and validation so the write receipts are real.
+function validatePresetReply(app,task,input,text){
+  const parsed=app.TAJsonRecovery.parseUniqueObject(text);
+  const {result,ignored}=app.NIJANCreationOutput.normalizeTask(task,parsed,input);
+  assert.deepEqual(plain(ignored),[]);
+  const proposal=app.NIJANAI.validate(task,result,input);
+  assert.ok(!proposal.omitted,'the example must not depend on dropping invalid items');
+  return proposal;
+}
+
+for(const ruleLanguage of ['en_strong','bilingual','zh_only']){
+  test('all eight preset assistant examples survive parsing, normalization and validation · '+ruleLanguage,async t=>{
+    const {app,ai,calls}=await fixture(t);
+    const core=app.TAChatPresets,doc=core.createDefaultChatPreset('Harbor');
+    doc.prompts=[
+      {identifier:'main',role:'system',content:'使用第一人称。使用第一人称。'},
+      {identifier:'view',role:'system',content:'Limit the view.'},
+      {identifier:'chatHistory',marker:true},
+    ];
+    doc.prompt_order=[{character_id:0,order:doc.prompts.map(({identifier})=>({identifier,enabled:true}))}];
+    doc.meta.activeScopeId=0;
+    assert.ok(core.valid(doc));
+    function example(task,input){
+      const prompt=app.NIJANAI.prompt(task,input);
+      // Read-only and organization projections carry no rule-language key.
+      // Their examples should stay the same under every writing preference.
+      if(task===diagnose || task===explainBlock || task===reconcile)
+        assert.equal(app.NIJANAI.prompt(task,{...input,ruleLanguage}).split('\n').at(-1),prompt.split('\n').at(-1));
+      assert.equal(prompt.match(/^\{/gm)?.length,1,task);
+      return validatePresetReply(app,task,input,prompt.split('\n').at(-1));
+    }
+    const explanation=example(explainBlock,ai.projectExplainBlock(doc,{identifier:'main'}));
+    assert.ok(explanation.whatItControls && explanation.impactIfDisabled);
+    const design=example(architect,ai.projectArchitect({genre:'Mystery',ruleLanguage}));
+    const built=ai.buildArchitectPreset(design,{applySamplingHint:true});
+    assert.ok(core.valid(built));
+    assert.equal(built.rawParams.temperature,.8);
+    assert.equal(built.prompts.filter(p=>!p.marker).length,2);
+    assert.ok(built.prompts.some(p=>p.injection_position===1 && p.injection_depth===1 && p.injection_order===100));
+
+    const prescription=example(prescribe,ai.projectPrescribe(doc,{instruction:'Clarify the scene.',ruleLanguage}));
+    assert.deepEqual(plain(prescription.prescriptions.map(p=>p.action)),['edit','add','sampling_hint']);
+    const {next}=ai.applyPrescribe(doc,'0',{proposal:prescription,indices:[0,1,2]});
+    assert.equal(next.prompts[0].content,prescription.prescriptions[0].content);
+    assert.equal(next.prompts.at(-1).content,prescription.prescriptions[1].content);
+    assert.equal(next.prompts.at(-1).injection_depth,1);
+    assert.equal(next.rawParams.temperature,.75);
+    assert.ok(!('note' in next.rawParams));
+
+    for(const operation of [...rewriteModes,'split']){
+      const proposal=example(revise,ai.projectRevise(doc,{...revision(operation,['main']),ruleLanguage}));
+      const apply=operation==='split'?ai.applyReviseSplit:ai.applyRevise;
+      assert.ok(core.valid(apply(doc,0,{proposal}).next),operation);
+    }
+    const grouping=example(reconcile,ai.projectOrganizeUI(doc));
+    const organized=ai.applyOrganizeUI(doc,0,{proposal:grouping,groupIndices:[0],presetIndices:[0],toggleIndices:[0]});
+    assert.deepEqual(plain(app.TAChatPresetUIMeta.read(organized,0).scope.toggleableIdentifiers),['view']);
+    const stitch=example(reconcile,ai.projectStitchAdvisor(doc,[sourceBlock('pace')]));
+    const stitched=ai.applyStitchAdvisor(doc,0,{proposal:stitch,indices:[0]});
+    assert.deepEqual(plain(stitched.next.prompt_order[0].order.map(row=>row.identifier)),['main','view','pace','chatHistory']);
+    const diagnosis=example(diagnose,ai.projectDiagnose(doc));
+    assert.equal(diagnosis.findings[0].evidenceStatus,'observed');
+    assert.ok(doc.prompts[0].content.includes(diagnosis.findings[0].evidence));
+    assert.equal(calls.length,0);
+  });
+}
+
+test('architect normalizes only unused null fields and rejects stray keys, malformed hints and array roots',async t=>{
+  const {app,ai}=await fixture(t);
+  const input=ai.projectArchitect(brief);
+  const validate=raw=>validatePresetReply(app,architect,input,JSON.stringify(raw));
+  for(const samplingHint of [null,{temperature:.8,note:null}]){
+    const raw={...plan,samplingHint,blocks:[{...rule,depth:null,order:null},{...rule,placement:'at_depth'}]};
+    const proposal=validate(raw);
+    assert.deepEqual(plain(proposal),plain(ai.restoreArchitectProposal(raw)));
+    assert.ok(!('depth' in proposal.blocks[0]) && !('order' in proposal.blocks[0]));
+    assert.deepEqual([proposal.blocks[1].depth,proposal.blocks[1].order],[4,100]);
+    if(samplingHint)assert.deepEqual(plain(proposal.samplingHint),{temperature:.8});
+    else assert.ok(!('samplingHint' in proposal));
+    assert.ok(app.TAChatPresets.valid(ai.buildArchitectPreset(proposal)));
+  }
+  for(const key of ['title','reason','rationale'])assert.throws(()=>validate({...plan,[key]:'Extra'}),invalid);
+  assert.throws(()=>app.TAJsonRecovery.parseUniqueObject(JSON.stringify([plan])));
+  for(const key of ['depth','order']){
+    for(const value of [0,4,''])assert.throws(()=>validate({...plan,blocks:[{...rule,[key]:value}]}),invalid);
+    assert.throws(()=>validate({...plan,blocks:[{...rule,placement:'at_depth',[key]:null}]}),invalid);
+  }
+  for(const samplingHint of [false,[],{top_k:null},{temperature:null},{other:null},
+    ...['','   ','\ud800'].map(note=>({temperature:.8,note}))]){
+    assert.throws(()=>validate({...plan,samplingHint}),invalid);
+  }
+});
+
+test('prescriptions discard null evidence and unused positions, then restore and apply all four items',async t=>{
+  const {app,ai,doc}=await fixture(t);delete doc.rawParams.api_key;
+  const params={scopeId:'0',instruction:'Clarify the scene.'},input=ai.projectPrescribe(doc,params);
+  const raw={...rx,prescriptions:[
+    {...edit,evidence:null,evidenceStatus:'observed'},
+    {...add,placement:'at_depth',anchorId:null,depth:1,order:0},
+    {...add,anchorId:0,depth:null,order:null},
+    {...tune,samplingHint:{temperature:.7,note:null}},
+  ]};
+  const proposal=validatePresetReply(app,prescribe,input,JSON.stringify(raw));
+  const [change,deep,relative,sampling]=proposal.prescriptions;
+  assert.ok(!('evidence' in change));assert.equal(change.evidenceStatus,'unverified');
+  assert.ok(!('anchorId' in deep));assert.equal(deep.order,0);
+  assert.ok(!('depth' in relative) && !('order' in relative));assert.equal(relative.anchorId,0);
+  assert.deepEqual(plain(sampling.samplingHint),{temperature:.7});
+  for(const restored of [ai.restoreTargetProposal('prescribe',doc,params,raw),
+    ai.restoreTargetProposal('prescribe',doc,params,plain(proposal))]){
+    assert.deepEqual(plain(restored),plain(proposal));
+    const {next}=ai.applyPrescribe(doc,0,{proposal:restored,indices:[0,1,2,3]});
+    assert.equal(next.prompts[0].content,edit.content);
+    assert.equal(next.prompts.at(-2).injection_depth,1);
+    assert.equal(next.prompts.at(-2).injection_order,0);
+    assert.equal(next.prompt_order[0].order[1].identifier,next.prompts.at(-1).identifier);
+    assert.equal(next.rawParams.temperature,.7);
+  }
+});
+
+test('prescription requirements, numeric sampling and verbatim evidence stay strict',async t=>{
+  const {app,ai,doc}=await fixture(t);
+  const input=ai.projectPrescribe(doc,{instruction:'Help'});
+  const validate=item=>validatePresetReply(app,prescribe,input,JSON.stringify({...rx,prescriptions:[item]}));
+  const {title,...missingTitle}=tune,{reason,...missingReason}=tune;
+  const {placement,anchorId,...body}=add;
+  for(const item of [missingTitle,missingReason,{...tune,note:'Misplaced'},{...tune,samplingHint:{note:null}},
+    {...tune,samplingHint:{temperature:.7,top_k:null}},{...body,at_depth:1},{...add,placement:'main'},
+    {...edit,evidence:null,evidenceStatus:'guessed'},
+    ...[false,42,{},[],'x'.repeat(4097),'\ud800'].map(evidence=>({...edit,evidence})),
+    ...['','   ','\udfff'].map(note=>({...tune,samplingHint:{temperature:.7,note}}))]){
+    assert.throws(()=>validate(item),invalid);
+  }
+  assert.throws(()=>app.TAJsonRecovery.parseUniqueObject(JSON.stringify([rx])));
+  for(const evidence of ['Watch the tide…','Zero: Watch the tide.','Watch the sea.']){
+    assert.equal(validate({...edit,evidence,evidenceStatus:'observed'}).prescriptions[0].evidenceStatus,'unverified');
+  }
+});
+
+test('prescription and stitch locations accept null only on the inactive branch, including zero IDs',async t=>{
+  const {app,ai,doc}=await fixture(t);delete doc.rawParams.api_key;
+  const input=ai.projectPrescribe(doc,{instruction:'Add a rule.'});
+  const target=ai.projectStitchAdvisor(doc,[sourceBlock('pace')]);
+  const {anchorId,...body}=add;
+  for(const validate of [
+    (placement,fields)=>validatePresetReply(app,prescribe,input,
+      JSON.stringify({...rx,prescriptions:[{...body,placement,...fields}]})).prescriptions[0],
+    (anchor,fields)=>validatePresetReply(app,reconcile,target,
+      JSON.stringify({...advice,placements:[{candidateIndex:0,anchor,...fields}]})).placements[0],
+  ]){
+    const deep=validate('at_depth',{anchorId:null});
+    assert.ok(!('anchorId' in deep));assert.deepEqual([deep.depth,deep.order],[4,100]);
+    for(const anchorId of [0,'0',''])assert.throws(()=>validate('at_depth',{anchorId}),invalid);
+    for(const key of ['depth','order'])assert.throws(()=>validate('at_depth',{[key]:null}),invalid);
+    for(const position of ['before','after']){
+      for(const anchorId of [0,'0','00']){
+        const relative=validate(position,{anchorId,depth:null,order:null});
+        assert.equal(relative.anchorId,anchorId);assert.ok(!('depth' in relative) && !('order' in relative));
+      }
+      assert.throws(()=>validate(position,{anchorId:null}),invalid);
+      for(const key of ['depth','order'])for(const value of [0,4,'']){
+        assert.throws(()=>validate(position,{anchorId:0,[key]:value}),invalid);
+      }
+    }
+  }
+});
+
+test('observed findings require all cited blocks in full and a continuous quote from just one',async t=>{
+  const {doc,project,answers,model,checkPrivacy}=await fixture(t);
+  doc.prompts.push({identifier:'bell',content:'Wait for the bell.'},{identifier:'long',content:'A'.repeat(4097)});
+  doc.prompt_order[0].order.push({identifier:'bell'},{identifier:'long'});
+  const input=project();
+  assert.ok(input.catalog.some(row=>row.identifier==='00'));
+  assert.ok(input.prompts.find(row=>row.identifier==='long').truncated);
+  const rows=[
+    {...finding,identifiers:[0,'bell'],evidence:'the bell'},
+    {...finding,identifiers:[]},
+    {...finding,identifiers:[0,'00']},
+    {...finding,identifiers:['0','long']},
+    {...finding,identifiers:[0,'bell'],evidence:'Watch the tide. Wait for the bell.'},
+    {...finding,evidence:'Zero: Watch the tide.'},
+    {...finding,evidence:'观察潮汐。'},
+  ];
+  answers.push(chat({...ok,findings:rows}));
+  const result=await model.runTask(diagnose,input);
+  assert.deepEqual(plain(result.findings.map(item=>item.evidenceStatus)),
+    ['observed',...rows.slice(1).map(()=>'unverified')]);
+  checkPrivacy();
+});

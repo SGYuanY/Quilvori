@@ -489,10 +489,17 @@ namespace TAChatPresetAI {
     exact(raw,[...Object.keys(sampling),'note']);
     const hint:Record<string,number|string>={};
     for(const [key,value] of Object.entries(raw)){
-      if(key==='note')hint.note=shortText(value,500);
-      else hint[key]=numberIn(value,...sampling[key]!,key==='top_k');
+      if(key==='note'){
+        if(value!=null)hint.note=shortText(value,500);
+      }else hint[key]=numberIn(value,...sampling[key]!,key==='top_k');
     }
     return hint;
+  }
+  // Null is allowed only for inapplicable position fields. At depth,
+  // default an omitted number but reject an explicit null.
+  function depthFields(item:Row){
+    return {depth:item.depth!==undefined?numberIn(item.depth,0,16,true):4,
+      order:item.order!==undefined?numberIn(item.order,0,1000,true):100};
   }
   function architecture(raw:unknown){
     exact(raw,['name','summary','blocks','samplingHint']);
@@ -504,12 +511,12 @@ namespace TAChatPresetAI {
         typeof enabled==='boolean' && Array.isArray(when) && when.every(k=>triggers.includes(k)) &&
         new Set(when).size===when.length,responseError);
       const depth=placement==='at_depth';
-      check(depth || !('depth' in item || 'order' in item),responseError);
+      check(depth || (item.depth==null && item.order==null),responseError);
       return {name:shortText(item.name),role,content:shortText(item.content,12000),placement,enabled,triggers:[...when],
-        ...(depth?{depth:numberIn('depth' in item?item.depth:4,0,16,true),order:numberIn('order' in item?item.order:100,0,1000,true)}:{})};
+        ...(depth?depthFields(item):{})};
     });
     return {name:shortText(raw.name),summary:shortText(raw.summary,2000),blocks,
-      ...('samplingHint' in raw?{samplingHint:samplingHint(raw.samplingHint)}:{})};
+      ...(raw.samplingHint!=null?{samplingHint:samplingHint(raw.samplingHint)}:{})};
   }
   function checkIndices(indices:number[],length:number){
     check(Array.isArray(indices) && indices.every(i=>Number.isSafeInteger(i) && i>=0 && i<length) &&
@@ -980,11 +987,10 @@ namespace TAChatPresetAI {
   }
   function location(item:Row,anchor:unknown,anchors:Set<string>):Location|null{
     if(anchor==='at_depth'){
-      check(!('anchorId' in item),responseError);
-      return {anchor,depth:numberIn('depth' in item?item.depth:4,0,16,true),
-        order:numberIn('order' in item?item.order:100,0,1000,true)};
+      check(item.anchorId==null,responseError);
+      return {anchor,...depthFields(item)};
     }
-    check((anchor==='before' || anchor==='after') && !('depth' in item || 'order' in item) &&
+    check((anchor==='before' || anchor==='after') && item.depth==null && item.order==null &&
       validReference(item.anchorId),responseError);
     return anchors.has(String(item.anchorId))?{anchor,anchorId:item.anchorId}:null;
   }
@@ -1001,7 +1007,7 @@ namespace TAChatPresetAI {
     for(const [index,item] of raw.prescriptions.entries()){
       check(object(item),responseError);
       const {action,evidence,evidenceStatus}=item;
-      check((evidence===undefined || wellFormed(evidence) && evidence.length<=excerptLimit) &&
+      check((evidence==null || wellFormed(evidence) && evidence.length<=excerptLimit) &&
         (evidenceStatus===undefined || evidenceStatus==='observed' || evidenceStatus==='unverified'),responseError);
       const observed=evidenceStatus==='observed' && text(evidence) && evidenceSources.some(body=>body.includes(evidence));
       const detail={title:shortText(item.title),reason:shortText(item.reason,2000),...(text(evidence)?{evidence}:{}),

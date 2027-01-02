@@ -681,3 +681,68 @@ test('preset writing strategies align with the system language, work mode and JS
     assert.equal(/\p{Script=Han}/u.test(content),lang!=='en_strong');
   }
 });
+
+test('preset prompts name only legal explanation fields and require one object with no undeclared keys',()=>{
+  const {ai,model}=fixture();
+  for(const [task,context,allowed,forbidden] of [
+    ['architect',{brief:{genre:'Mystery'}},/顶层 name、summary.*块内 name.*samplingHint\.note/,/\b(?:title|reason|rationale)\b/],
+    ['prescribe',{},/summary.*prescriptions\[\]\.title.*prescriptions\[\]\.reason.*add.*name.*samplingHint\.note/,/\brationale\b/],
+    ['revise',{mode:'split'},/summary.*parts\[\]\.name.*parts\[\]\.rationale/,/\b(?:title|reason)\b/],
+    ...['slim','sharpen','positive','adapt_style','custom'].map(mode=>
+      ['revise',{mode},/summary.*changes\[\]\.rationale/,/\b(?:name|title|reason)\b/]),
+    ['explain_block',{}],['diagnose',{}],['reconcile',{mode:'organize_ui'}],['reconcile',{mode:'stitch_advisor'}],
+  ]){
+    const key='chat-preset:'+task, prompt=ai.prompt(key,context);
+    const contract=prompt.split('【输出 JSON 契约】')[1];
+    assert.match(contract,/顶层.*单个 JSON 对象.*不要用数组包裹.*仅返回契约列出的键/);
+    assert.doesNotMatch(prompt,/limitations/);
+    assert.match(model.systemPrompt(prompt,key),/逐字引用原文，保留 JSON 字段名，严禁新增本次契约未列出的 JSON 键。/);
+    if(allowed){
+      assert.match(prompt,allowed);
+      assert.doesNotMatch(prompt,forbidden);
+      assert.match(prompt,/使用界面语言。严禁添加契约未列出的额外键/);
+    }
+  }
+});
+
+test('architect and prescription examples show depth and nested sampling fields for each rule language',()=>{
+  const {ai}=fixture();
+  const defaults=JSON.parse(ai.prompt('chat-preset:prescribe',{}).split('\n').at(-1)).prescriptions;
+  assert.match(defaults[1].content,/^<rule_pace>[A-Z].*<\/rule_pace>$/);
+  for(const ruleLanguage of ['en_strong','bilingual','zh_only']){
+    const design=ai.prompt('chat-preset:architect',{brief:{ruleLanguage}});
+    assert.match(design,/顶层仅含 name、summary、blocks 和可选 samplingHint.*省略.*null/);
+    assert.match(design,/非 at_depth.*禁.*depth、order/);
+    const {blocks,samplingHint}=JSON.parse(design.split('\n').at(-1));
+    assert.equal(blocks[0].placement,'main');
+    assert.deepEqual([blocks[1].placement,blocks[1].depth,blocks[1].order],['at_depth',1,100]);
+    assert.deepEqual(samplingHint,{temperature:0.8,note:'保持叙事克制'});
+    const prompt=ai.prompt('chat-preset:prescribe',{ruleLanguage});
+    assert.match(prompt,/无论哪种 action.*每项.*必填 action、title、reason/);
+    assert.match(prompt,/add 加.*placement.*仅取 before、after 或 at_depth.*before\/after.*anchorId.*禁带 depth、order/);
+    assert.match(prompt,/at_depth 禁带 anchorId.*"placement":"at_depth"/);
+    assert.match(prompt,/sampling_hint.*必填 action、title、reason.*note 必须放在 samplingHint 内部.*禁止放在处方项顶层/);
+    assert.match(prompt,/未截断.*prompts\[\]\.content.*chatSamples.*逐字复制.*单一连续.*observed.*unverified/);
+    const {prescriptions}=JSON.parse(prompt.split('\n').at(-1));
+    assert.deepEqual(prescriptions.map(p=>p.action),['edit','add','sampling_hint']);
+    for(const p of prescriptions)assert.ok(p.title.trim() && p.reason.trim() && !('note' in p));
+    const [edit,add,tune]=prescriptions;
+    assert.deepEqual([add.placement,add.depth,add.order],['at_depth',1,100]);
+    assert.equal(tune.samplingHint.temperature,.75);
+    assert.ok(tune.samplingHint.note.trim());
+    for(const [item,tag] of [[blocks[0],'view'],[blocks[1],'agency'],[edit,'agency'],[add,'pace']]){
+      assert.equal(item.content.startsWith('<rule_'+tag+'>'),ruleLanguage!=='zh_only');
+      assert.equal(/\p{Script=Han}/u.test(item.content),ruleLanguage!=='en_strong');
+    }
+  }
+});
+
+test('diagnostics require a verifiable quote and the stitch advisor separates anchors from depth',()=>{
+  const {ai}=fixture();
+  const diagnosis=ai.prompt('chat-preset:diagnose',{});
+  assert.match(diagnosis,/observed.*identifiers.*非空.*全部.*未截断.*prompts.*catalog.*truncated/);
+  assert.match(diagnosis,/evidence.*content.*逐字复制.*单一连续.*翻译.*改写.*拼接.*省略号.*块名/);
+  const advice=ai.prompt('chat-preset:reconcile',{mode:'stitch_advisor'});
+  assert.match(advice,/anchor 仅取 before、after 或 at_depth.*before\/after.*anchorId.*禁带 depth、order/);
+  assert.match(advice,/at_depth.*"anchor":"at_depth".*禁带 anchorId/);
+});
