@@ -32,9 +32,13 @@
     const status = element('p', null, 'help'), preview = element('div', null, 'stack');
     status.setAttribute('role', 'status'); preview.dataset.personaAiPreview = '';
     host.replaceChildren(heading, element('p', tr('persona.aiScope'), 'help'), label, actions, status, preview);
+    root.TAAuthoringPresetPanel?.mountCompactBadge?.(heading,{
+      task:'persona-revise',busy:()=>!!session.controller || !!session.applying,
+    });
 
     function paint(job) {
       const busy = !!job.controller || !!job.applying;
+      heading.refreshAuthoringBadge?.();
       start.disabled = busy || !job.prompt.trim(); stop.hidden = !job.controller;
       prompt.disabled = busy;
       const phase = {running: 'persona.aiRunning', ready: 'persona.aiPreview', stopped: '已停止请求，原稿保持原样。', saved: 'persona.aiSaved'};

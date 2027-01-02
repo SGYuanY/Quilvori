@@ -56,18 +56,21 @@
     }));
     const official=action('official-templates','官方精选母版',()=>paint(true));
     const custom=action('my-templates','📌 我的母版',()=>paint(false));
-    const tabs=el('div','cp-pills',official,custom);
+    const writing=action('authoring-templates','写卡底层母版',()=>paint(true,true));
+    const tabs=el('div','cp-pills',official,custom,writing);
     const header=el('div','cp-bank-bar',tabs,blank),caption=el('p','help');
     box.body.append(header,caption,grid);
-    function paint(isOfficial){
-      official.setAttribute('aria-pressed',String(isOfficial));
+    function paint(isOfficial,authoring=false){
+      const instantiate=authoring?catalog.instantiateAuthoring:catalog.instantiate;
+      writing.setAttribute('aria-pressed',String(authoring));
+      official.setAttribute('aria-pressed',String(isOfficial && !authoring));
       custom.setAttribute('aria-pressed',String(!isOfficial));
       caption.textContent=t(isOfficial?'官方母版只读，创建后可自由编辑副本。':'编辑母版不会改变已派生的预设。');
       grid.replaceChildren();
-      const rows=isOfficial?catalog.list():mine;
+      const rows=authoring?catalog.listAuthoring():isOfficial?catalog.list():mine;
       if(!rows.length)grid.append(info('还没有母版，可以从空白开始或另存官方母版。'));
       rows.forEach((item,index)=>{
-        const doc=isOfficial?catalog.get(item.id):item;
+        const doc=authoring?catalog.getAuthoring(item.id):isOfficial?catalog.get(item.id):item;
         const name=isOfficial?t(item.name):doc.name,summary=isOfficial?t(item.summary):doc.meta.templateSummary;
         const card=el('article','cp-template-card qv-glass-panel');
         card.dataset.cpTemplate=String(doc.id);
@@ -80,10 +83,10 @@
         card.append(info('chatPreset.shelfMeta',docStats(doc)),directory(doc,isOfficial));
         if(isOfficial){
           const create=box.button('use-template','以此创建预设',async()=>{
-            await ctx.create(catalog.instantiate(item.id,{name}),'以此创建预设');box.close();
+            await ctx.create(instantiate(item.id,{name}),'以此创建预设');box.close();
           },true);
           const copy=box.button('copy-template','另存为我的母版',async()=>{
-            await ctx.create(catalog.instantiate(item.id,{name,asTemplate:true,templateSummary:summary}),'存为我的母版');
+            await ctx.create(instantiate(item.id,{name,asTemplate:true,templateSummary:summary}),'存为我的母版');
             box.close();
           });
           card.append(row(create,copy));

@@ -32,7 +32,7 @@ namespace TAChatPresetCatalog {
     return value;
   }
   const descriptions=freeze(designs.map(({id,name,summary,tags})=>({id,name,summary,tags})));
-  const app=globalThis as typeof globalThis & {TAI18n?:{prefs?:{lang?:string}}};
+  const app=globalThis as typeof globalThis & {TAI18n?:{prefs?:{lang?:string};t?(key:string):string}};
   const docs=new Map<string,Document>();
   export function list(){return descriptions;}
   export function get(id:string){
@@ -60,6 +60,9 @@ namespace TAChatPresetCatalog {
   export function instantiate(id:string,options:{name?:string;asTemplate?:boolean;templateSummary?:string}={}){
     const original=get(id);
     if(!original)throw Error('chatPreset.invalid');
+    return copyDesign(original,options);
+  }
+  function copyDesign(original:Document,options:{name?:string;asTemplate?:boolean;templateSummary?:string}){
     const doc=saveAsTemplate(original,{name:options.name,summary:options.templateSummary});
     if(!options.asTemplate){
       delete doc.meta.isTemplate;
@@ -80,6 +83,47 @@ namespace TAChatPresetCatalog {
     if(options.summary!==undefined)meta.templateSummary=options.summary;
     if(!TAChatPresets.valid(copy))throw Error('chatPreset.invalid');
     return copy;
+  }
+  // Writing presets are independent from the five interactive chat designs.
+  // The rule bodies are authored material, kept verbatim across UI languages.
+  const writingDesigns=[
+    {id:'authoring_clean_craft',name:'写卡专用 · 质感与去套话通用版',
+      summary:'用职业动作、个人选择与说话习惯写出人物差异。',
+      rules:[
+        ['具体的生活细节','先找出材料里最能区分这个人的一件事。把性格落在一次有代价的选择上，写清他当时想得到什么，怕失去什么，最后为谁让了一步。人物有彼此矛盾的习惯时，交代各自出现的条件。把职业写进手上的步骤、经常检查的地方、特别在意的差错。材料没有给出具体履历时，保留不确定处，别用凭空补出的往事解释一切。'],
+        ['自然的语言','用原文语言的自然语序。让动作找到具体的主语和对象，删去翻译腔的连接词、抽象的程度副词以及可以套在任何人身上的赞美。每处感官描写都要能改变判断或行动。例如潮湿让纸张粘住，他会先分开纸角再翻页。选一处最贴切的触觉、声音或气味，给读者留下辨认的空间。相邻两段换一个观察角度，避免重复解释同一件事。'],
+        ['对白与动机','给每个人一套说话习惯。谁爱先报数字，谁先问对方来意，谁遇到难题会改用敬称，都应随处境自然显露。对白里让此刻的目的先行，关系远近从称呼和省略里透出。写世界设定时，说明规矩由谁执行，普通人如何发现规矩变了，违反它会付出什么。沿用已有专名、时间、视角和因果，只在任务指定的栏位里展开。'],
+      ]},
+    {id:'authoring_literary_restraint',name:'写卡专用 · 冷峻白描与克制张力版',
+      summary:'让精确的动词、物件位置和未说出口的话承载张力。',
+      rules:[
+        ['动作与空间','从已有材料中挑出一个能看见的动作，用最准确的动词写下。先弄清屋里有哪些人，门朝哪里开，光从哪一侧来。盯住手里的东西，从谁手里交到谁手里，放下以后还在原处。下一步动作要接得上距离、姿势与时间。换场时留一个可以确认方位的物件或声音。只写当前视角能知道的事实，保留材料里的未知。'],
+        ['留白与张力','紧要处用短句，一句只落一个动作。需要交代因果时，允许句子慢下来。人物犹豫，可以写他把已经收好的工具又摆回桌面。让读者自己发现这一步多余。情绪藏在反常的次序、停顿和改变的称呼里。删去替人物宣告心情的旁白，删去重复描画同一种气氛的比喻。动静之间留一点时间，让先前的选择显出后果。'],
+        ['克制的叙述','每句对白都有具体对象，保留他们各自的词汇、身份和知情范围。面对同一件事，有人追问时间，有人只问钥匙在哪。容许答非所问，前提是读者能从细节辨出回避的是什么。写世界规则时，先写一条限制，再写它如何改变日常做法。收束在确实发生的变化上，省去说教、感叹和抒情总结。既有事实与字段用途始终优先。'],
+      ]},
+  ] as const;
+  const writingDescriptions=freeze(writingDesigns.map(({id,name,summary})=>({id,name,summary})));
+  export function listAuthoring(){return writingDescriptions;}
+  export function getAuthoring(id:string){
+    const design=writingDesigns.find(item=>item.id===id);
+    if(!design)return;
+    const key=(app.TAI18n?.prefs?.lang ?? 'zh')+':'+id;
+    const cached=docs.get(key);
+    if(cached)return cached;
+    const prompts=design.rules.map(([name,content],index)=>({identifier:id+'_'+index,
+      name:app.TAI18n?.t?.(name) ?? name,role:'system',content}));
+    const order=prompts.map(({identifier})=>({identifier,enabled:true}));
+    const {preset}=TAChatPresets.importNativePreset({prompts,prompt_order:[{character_id:100001,order}]},
+      {id,name:design.name});
+    preset.meta.isTemplate=true;
+    preset.meta.templateSummary=design.summary;
+    docs.set(key,freeze(preset));
+    return preset;
+  }
+  export function instantiateAuthoring(id:string,options:{name?:string;asTemplate?:boolean;templateSummary?:string}={}){
+    const doc=getAuthoring(id);
+    if(!doc)throw Error('chatPreset.invalid');
+    return copyDesign(doc,options);
   }
   export function createBlankTemplate(name:string,summary?:string){
     return PresetLayout.create([],{name,asTemplate:true,templateSummary:summary});

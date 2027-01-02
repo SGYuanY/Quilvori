@@ -236,8 +236,11 @@
       '</div><pre data-copilot-thinking data-no-translate></pre></section><section data-copilot-result></section>'+
       (s.receipt?button('撤销上一次应用','data-copilot-undo'):'');
     const picker=root.TAProfilePicker.create({profileId:s.profileId,disabled:!!s.controller || s.saving,
-      onChange:id=>{s.profileId=id;paintScope();}});
+      onChange:id=>{s.profileId=id;paintScope();get('header > div').refreshAuthoringBadge?.();}});
     get('[data-copilot-options]').prepend(picker);
+    root.TAAuthoringPresetPanel?.mountCompactBadge?.(get('header > div'),{
+      task:'copilot:revise',profileId:()=>s.profileId,busy:()=>!!s.controller || s.saving,
+    });
     showPlan(s);
     if(s.controller || s.saving){
       for(const control of body.querySelectorAll('input,select,textarea,button'))control.disabled=!control.hasAttribute('data-copilot-stop');

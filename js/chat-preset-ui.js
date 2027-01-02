@@ -3,6 +3,20 @@
   if(!root.TAI18n)return;
   const languages=['zh','en','ja','ru','ko','th'];
   const phrases={
+    '写卡底层母版':["写卡底层母版","Card writing templates","カード創作用テンプレート","Шаблоны для написания карточек","카드 창작용 템플릿","แม่แบบสำหรับเขียนการ์ด"],
+    '写卡专用 · 质感与去套话通用版':["写卡专用 · 质感与去套话通用版","Card writing · Concrete detail without clichés","カード創作 · 細部を描き、常套句を避ける","Карточки · Живые детали без штампов","카드 창작 · 상투어 없는 구체적 묘사","เขียนการ์ด · เน้นรายละเอียด เลี่ยงคำซ้ำซาก"],
+    '用职业动作、个人选择与说话习惯写出人物差异。':["用职业动作、个人选择与说话习惯写出人物差异。","Distinguish characters through their work, choices and speech.","仕事の所作、選択、口癖で人物を描き分けます。","Покажите характер через работу, выбор и манеру речи.","직업적 행동, 선택, 말버릇으로 인물의 차이를 드러냅니다.","แยกบุคลิกผ่านท่าทางในการทำงาน การตัดสินใจ และวิธีพูด"],
+    '具体的生活细节':["具体的生活细节","Everyday detail","暮らしの細部","Бытовые детали","구체적인 일상 묘사","รายละเอียดในชีวิตประจำวัน"],
+    '自然的语言':["自然的语言","Natural wording","自然な言葉遣い","Естественный язык","자연스러운 말투","ภาษาที่เป็นธรรมชาติ"],
+    '对白与动机':["对白与动机","Dialogue and motivation","台詞と動機","Диалог и мотивы","대화와 동기","บทสนทนาและแรงจูงใจ"],
+    '写卡专用 · 冷峻白描与克制张力版':["写卡专用 · 冷峻白描与克制张力版","Card writing · Spare prose and quiet tension","カード創作 · 簡潔な描写と静かな緊張感","Карточки · Лаконичность и скрытое напряжение","카드 창작 · 간결한 묘사와 절제된 긴장감","เขียนการ์ด · บรรยายกระชับและสื่อความตึงเครียดอย่างสุขุม"],
+    '让精确的动词、物件位置和未说出口的话承载张力。':["让精确的动词、物件位置和未说出口的话承载张力。","Build tension with precise verbs, the placement of objects and what goes unsaid.","的確な動詞、物の位置、言わずに残した言葉で緊張感を生みます。","Передайте напряжение через точные глаголы, расположение предметов и недосказанность.","정확한 동사와 사물의 위치, 꺼내지 않은 말로 긴장감을 만듭니다.","สร้างความตึงเครียดด้วยคำกริยาที่แม่นยำ ตำแหน่งสิ่งของ และสิ่งที่ไม่ได้พูด"],
+    '动作与空间':["动作与空间","Movement and space","動作と空間","Движение и пространство","동작과 공간","การเคลื่อนไหวและพื้นที่"],
+    '留白与张力':["留白与张力","Subtext and tension","余白と緊張感","Недосказанность и напряжение","여백과 긴장감","นัยแฝงและความตึงเครียด"],
+    '克制的叙述':["克制的叙述","Restrained narration","抑制の効いた語り","Сдержанное повествование","절제된 서술","การเล่าเรื่องอย่างสุขุม"],
+    '底层创作预设使用中':["底层创作预设使用中","In use as a writing preset","創作プリセットとして使用中","Используется для написания текстов","창작 프리셋으로 사용 중","กำลังใช้เป็นพรีเซ็ตการเขียน"],
+    '管理底层预设':["管理底层预设","Manage writing preset","創作プリセットを管理","Настроить пресет для творчества","창작 프리셋 관리","จัดการพรีเซ็ตการเขียน"],
+    '设为底层创作预设':["设为底层创作预设","Use as writing preset","創作プリセットに設定","Использовать для творчества","창작 프리셋으로 설정","ตั้งเป็นพรีเซ็ตการเขียน"],
     'chatPreset.pageTitle':["对话预设","Chat Presets","会話プリセット","Пресеты чата","대화 프리셋","พรีเซ็ตแชต"],
     'chatPreset.unsaved':["对话预设未保存","Unsaved chat presets","会話プリセットに未保存の変更あり","Пресеты чата не сохранены","저장하지 않은 대화 프리셋","ยังไม่ได้บันทึกพรีเซ็ตแชต"],
     '草稿只在当前窗口保留。离开前要保存所有预设修改吗？':["草稿只在当前窗口保留。离开前要保存所有预设修改吗？","Drafts stay in this window only. Save all preset changes before leaving?","下書きはこのウィンドウ内でのみ保持されます。移動前にすべての変更を保存しますか？","Черновики хранятся только в этом окне. Сохранить все изменения пресетов перед переходом?","초안은 이 창에만 남습니다. 이동하기 전에 프리셋 변경 사항을 모두 저장할까요?","ฉบับร่างจะอยู่ในหน้าต่างนี้เท่านั้น ต้องการบันทึกการเปลี่ยนแปลงพรีเซ็ตทั้งหมดก่อนออกไหม"],
@@ -2095,6 +2109,25 @@
     send.disabled=!enabled;
     return el('div','cp-transfer',load,send);
   }
+  function bindingBadge(host,doc,editor){
+    if(!root.TAAuthoringPresetPanel)return;
+    host.dataset.authoringBadge='';
+    host.refreshAuthoringBadge=()=>{
+      host.querySelector('[data-base-link]')?.remove();
+      const profiles=root.TAAuthoringPreset.bindingsForPreset(lib(),doc.id);
+      if(!editor && !profiles.length)return;
+      const strip=el('div','cp-base-link');
+      strip.dataset.baseLink='';
+      if(profiles.length)strip.append(badge(t('底层创作预设使用中'),'ok'));
+      if(editor)strip.append(action('base-preset',profiles.length?'管理底层预设':'设为底层创作预设',()=>{
+        guard(doc,editor.identity);
+        if(!profiles.length && editor.draft.dirty)throw Error('请先保存或放弃编辑。');
+        root.TAAuthoringPresetPanel.openSettings(profiles[0],profiles.length?undefined:doc.id);
+      }));
+      host.append(strip);
+    };
+    host.refreshAuthoringBadge();
+  }
   function renderShelf(pane,docs,activeDoc,identity){
     const tools=root.TAChatPresetTools,ctx=context(identity,null,pane);
     const latest=activeDoc ?? docs[0];
@@ -2194,6 +2227,7 @@
         card.dataset.cpCard=String(doc.id);card.dataset.cpTone=String(index%4);
         const topTags=el('div','cp-card-tags',badge(t(tag.label),tag.kind));
         if(doc.meta.isTemplate)topTags.append(badge(t('📌 我的母版'),'warn'));
+        bindingBadge(topTags,doc);
         const rightTags=el('div','cp-actions');
         if(dirty)rightTags.append(badge(t('编辑中'),'warn'));
         if(stats.priv)rightTags.append(badge(t('chatPreset.privateCount',{count:stats.priv}),'danger'));
@@ -2343,6 +2377,7 @@
         el('div','cp-editor-id',backBtn,name,switcher),
         el('div','cp-save-cluster',modeToggle,status,submit,discard)),
       el('div','cp-toolbar-split',focusBar,linkedControl(ctx),more));
+    bindingBadge(headCard,doc,{identity,draft});
     if(doc.meta.isTemplate){
       const summary=input('template-summary',draft.value.meta.templateSummary ?? '');
       summary.maxLength=400;summary.setAttribute('aria-label',t('母版简介'));summary.placeholder=t('母版简介');
@@ -4700,18 +4735,21 @@
     }));
     const official=action('official-templates','官方精选母版',()=>paint(true));
     const custom=action('my-templates','📌 我的母版',()=>paint(false));
-    const tabs=el('div','cp-pills',official,custom);
+    const writing=action('authoring-templates','写卡底层母版',()=>paint(true,true));
+    const tabs=el('div','cp-pills',official,custom,writing);
     const header=el('div','cp-bank-bar',tabs,blank),caption=el('p','help');
     box.body.append(header,caption,grid);
-    function paint(isOfficial){
-      official.setAttribute('aria-pressed',String(isOfficial));
+    function paint(isOfficial,authoring=false){
+      const instantiate=authoring?catalog.instantiateAuthoring:catalog.instantiate;
+      writing.setAttribute('aria-pressed',String(authoring));
+      official.setAttribute('aria-pressed',String(isOfficial && !authoring));
       custom.setAttribute('aria-pressed',String(!isOfficial));
       caption.textContent=t(isOfficial?'官方母版只读，创建后可自由编辑副本。':'编辑母版不会改变已派生的预设。');
       grid.replaceChildren();
-      const rows=isOfficial?catalog.list():mine;
+      const rows=authoring?catalog.listAuthoring():isOfficial?catalog.list():mine;
       if(!rows.length)grid.append(info('还没有母版，可以从空白开始或另存官方母版。'));
       rows.forEach((item,index)=>{
-        const doc=isOfficial?catalog.get(item.id):item;
+        const doc=authoring?catalog.getAuthoring(item.id):isOfficial?catalog.get(item.id):item;
         const name=isOfficial?t(item.name):doc.name,summary=isOfficial?t(item.summary):doc.meta.templateSummary;
         const card=el('article','cp-template-card qv-glass-panel');
         card.dataset.cpTemplate=String(doc.id);
@@ -4724,10 +4762,10 @@
         card.append(info('chatPreset.shelfMeta',docStats(doc)),directory(doc,isOfficial));
         if(isOfficial){
           const create=box.button('use-template','以此创建预设',async()=>{
-            await ctx.create(catalog.instantiate(item.id,{name}),'以此创建预设');box.close();
+            await ctx.create(instantiate(item.id,{name}),'以此创建预设');box.close();
           },true);
           const copy=box.button('copy-template','另存为我的母版',async()=>{
-            await ctx.create(catalog.instantiate(item.id,{name,asTemplate:true,templateSummary:summary}),'存为我的母版');
+            await ctx.create(instantiate(item.id,{name,asTemplate:true,templateSummary:summary}),'存为我的母版');
             box.close();
           });
           card.append(row(create,copy));

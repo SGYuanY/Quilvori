@@ -585,7 +585,8 @@ var TAModelProviders;
     TAModelProviders.geminiInput = geminiInput;
     function cachePlan(messages, protocol, config, record, prefix, continuation = false, payloadIndex = 1) {
         const scene = continuation ? 'continuation' : record.task;
-        const reusable = ['playtest', 'pair-review', 'pair-review:plan', 'edit', 'discuss', 'continuation', 'world-blueprint', 'world-blueprint:entry-continue'].includes(scene) ||
+        const reusable = ['playtest', 'pair-review', 'pair-review:plan', 'edit', 'discuss', 'continuation', 'world-blueprint', 'world-blueprint:entry-continue',
+            'first-card:draft', 'first-card:revise', 'world-blueprint:entry', 'persona-revise', 'preset:adapt'].includes(scene) ||
             record.task.startsWith('create:') || record.task.startsWith('copilot:');
         let anchor = prefix ? payloadIndex : -1, text = prefix?.staticPart || '';
         if (scene === 'playtest') {
@@ -599,16 +600,32 @@ var TAModelProviders;
                 anchor--;
             text = messages.slice(0, Math.max(0, anchor + 1)).map(m => piece(m.content)).join('\n\n');
         }
-        // Only reusable material counts. A long dynamic instruction must not
-        // trigger a paid write. Standalone consumers may omit the estimator.
-        const estimatedPrefixTokens = text ? app.TAContext?.estimate(text, 'claude').tokens ??
-            Math.ceil(text.replace(/[^\x00-\x7f]/gu, 'xxxx').length / 4) : 0;
-        const enabled = config.prefixCache !== false;
+        const estimate = (value) => value ? app.TAContext?.estimate(value, 'claude').tokens ??
+            Math.ceil(value.replace(/[^\x00-\x7f]/gu, 'xxxx').length / 4) : 0;
+        const estimatedPrefixTokens = estimate(text), enabled = config.prefixCache !== false;
         const info = { scene, enabled, estimatedPrefixTokens, breakpoints: 0 };
         record.cacheMetadata = info;
-        if (!enabled || !reusable || protocol !== 'anthropic' || estimatedPrefixTokens < 1024 || anchor < 0)
+        if (!enabled || !reusable || protocol !== 'anthropic')
             return;
-        return { anchor, info, prefix };
+        if (estimatedPrefixTokens >= 1024 && anchor >= 0)
+            return { anchor, info, prefix };
+        if (scene === 'playtest' || record.catalogOnly)
+            return;
+        // An undersized manuscript prefix must never borrow tokens from the
+        // system. Only the independently reusable leading instructions qualify.
+        const system = [];
+        for (const message of messages) {
+            if (message.role !== 'system')
+                break;
+            const value = piece(message.content);
+            if (value.trim())
+                system.push(value);
+        }
+        const systemTokens = estimate(system.join('\n\n'));
+        if (systemTokens < 1024)
+            return;
+        info.estimatedPrefixTokens = systemTokens;
+        return { anchor: -1, info };
     }
     function anthropicInput(messages, preserveOrder = false, plan) {
         const system = [], turns = [];
@@ -647,12 +664,16 @@ var TAModelProviders;
         return { ...(instruction ? { system: plan ? [mark(instruction)] : instruction } : {}), messages: turns };
     }
     TAModelProviders.anthropicInput = anthropicInput;
-    function countBody(messages, config, preserveOrder = false, payloadIndex = 1, prefix) {
+    function countBody(messages, config, preserveOrder = false, payloadIndex = 1, prefix, task = prefix || payloadIndex > 1 ? 'edit' : preserveOrder ? 'playtest' : 'test') {
         if (config.protocol === 'anthropic') {
-            // Keep the same text block boundaries for a long playtest prefix.
-            // Only generation gets cache metadata and emits cache_control.
-            const plan = preserveOrder ? cachePlan(messages, 'anthropic', config, { task: prefix ? 'edit' : 'playtest' }, prefix, false, payloadIndex) : undefined;
-            return { model: config.model, ...anthropicInput(messages, preserveOrder, plan && { anchor: plan.anchor, prefix: plan.prefix }) };
+            // Match generation's text block boundaries without emitting cache_control.
+            const catalogOnly = task.startsWith('chat-preset:');
+            const plan = cachePlan(messages, 'anthropic', config, { task: catalogOnly ? 'edit' : task, catalogOnly }, prefix, false, payloadIndex);
+            const input = anthropicInput(messages, preserveOrder, plan && { anchor: plan.anchor, prefix: plan.prefix });
+            if (preserveOrder && input.messages.at(-1)?.role === 'assistant' &&
+                claudeThinking(task, config.reasoningEffort ?? 'auto', config.maxOutputTokens || 16384))
+                input.messages.push({ role: 'user', content: '.' });
+            return { model: config.model, ...input };
         }
         const id = geminiModelId(config.model), input = geminiInput(messages, preserveOrder, prefix, payloadIndex);
         if (!id)
@@ -1770,9 +1791,19 @@ var TAAuthoringPreset;
     const host = globalThis;
     const markers = new Set(host.TAChatPresets?.SYSTEM_MARKER_IDS ?? ['worldInfoBefore', 'personaDescription',
         'charDescription', 'charPersonality', 'scenario', 'worldInfoAfter', 'dialogueExamples', 'chatHistory']);
-    const tasks = new Set(['first-card:brief', 'first-card:draft', 'first-card:revise', 'world-blueprint:outline',
-        'world-blueprint:entry', 'world-blueprint:entry-continue', 'edit', 'pair-review', 'pair-review:plan',
-        'copilot:clarify', 'copilot:revise', 'discuss', 'ideas', 'questions', 'persona-revise', 'preset:adapt']);
+    const writing = new Set(['create:character', 'create:world', 'first-card:draft', 'first-card:revise',
+        'world-blueprint:entry', 'world-blueprint:entry-continue', 'edit', 'pair-review', 'copilot:revise',
+        'persona-revise', 'preset:adapt']);
+    const planning = new Set(['first-card:brief', 'world-blueprint:outline', 'pair-review:plan',
+        'copilot:clarify', 'discuss', 'ideas', 'questions']);
+    function appliesTo(binding, task) {
+        if (writing.has(task))
+            return binding.includeWritingTasks !== false;
+        if (planning.has(task))
+            return binding.includePlanningTasks === true;
+        return task.startsWith('chat-preset:') && binding.includePresetTasks === true;
+    }
+    TAAuthoringPreset.appliesTo = appliesTo;
     const sameId = (a, b) => host.TAStore?.sameId?.(a, b) ?? (a != null && b != null && String(a) === String(b));
     function emptyBinding() {
         return { enabled: false, presetId: null, scopeId: null, blockMode: 'selected', blockIds: [] };
@@ -1785,6 +1816,15 @@ var TAAuthoringPreset;
         return Object.hasOwn(config.byProfile, profileId) ? config.byProfile[profileId] : config.default;
     }
     TAAuthoringPreset.bindingFor = bindingFor;
+    function bindingsForPreset(lib, presetId) {
+        const config = lib?.settings?.authoringBasePreset;
+        if (config?.version !== 1)
+            return [];
+        return [['', config.default], ...Object.entries(config.byProfile)]
+            .filter(([, binding]) => binding.enabled && sameId(binding.presetId, presetId))
+            .map(([profileId]) => profileId);
+    }
+    TAAuthoringPreset.bindingsForPreset = bindingsForPreset;
     function scopeOf(doc, id) {
         const target = id ?? doc.meta.activeScopeId ?? doc.prompt_order[0]?.character_id;
         return doc.prompt_order.find(scope => sameId(scope.character_id, target));
@@ -1818,16 +1858,49 @@ var TAAuthoringPreset;
         return rows;
     }
     TAAuthoringPreset.blocks = blocks;
+    // Inspect the local projection only. An XML wrapper around a writing
+    // instruction is not, by itself, a request for an XML response.
+    const formatLocks = [
+        /<\/?(?:ta_(?:plan|zh|source|hub|record)|UpdateVariable)(?=[\s/>])/i,
+        /(?:首(?:个)?字符|起始字符|开头|必须以|只能以|始终以|first\s+character|(?:start|begin)s?\s+with)[^\n<>。.!?]{0,42}<(?!\/)/i,
+        /以\s*["“「']?(?:<(?!\/)[^>\n]{0,64}>?|XML|状态栏)["”」']?\s*(?:开头|开始)/i,
+        /(?:必须|仅限|只(?:能)?|强制)\s*(?:输出|返回|使用)\s*(?:XML|状态栏|<(?!\/))/i,
+        /\b(?:output|return|(?:start|begin)s?\s+with)\s+(?:only\s+)?(?:xml\b|<(?!\/))/i,
+        /(?:禁止|不得|不要|严禁|不能|不许|不可|拒绝|不允许)\s*(?:(?:输出|返回|使用|用|生成|采用)\s*)?(?:(?:任何|有效的?)\s*)?JSON\b/i,
+        /\b(?:never|do\s+not|don['’]t|no)\s+(?:(?:output|return|use|generate|emit|produce)\s+)?(?:(?:a|any|valid)\s+)?json\b/i,
+        /\bjson\s*(?:is\s+)?(?:forbidden|prohibited|not allowed)/i,
+    ];
+    const macro = /\{\{\s*[a-z_][^{}]*\}\}/i;
+    function inspectBlock(row) {
+        const risks = [];
+        if (row.privateBlock)
+            return { tokens: 0, risks };
+        const text = row.content ?? '', tokens = TAModelProviders.estimatePayload(text);
+        if (formatLocks.some(pattern => pattern.test(text)))
+            risks.push('format_lock');
+        const script = text.indexOf('<%');
+        if (macro.test(text) || (script >= 0 && text.indexOf('%>', script + 2) >= 0))
+            risks.push('st_macro');
+        if (row.role === 'assistant')
+            risks.push('assistant_prefill');
+        if (tokens > 1500)
+            risks.push('large_block');
+        return { tokens, risks };
+    }
+    TAAuthoringPreset.inspectBlock = inspectBlock;
+    function compatibleBlockIds(doc, scopeId) {
+        return blocks(doc, scopeId).filter(row => row.enabled &&
+            inspectBlock(row).risks.every(risk => risk === 'large_block')).map(row => row.id);
+    }
+    TAAuthoringPreset.compatibleBlockIds = compatibleBlockIds;
     const rank = (role) => role === 'assistant' ? 0 : role === 'user' ? 1 : 2;
     function resolve(lib, task, options = {}) {
         const result = { active: false, missing: false, selfReference: false, name: '', pre: [], post: [],
             count: 0, tokens: 0, skippedPrivateCount: 0 };
         const binding = bindingFor(lib, options.profileId);
-        if (!binding?.enabled)
+        if (!binding?.enabled || !appliesTo(binding, task))
             return result;
         if (task.startsWith('chat-preset:')) {
-            if (!binding.includePresetTasks)
-                return result;
             // A new architecture brief has no target. Other unidentified
             // projections cannot prove they are independent of this preset.
             if (sameId(binding.presetId, options.presetId) || (options.presetId == null && task !== 'chat-preset:architect')) {
@@ -1835,8 +1908,6 @@ var TAAuthoringPreset;
                 return result;
             }
         }
-        else if (!task.startsWith('create:') && !tasks.has(task))
-            return result;
         const docs = lib?.chatPresets ?? [], id = binding.presetId;
         const doc = id == null ? undefined : host.TAStore?.byId?.(docs, id) ?? docs.find(p => sameId(p.id, id));
         if (!doc || !scopeOf(doc, binding.scopeId)) {
@@ -1869,33 +1940,53 @@ var TAAuthoringPreset;
     }
     TAAuthoringPreset.resolve = resolve;
     const guard = '只按本次任务的输出约定返回一个合法的 JSON 对象。';
+    const boundary = '【附加写作规则】以下规则仅约束文风、人物质感与叙事细节，不得覆盖任务边界、字段规范或 JSON 输出格式。';
+    // The preset assistant compares literal blocks. For that wire contract,
+    // keep the separator on the preceding system turn. The combined instruction
+    // and the number of messages stay identical; recovery keeps the clean core.
+    function literalPresetTurns(turns) {
+        const [system, rule] = turns;
+        if (system?.role !== 'system' || rule?.role !== 'system' || !rule.content.startsWith(boundary + '\n\n'))
+            return turns;
+        return [{ role: 'system', content: system.content + '\n\n' + boundary },
+            { role: 'system', content: rule.content.slice(boundary.length + 2) }, ...turns.slice(2)];
+    }
+    TAAuthoringPreset.literalPresetTurns = literalPresetTurns;
     function assemble(resolution, core, { json = true, fragment = false } = {}) {
         const { pre, post } = resolution;
+        // Keep recovery's original task instruction immutable. Native APIs can
+        // only promote a continuous leading run of system messages.
+        const leading = core[0]?.role === 'system' ? 1 : 0;
+        const preSystem = pre.filter(turn => turn.role === 'system');
+        if (preSystem.length)
+            preSystem[0] = { role: 'system', content: boundary + '\n\n' + preSystem[0].content };
+        const opening = [...preSystem, ...pre.filter(turn => turn.role !== 'system')];
+        const head = [...core.slice(0, leading), ...opening];
         let end = post.length;
         while (end && post[end - 1].role === 'assistant')
             end--;
         const tail = post.slice(0, end);
         if (!fragment) {
-            if (json && post.length)
+            if (json && (pre.length || post.length))
                 tail.push({ role: 'system', content: guard });
             tail.push(...post.slice(end));
         }
-        const messages = fragment ? [...pre, ...core.slice(0, 2), ...tail, ...core.slice(2)] : [...pre, ...core, ...tail];
-        const { active, name, selfReference, count, tokens } = resolution;
-        const basePresetMeta = { active, name, selfReference, count, tokens };
-        if (fragment && end < post.length) {
-            basePresetMeta.count = pre.length + tail.length;
-            basePresetMeta.active = basePresetMeta.count > 0;
-            basePresetMeta.tokens = basePresetMeta.active ? TAModelProviders.estimatePayload(JSON.stringify([...pre, ...tail])) : 0;
-        }
-        return { messages, coreInstructionIndex: pre.length, payloadIndex: pre.length + 1,
-            anchorIndex: fragment ? messages.length - 2 : undefined, preserveOrder: basePresetMeta.active, basePresetMeta };
+        const body = core.slice(leading);
+        const messages = fragment ? [...head, ...body.slice(0, 1), ...tail, ...body.slice(1)] : [...head, ...body, ...tail];
+        const size = (turns) => turns.length ? TAModelProviders.estimatePayload(JSON.stringify(turns)) : 0;
+        const preTokens = size(opening), postTokens = size(tail);
+        const count = pre.length + (fragment ? end : post.length);
+        const basePresetMeta = { active: count > 0, name: resolution.name, selfReference: resolution.selfReference,
+            count, tokens: preTokens + postTokens };
+        return { messages, coreInstructionIndex: leading ? 0 : pre.length, payloadIndex: head.length,
+            anchorIndex: fragment ? messages.length - 2 : undefined, preserveOrder: basePresetMeta.active, basePresetMeta,
+            preTokens, postTokens };
     }
     TAAuthoringPreset.assemble = assemble;
     // The preview contains roles only. Use native adapters so coalesced
     // messages and protocol-specific tail protection match the request.
     function previewWireSequence(resolution, protocol, config = {}) {
-        const { messages, preserveOrder } = assemble(resolution, [{ role: 'system', content: 'instruction' }, { role: 'user', content: 'payload' }]);
+        const { messages, preserveOrder, preTokens, postTokens, basePresetMeta } = assemble(resolution, [{ role: 'system', content: 'instruction' }, { role: 'user', content: 'payload' }]);
         let roles = messages.map(m => m.role), note = '';
         if (protocol === 'gemini') {
             const record = { task: 'edit', reasoningEffort: 'auto', transportNote: '' };
@@ -1911,7 +2002,8 @@ var TAAuthoringPreset;
                 note = TAModelProviders.protectedTail;
             }
         }
-        return { roles, note, tokens: resolution.tokens, skippedPrivateCount: resolution.skippedPrivateCount };
+        return { roles, note, tokens: basePresetMeta.tokens, preCount: resolution.pre.length, preTokens,
+            postCount: resolution.post.length, postTokens, skippedPrivateCount: resolution.skippedPrivateCount };
     }
     TAAuthoringPreset.previewWireSequence = previewWireSequence;
 })(TAAuthoringPreset || (TAAuthoringPreset = {}));
@@ -1924,7 +2016,28 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
   const languages=['zh','en','ja','ru','ko','th'];
   const row=values=>Object.fromEntries(languages.map((lang,i)=>[lang,values[i]]));
   const phrases=[
-    ['改稿示例 · 前置规则 → 核心指令与稿件 → 后置规则与输出格式要求。','Editing example · Opening rules → instructions and draft → closing rules and output format.','推敲の例 · 前置ルール → 指示と原稿 → 後置ルールと出力形式。','Пример правки · Начальные правила → инструкции и текст → конечные правила и формат ответа.','수정 예시 · 앞 규칙 → 지시와 원고 → 뒤 규칙과 출력 형식.','ตัวอย่างการแก้ไข · กฎนำ → คำสั่งและต้นฉบับ → กฎท้ายและรูปแบบผลลัพธ์'],
+    ["输出格式锁","Fixed output format","出力形式の固定","Жёсткий формат вывода","출력 형식 고정","บังคับรูปแบบผลลัพธ์"],
+    ["未展开的酒馆宏","Unexpanded ST macro","未展開の ST マクロ","Нераскрытый макрос ST","미처리 ST 매크로","มาโคร ST ที่ยังไม่ถูกแทนค่า"],
+    ["助手预填受限","Assistant prefill limits","アシスタント事前入力の制限","Ограничение начала ответа","어시스턴트 미리 채우기 제한","ข้อจำกัดการเติมข้อความผู้ช่วยล่วงหน้า"],
+    ["较大规则块","Large block","大きなブロック","Большой блок","큰 블록","บล็อกใหญ่"],
+    ["前置规则","Opening rule","前置ルール","Начальное правило","앞 규칙","กฎนำ"],
+    ["后置规则","Closing rule","後置ルール","Конечное правило","뒤 규칙","กฎท้าย"],
+    ["收起正文","Hide text","本文を閉じる","Скрыть текст","본문 접기","ซ่อนเนื้อหา"],
+    ["任务指令与稿件","Task and manuscript","タスクの指示と原稿","Задача и рукопись","작업 지시와 원고","คำสั่งงานและต้นฉบับ"],
+    ["预设占用较多上下文，建议精简规则，为稿件留出空间。","The preset uses a large share of the context. Trim rules to leave room for the draft.","プリセットが多くのコンテキストを占めています。ルールを減らして原稿の余地を確保してください。","Пресет занимает много места в контексте. Сократите правила, чтобы оставить место для рукописи.","프리셋이 컨텍스트를 많이 차지합니다. 원고를 위해 규칙을 줄여 보세요.","พรีเซ็ตใช้บริบทมาก ควรลดกฎเพื่อเว้นที่ให้ต้นฉบับ"],
+    ["一键生成写卡专用预设并绑定","Create and enable a card writing preset","カード創作用プリセットを作成して適用","Создать и подключить пресет для карточек","카드 창작 프리셋 생성 및 연결","สร้างและเชื่อมพรีเซ็ตเขียนการ์ด"],
+    ["打开预设工作台","Open preset editor","プリセット編集を開く","Открыть редактор пресетов","프리셋 편집기 열기","เปิดตัวแก้ไขพรีเซ็ต"],
+    ["一键仅选纯写作兼容块","Select writing-compatible blocks only","創作向けのブロックだけを選択","Выбрать только совместимые блоки","창작에 적합한 블록만 선택","เลือกเฉพาะบล็อกที่ใช้เขียนได้"],
+    ["复制为写卡专用副本","Make a copy for card writing","カード創作用に複製","Создать копию для карточек","카드 창작용 사본 만들기","ทำสำเนาสำหรับเขียนการ์ด"],
+    ["确认绑定","Confirm binding","適用を確定","Подтвердить привязку","연결 확인","ยืนยันการเชื่อม"],
+    ["已预选兼容规则。确认后才会更换全局底层预设。","Compatible rules are preselected. Confirm to change the global writing preset.","互換ルールを仮選択しました。確定すると全体の創作プリセットが変わります。","Совместимые правила выбраны. Подтвердите смену общего пресета для творчества.","호환 규칙을 미리 선택했습니다. 확인하면 전체 창작 프리셋이 변경됩니다.","เลือกกฎที่เข้ากันได้ไว้แล้ว ยืนยันเพื่อเปลี่ยนพรีเซ็ตการเขียนส่วนกลาง"],
+    ["没有兼容的已启用规则。请生成写卡预设，或复制副本后编辑。","No enabled rules are compatible. Create a writing preset or edit a copy.","使用中のルールに適合するものがありません。創作用プリセットを作るか複製を編集してください。","Нет совместимых активных правил. Создайте пресет для карточек или отредактируйте копию.","사용 중인 호환 규칙이 없습니다. 창작 프리셋을 만들거나 사본을 편집하세요.","ไม่มีกฎที่เปิดใช้และเข้ากันได้ ลองสร้างพรีเซ็ตเขียนการ์ดหรือแก้ไขสำเนา"],
+    ["Gemini 和开启思考的 Claude 会在末尾助手预填后补一条用户消息。预填内容不参与 JSON 拼接。","Gemini and Claude with thinking add a user turn after a final assistant prefill. Prefills are excluded from JSON assembly.","Gemini と思考を有効にした Claude は末尾のアシスタント事前入力の後にユーザー発言を加えます。事前入力は JSON に連結されません。","Gemini и Claude с включённым размышлением добавляют реплику пользователя после начала ответа ассистента. Это начало не входит в итоговый JSON.","Gemini와 사고 모드 Claude는 마지막 어시스턴트 미리 채우기 뒤에 사용자 메시지를 추가합니다. 미리 채운 내용은 JSON에 합치지 않습니다.","Gemini และ Claude ที่เปิดโหมดคิดจะเพิ่มข้อความผู้ใช้หลังข้อความผู้ช่วยที่เติมไว้ท้ายสุด ข้อความที่เติมไว้จะไม่ถูกนำมาต่อใน JSON"],
+    ["正文创作与改稿（默认开）","Writing and revision (on by default)","執筆と推敲（既定でオン）","Написание и правка (по умолчанию вкл.)","본문 작성과 수정(기본 켜짐)","การเขียนและแก้ไข (เปิดโดยค่าเริ่มต้น)"],
+    ["规划与头脑风暴（默认关）","Planning and brainstorming (off by default)","企画と発想（既定でオフ）","Планирование и поиск идей (по умолчанию выкл.)","기획과 아이디어 구상(기본 꺼짐)","การวางแผนและระดมความคิด (ปิดโดยค่าเริ่มต้น)"],
+    ["当前未勾选任何生效任务类型","No task types selected","適用するタスクが未選択です","Не выбран ни один тип задач","선택한 작업 유형이 없습니다","ยังไม่ได้เลือกประเภทงาน"],
+    ["成人内容设置、模型审核倾向和创作页文风也会影响提示词，请检查规则是否相互矛盾。","Adult content settings, model moderation preferences and the writing style also affect prompts. Check for conflicting rules.","成人向け設定、モデルの審査傾向、創作画面の文体も指示に影響します。ルールの矛盾を確認してください。","Настройки контента для взрослых, модерации модели и стиля текста тоже влияют на запрос. Проверьте, нет ли противоречий.","성인 콘텐츠 설정, 모델 검토 성향, 창작 화면의 문체도 프롬프트에 영향을 줍니다. 규칙 간 충돌을 확인하세요.","การตั้งค่าเนื้อหาผู้ใหญ่ การกลั่นกรองของโมเดล และสำนวนในหน้าเขียนมีผลต่อคำสั่งด้วย โปรดตรวจสอบกฎที่ขัดกัน"],
+    ["此任务未启用底层预设","Preset off for this task","このタスクでは未適用","Для этой задачи пресет отключён","이 작업에서 프리셋 꺼짐","งานนี้ไม่ได้ใช้พรีเซ็ต"],
     ["重命名","Rename","名前を変更","Переименовать","이름 바꾸기","เปลี่ยนชื่อ"],
     ["复制配置","Duplicate profile","設定を複製","Создать копию","설정 복제","ทำสำเนาโปรไฟล์"],
     ["删除配置","Delete profile","設定を削除","Удалить профиль","설정 삭제","ลบโปรไฟล์"],
@@ -2040,6 +2153,15 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
     ['建议在模型设置中降低推理强度（如改为“低”或“关闭”）后重试。','Try lowering Reasoning Effort (e.g. to Low or Off) in Model Settings and retry.','モデル設定で推論強度を下げる（「低」または「オフ」など）してから再試行してください。','Попробуйте снизить уровень рассуждений (например, до «Низкий» или «Выкл») в настройках модели и повторите запрос.','모델 설정에서 추론 강도를 낮춘 뒤(예: 낮음 또는 끄기) 다시 시도해 보세요.','ลองลดระดับการให้เหตุผลในตั้งค่าโมเดล (เช่น เป็น ต่ำ หรือ ปิด) แล้วลองใหม่อีกครั้ง'],
   ];
   const templates={
+    'model.baseBlock':row(["{position} · {role} · 约 {tokens} Token","{position} · {role} · ~{tokens} tokens","{position} · {role} · 約 {tokens} トークン","{position} · {role} · около {tokens} токенов","{position} · {role} · 약 {tokens}토큰","{position} · {role} · ประมาณ {tokens} โทเคน"]),
+    'model.baseOpening':row(["核心系统指令与前置规则（{count} 块，约 {tokens} Token）","Core instructions and opening rules ({count} blocks, ~{tokens} tokens)","基本システム指示と前置ルール（{count} ブロック、約 {tokens} トークン）","Основные инструкции и начальные правила (блоков {count}, около {tokens} токенов)","핵심 시스템 지시와 앞 규칙(블록 {count}개, 약 {tokens}토큰)","คำสั่งระบบหลักและกฎนำ ({count} บล็อก ประมาณ {tokens} โทเคน)"]),
+    'model.baseEnding':row(["后置规则与格式保护（{count} 块，约 {tokens} Token）","Closing rules and format check ({count} blocks, ~{tokens} tokens)","後置ルールと形式の保護（{count} ブロック、約 {tokens} トークン）","Конечные правила и защита формата (блоков {count}, около {tokens} токенов)","뒤 규칙과 형식 보호(블록 {count}개, 약 {tokens}토큰)","กฎท้ายและการกำกับรูปแบบ ({count} บล็อก ประมาณ {tokens} โทเคน)"]),
+    'model.baseWindow':row(["预设约占上下文窗口的 {percent}%（窗口 {size} Token）","Preset uses ~{percent}% of the {size}-token window","プリセットはコンテキストの約 {percent}%（全 {size} トークン）","Пресет занимает около {percent}% окна в {size} токенов","프리셋이 컨텍스트의 약 {percent}% 사용(전체 {size}토큰)","พรีเซ็ตใช้ประมาณ {percent}% ของหน้าต่างบริบท {size} โทเคน"]),
+    'model.baseCopy':row(["{name} · 写卡专用","{name} · Card writing","{name} · カード創作用","{name} · Для карточек","{name} · 카드 창작용","{name} · เขียนการ์ด"]),
+    'model.baseCreated':row(["已创建并绑定「{name}」","Created and linked “{name}”","「{name}」を作成して適用しました","Создан и привязан пресет «{name}»","‘{name}’ 생성 및 연결 완료","สร้างและเชื่อม “{name}” แล้ว"]),
+    'model.baseSelected':row(["已选 {count} 个兼容块，跳过 {skipped} 个风险块。","Selected {count} compatible blocks and skipped {skipped} flagged blocks.","互換ブロック {count} 件を選択し、リスクのある {skipped} 件を除外しました。","Выбрано совместимых блоков: {count}. Пропущено рискованных: {skipped}.","호환 블록 {count}개를 선택하고 위험 블록 {skipped}개를 건너뛰었습니다.","เลือกบล็อกที่เข้ากันได้ {count} บล็อก และข้ามบล็อกที่เสี่ยง {skipped} บล็อก"]),
+    'model.baseFormatError':row(["本次挂载了底层创作预设「{name}」（{count} 块，约 {tokens} Token）。格式规则可能与 JSON 输出冲突，请暂停预设或检查冲突块后重试。","The writing preset “{name}” added {count} blocks (~{tokens} tokens). Its format rules may conflict with JSON. Pause it or review flagged blocks before retrying.","創作プリセット「{name}」の {count} ブロック（約 {tokens} トークン）を使用しました。書式が JSON と競合する可能性があります。一時停止するか該当箇所を確認して再試行してください。","Пресет «{name}» добавил блоков: {count} (около {tokens} токенов). Формат может конфликтовать с JSON. Приостановите пресет или проверьте блоки перед повтором.","창작 프리셋 ‘{name}’의 블록 {count}개(약 {tokens}토큰)를 사용했습니다. 형식 규칙이 JSON과 충돌할 수 있습니다. 프리셋을 일시 중지하거나 표시된 블록을 확인한 후 다시 시도하세요.","ใช้พรีเซ็ตการเขียน “{name}” จำนวน {count} บล็อก (ประมาณ {tokens} โทเคน) รูปแบบอาจขัดกับ JSON โปรดหยุดพรีเซ็ตชั่วคราวหรือตรวจบล็อกที่มีปัญหาก่อนลองใหม่"]),
+    'model.baseBudgetError':row(["本次挂载了底层创作预设「{name}」（{count} 块，约 {tokens} Token）。请尝试暂停底层预设或精简规则后重试。","The writing preset “{name}” added {count} blocks (~{tokens} tokens). Try pausing it or trimming the rules.","創作プリセット「{name}」の {count} ブロック（約 {tokens} トークン）を使用しました。一時停止するかルールを減らして再試行してください。","Пресет «{name}» добавил блоков: {count} (около {tokens} токенов). Приостановите его или сократите правила и повторите попытку.","창작 프리셋 ‘{name}’의 블록 {count}개(약 {tokens}토큰)를 사용했습니다. 프리셋을 일시 중지하거나 규칙을 줄인 후 다시 시도하세요.","ใช้พรีเซ็ตการเขียน “{name}” จำนวน {count} บล็อก (ประมาณ {tokens} โทเคน) ลองหยุดพรีเซ็ตชั่วคราวหรือลดจำนวนกฎแล้วลองใหม่"]),
     'model.confirmDelete':row(["确定删除模型配置「{name}」及其保存的凭据吗？","Delete model profile “{name}” and its saved credentials?","モデル設定「{name}」と保存済み認証情報を削除しますか？","Удалить профиль «{name}» и сохранённые данные доступа?","‘{name}’ 모델 설정과 저장된 인증 정보를 삭제할까요?","ลบโปรไฟล์โมเดล “{name}” และข้อมูลรับรองที่บันทึกไว้หรือไม่"]),
     'model.baseSummary':row(["底层创作预设 · {name}（已挂载 {count} 块 · 约 {tokens} Token）","Writing preset · {name} ({count} blocks · ~{tokens} tokens)","創作プリセット · {name}（{count} ブロック · 約 {tokens} トークン）","Базовый пресет · {name} (блоков {count} · около {tokens} токенов)","창작 프리셋 · {name} (블록 {count}개 · 약 {tokens} 토큰)","พรีเซ็ตการเขียน · {name} ({count} บล็อก · ประมาณ {tokens} โทเคน)"]),
     'model.basePreview':row(["规则 {count} 块 · 约 {tokens} Token · 跳过 {skipped} 个私密块","{count} rule blocks · ~{tokens} tokens · {skipped} private blocks skipped","ルール {count} 件 · 約 {tokens} トークン · 非公開 {skipped} 件を除外","Правил {count} · около {tokens} токенов · пропущено личных блоков {skipped}","규칙 {count}개 · 약 {tokens} 토큰 · 비공개 블록 {skipped}개 제외","กฎ {count} บล็อก · ประมาณ {tokens} โทเคน · ข้ามบล็อกส่วนตัว {skipped} รายการ"]),
@@ -2874,64 +2996,199 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
     parent.append(label);
     return box;
   }
+  const stale='目标已更改，请重新检查后再应用。';
+  const owner=()=>root.TALibraryDB?.identity?.();
+  const warn=key=>ui().toast(t(key),{kind:'warning'});
+  function button(id,key,fn){
+    const node=element('button',t(key),'btn btn-small');
+    node.type='button';node.id='authoring-base-'+id;node.onclick=fn;
+    return node;
+  }
   function refreshBadge(){
-    document.querySelector('#stage .ai-workbench')?.refreshAuthoringBadge?.();
+    for(const host of root.document?.querySelectorAll?.('[data-authoring-badge]') ?? [])host.refreshAuthoringBadge?.();
   }
   function save(config){
     library().settings.authoringBasePreset=config;
     ui().markDirty('settings');
     refreshBadge();
   }
+  function updated(config,profile,next){
+    if(!profile)return {...config,default:next};
+    const byProfile={...config.byProfile};
+    if(next)byProfile[profile]=next;
+    else delete byProfile[profile];
+    return {...config,byProfile};
+  }
+  function pauseBinding(profileId,name){
+    const lib=library(),config=lib.settings.authoringBasePreset,binding=engine.bindingFor(lib,profileId);
+    const doc=root.TAStore.byId(lib.chatPresets,binding?.presetId);
+    if(!binding?.enabled || !doc || (name!=null && name!==doc.name) ||
+        profileId && !root.NIJANModel.listProfiles().some(row=>row.id===profileId)){
+      warn(stale);return false;
+    }
+    save(updated(config,owns(config,profileId)?profileId:'',{...binding,enabled:false}));
+    return true;
+  }
+  function openSettings(profileId,presetId){
+    const config=library().settings.authoringBasePreset;
+    const override=config && owns(config,profileId);
+    if(ui().openSettings({focus:'authoring-base-preset-panel',profileId:override?profileId:undefined})===false)return;
+    if(presetId!=null)document.getElementById('authoring-base-preset-panel')?.offer?.(presetId);
+  }
+  const riskLabels={format_lock:'输出格式锁',st_macro:'未展开的酒馆宏',assistant_prefill:'助手预填受限',large_block:'较大规则块'};
+  function describeBlock(node,block,index){
+    if(block.privateBlock){
+      node.append(element('small',t('仅本地保留·不发送')));
+      return;
+    }
+    const markers=element('div',null,'qv-base-meta'),{tokens,risks}=engine.inspectBlock(block);
+    const position=block.absolute?'@D'+block.depth:t(block.afterHistory?'后置规则':'前置规则');
+    markers.append(element('small',t('model.baseBlock',{position,role:block.role,tokens})));
+    if(!block.enabled)markers.append(element('small',t('未启用或无正文')));
+    for(const risk of risks){
+      const tag=element('span',t(riskLabels[risk]),'qv-base-risk');
+      tag.dataset.risk=risk;markers.append(tag);
+    }
+    node.append(markers);
+    if(!block.content.trim())return;
+    const text=element('p',null,'qv-base-excerpt');
+    text.dataset.noTranslate='';text.hidden=true;text.id='base-excerpt-'+index;
+    const expand=button('peek-'+index,'预览正文',()=>{
+      text.hidden=!text.hidden;
+      if(!text.hidden && !text.textContent){
+        const chars=Array.from(block.content.slice(0,402));
+        text.textContent=chars.slice(0,200).join('')+(chars.length>200?'…':'');
+      }
+      expand.setAttribute('aria-expanded',String(!text.hidden));
+      expand.textContent=t(text.hidden?'预览正文':'收起正文');
+    });
+    expand.setAttribute('aria-controls',text.id);expand.setAttribute('aria-expanded','false');
+    markers.append(expand);node.append(text);
+  }
+  function preview(fields,doc,selected,profileId,expanded){
+    const model=root.NIJANModel;
+    const binding={...selected,enabled:true,includeWritingTasks:true};
+    const resolution=engine.resolve({chatPresets:[doc],settings:{authoringBasePreset:{...defaultConfig(),default:binding}}},'edit');
+    const cfg=model.load(profileId);
+    cfg.maxOutputTokens=model.effectiveOutputLimit(profileId);
+    const info=engine.previewWireSequence(resolution,cfg.protocol,cfg);
+    const {manual,context}=model.capabilities(profileId),size=manual || context;
+    const details=element('details');
+    details.open=!!expanded;
+    details.append(element('summary',t('最终消息角色序列预览与预估 Token')));
+    details.append(element('p',t('model.basePreview',{count:resolution.count,tokens:info.tokens,skipped:info.skippedPrivateCount}),'help'));
+    const segments=element('ol',null,'qv-base-segments');
+    segments.append(element('li',t('model.baseOpening',{count:info.preCount,tokens:info.preTokens})),
+      element('li',t('任务指令与稿件')),
+      element('li',t('model.baseEnding',{count:info.postCount,tokens:info.postTokens})));
+    details.append(segments);
+    if(size)details.append(element('p',t('model.baseWindow',{percent:(info.tokens*100/size).toFixed(1),size}),'help qv-base-window'));
+    const sequence=element('div',null,'qv-base-sequence');
+    sequence.dataset.noTranslate='';
+    for(const role of info.roles)sequence.append(element('span',role));
+    details.append(sequence);
+    if(info.note)details.append(element('p',t(info.note),'help'));
+    fields.append(details);
+    if(!resolution.active)fields.append(element('p',t('还没有选中可发送的规则。'),'help'));
+    if(size?info.tokens>size/4:info.tokens>4000)
+      fields.append(element('p',t('预设占用较多上下文，建议精简规则，为稿件留出空间。'),'qv-base-warning'));
+  }
+  function writingCopy(doc,scopeId){
+    const ids=engine.compatibleBlockIds(doc,scopeId),allowed=new Set(ids.map(String));
+    const risky=new Set(engine.blocks(doc,scopeId).filter(row=>row.enabled && !allowed.has(String(row.id))).map(row=>String(row.id)));
+    const copy=structuredClone(doc),now=new Date().toISOString();
+    copy.id=root.TAStore.uid('chat');
+    copy.name=t('model.baseCopy',{name:doc.name});
+    const scope=engine.scopeOf(copy,scopeId);
+    for(const row of scope.order)if(risky.has(String(row.identifier)))row.enabled=false;
+    Object.assign(copy.meta,{derivedFrom:doc.id,createdAt:now,updatedAt:now,activeScopeId:scope.character_id});
+    delete copy.meta.isTemplate;delete copy.meta.templateSummary;delete copy.meta.linkedWorks;
+    return copy;
+  }
   function mount(host,requestedProfileId){
     if(!host || !library()?.settings)return;
-    const model=root.NIJANModel;
-    let profile=requestedProfileId || '';
+    const model=root.NIJANModel,catalog=root.TAChatPresetCatalog;
+    let profile=requestedProfileId || '',proposal,saving=false;
+    // A workbench shortcut is just a preview. Closing settings or changing
+    // scope leaves the active binding untouched until explicit confirmation.
+    host.offer=id=>{
+      const doc=root.TAStore.byId(library().chatPresets,id);
+      if(!doc)return warn(stale);
+      proposal={...engine.emptyBinding(),presetId:doc.id,blockIds:engine.compatibleBlockIds(doc),enabled:true};
+      render();
+    };
     function render(){
-      const lib=library(),docs=lib.chatPresets || [],config=lib.settings.authoringBasePreset ?? defaultConfig();
+      const lib=library(),identity=owner(),docs=lib.chatPresets || [],snapshot=lib.settings.authoringBasePreset;
+      const config=snapshot ?? defaultConfig();
       const profiles=model.listProfiles().filter(row=>!['constructor','prototype','__proto__'].includes(row.id));
       if(!profiles.some(row=>row.id===profile))profile='';
-      const override=owns(config,profile);
-      const selected=override?config.byProfile[profile]:config.default;
+      const override=owns(config,profile),inherited=profile && !override;
+      const selected=proposal ?? (override?config.byProfile[profile]:config.default);
       const doc=root.TAStore.byId(docs,selected.presetId);
       const target=profile || model.effectiveProfileId('edit');
-      const inherited=profile && !override;
       const expanded=host.querySelector('details')?.open;
       const scroll=host.querySelector('.qv-base-blocks')?.scrollTop;
       const focus=host.contains(document.activeElement)?document.activeElement.id:'';
+      const heading=element('div',null,'qv-base-heading'),fields=element('fieldset');
+      function current(){
+        return !saving && heading.isConnected && identity===owner() && library()===lib &&
+          lib.settings.authoringBasePreset===snapshot && (!doc || root.TAStore.byId(lib.chatPresets,doc.id)===doc);
+      }
       function change(next){
-        if(library()!==lib || (lib.settings.authoringBasePreset && lib.settings.authoringBasePreset!==config)){
-          ui().toast(t('目标已更改，请重新检查后再应用。'),{kind:'warning'});
-        }else{
-          if(profile){
-            if(next)config.byProfile[profile]=next;
-            else delete config.byProfile[profile];
-          }else config.default=next;
-          save(config);
-        }
+        if(!current()){warn(stale);return;}
+        if(proposal)proposal=next;
+        else save(updated(config,profile,next));
         render();
       }
       const patch=values=>change({...selected,...values});
-      const heading=element('div',null,'qv-base-heading');
+      async function create(make){
+        if(fields.disabled)return;
+        if(!current())return warn(stale);
+        saving=fields.disabled=true;
+        try{
+          const next=make();
+          if(!root.TAChatPresets.valid(next) || root.TAStore.byId(docs,next.id))throw Error('chatPreset.invalid');
+          const blockIds=engine.compatibleBlockIds(next);
+          const binding={...selected,enabled:true,presetId:next.id,blockMode:'selected',blockIds,
+            scopeId:next.meta.activeScopeId,includeWritingTasks:true};
+          const settings={...lib.settings,authoringBasePreset:updated(config,profile,binding)};
+          await ui().commitLibrary({...lib,settings,chatPresets:[next,...docs]});
+          if(owner()!==identity)return;
+          proposal=null;refreshBadge();
+          ui().toast(t('model.baseCreated',{name:next.name}),{kind:'success'});
+        }catch(error){ui().toast(t(error.message),{kind:'error'});}
+        finally{
+          saving=false;
+          if(host.isConnected && owner()===identity)render();
+        }
+      }
       heading.append(element('h4',t('底层创作预设')));
       check(heading,'启用','authoring-base-enabled',selected.enabled,enabled=>patch({enabled})).disabled=
-        !!inherited || (!doc && !selected.enabled);
+        !!inherited || !!proposal || (!doc && !selected.enabled);
       host.replaceChildren(heading,element('p',t('从本地预设中选择要随创作和改稿发送的规则。不会更改模型参数。'),'help'));
       select(host,'应用范围','authoring-base-profile',[['',t('全局默认')],...profiles.map(p=>[p.id,p.name])],
-        profile,id=>{profile=id;render();});
+        profile,id=>{profile=id;proposal=null;render();});
       if(profile)check(host,'为此模型单独设置','authoring-base-override',override,
         enabled=>change(enabled?structuredClone(config.default):null));
-      const fields=element('fieldset');
-      fields.disabled=!!inherited;
+      fields.disabled=!!inherited || saving;
       host.append(fields);
       const menu=[['',t('选择对话预设')],...docs.map(item=>[item.id,item.name])];
       if(!doc && selected.presetId!=null)menu.push([selected.presetId,t('预设已失效'),true]);
       select(fields,'对话预设','authoring-base-preset',menu,selected.presetId,id=>{
         const next=root.TAStore.byId(docs,id);
         patch({presetId:next?.id ?? null,scopeId:null,blockIds:[],blockMode:'selected',enabled:!!next && selected.enabled});
-      });
+      }).disabled=!!proposal;
+      function templates(){
+        if(!catalog?.listAuthoring)return;
+        const items=catalog.listAuthoring();
+        const options=select(fields,'写卡底层母版','authoring-base-design',items.map(row=>[row.id,t(row.name)]),items[0].id,()=>{});
+        const generate=button('generate','一键生成写卡专用预设并绑定',()=>create(()=>
+          catalog.instantiateAuthoring(options.value,{name:options.selectedOptions[0].textContent})));
+        generate.classList.add('btn-primary');fields.append(generate);
+      }
       if(!doc){
         if(selected.presetId!=null || selected.enabled)fields.append(element('p',t(broken),'qv-base-warning'));
-        return;
+        templates();return;
       }
       const scopes=[['',t('跟随预设当前作用域')],...doc.prompt_order.map(row=>[row.character_id,
         t(String(row.character_id)==='100001'?'全部角色通用':'角色专属')+' · '+row.character_id])];
@@ -2939,18 +3196,44 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
         const scope=doc.prompt_order.find(item=>root.TAStore.sameId(item.character_id,id));
         patch({scopeId:scope?.character_id ?? null,blockIds:[],blockMode:'selected'});
       });
+      const open=button('workbench','打开预设工作台',async()=>{
+        if(!current())return warn(stale);
+        await document.getElementById('set-close').onclick();
+        if(!host.isConnected && owner()===identity)root.TAChatPresetPanel.openPreset(doc.id);
+      });
       if(!engine.scopeOf(doc,selected.scopeId)){
-        fields.append(element('p',t(broken),'qv-base-warning'));
-        return;
+        fields.append(element('p',t(broken),'qv-base-warning'),open);return;
       }
       const all=selected.blockMode==='all_enabled',rows=engine.blocks(doc,selected.scopeId);
       const selectedIds=new Set(selected.blockIds.map(String));
+      const compatible=engine.compatibleBlockIds(doc,selected.scopeId);
+      const actions=element('div',null,'row qv-base-actions');
+      actions.append(button('compatible','一键仅选纯写作兼容块',()=>{
+        if(fields.disabled)return;
+        if(!current())return warn(stale);
+        patch({blockMode:'selected',blockIds:compatible});
+        const skipped=rows.filter(row=>row.enabled).length-compatible.length;
+        ui().toast(t('model.baseSelected',{count:compatible.length,skipped}));
+      }),button('copy','复制为写卡专用副本',()=>create(()=>writingCopy(doc,selected.scopeId))),open);
+      fields.append(actions);
+      if(proposal){
+        const confirm=button('confirm','确认绑定',()=>{
+          if(fields.disabled)return;
+          if(!current())return warn(stale);
+          const binding=proposal;
+          proposal=null;change(binding);
+        });
+        confirm.disabled=!rows.some(row=>row.enabled && (all || selectedIds.has(String(row.id))));
+        confirm.classList.add('btn-primary');
+        fields.append(element('p',t('已预选兼容规则。确认后才会更换全局底层预设。'),'help'),confirm);
+      }
       check(fields,'使用全部已启用的规则','authoring-base-all',all,on=>patch({blockMode:on?'all_enabled':'selected'}));
       const list=element('div',null,'qv-base-blocks');
       fields.append(list);
       for(const [i,row] of rows.entries()){
+        const card=element('div',null,'qv-base-rule');
         const on=row.enabled && (all || selectedIds.has(String(row.id)));
-        const box=check(list,'','authoring-base-block-'+i,on,checked=>{
+        const box=check(card,'','authoring-base-block-'+i,on,checked=>{
           if(checked)selectedIds.add(String(row.id));else selectedIds.delete(String(row.id));
           patch({blockIds:rows.filter(r=>r.enabled && selectedIds.has(String(r.id))).map(r=>r.id)});
         });
@@ -2959,70 +3242,86 @@ globalThis.TAModelProviders = Object.freeze(TAModelProviders);
         const name=box.nextElementSibling;
         name.dataset.noTranslate='';
         name.textContent=row.name || String(row.id);
-        if(!row.enabled)box.parentElement.append(element('small',t(row.privateBlock?'仅本地保留·不发送':'未启用或无正文')));
+        describeBlock(card,row,i);list.append(card);
       }
       if(scroll)list.scrollTop=scroll;
-      const binding={...selected,enabled:true};
-      const resolution=engine.resolve({chatPresets:docs,settings:{authoringBasePreset:{...defaultConfig(),default:binding}}},'edit');
-      const cfg=model.load(target);
-      cfg.maxOutputTokens=model.effectiveOutputLimit(target);
-      const preview=engine.previewWireSequence(resolution,cfg.protocol,cfg);
-      const details=element('details');
-      details.open=!!expanded;
-      details.append(element('summary',t('最终消息角色序列预览与预估 Token')));
-      details.append(element('p',t('改稿示例 · 前置规则 → 核心指令与稿件 → 后置规则与输出格式要求。'),'help'));
-      details.append(element('p',t('model.basePreview',{count:resolution.count,tokens:preview.tokens,skipped:preview.skippedPrivateCount}),'help'));
-      const sequence=element('div',null,'qv-base-sequence');
-      sequence.dataset.noTranslate='';
-      for(const role of preview.roles)sequence.append(element('span',role));
-      details.append(sequence);
-      if(preview.note)details.append(element('p',t(preview.note),'help'));
-      fields.append(details);
-      if(!resolution.active)fields.append(element('p',t('还没有选中可发送的规则。'),'help'));
+      if(!compatible.length){
+        fields.append(element('p',t('没有兼容的已启用规则。请生成写卡预设，或复制副本后编辑。'),'qv-base-warning'));
+        templates();
+      }
+      if(rows.some(row=>row.enabled && row.role==='assistant'))
+        fields.append(element('p',t('Gemini 和开启思考的 Claude 会在末尾助手预填后补一条用户消息。预填内容不参与 JSON 拼接。'),'help'));
+      preview(fields,doc,selected,target,expanded);
+      check(fields,'正文创作与改稿（默认开）','authoring-base-writing',selected.includeWritingTasks!==false,
+        includeWritingTasks=>patch({includeWritingTasks}));
+      check(fields,'规划与头脑风暴（默认关）','authoring-base-planning',selected.includePlanningTasks,
+        includePlanningTasks=>patch({includePlanningTasks}));
       check(fields,'允许用于预设 AI 助手（禁自引用）','authoring-base-include',selected.includePresetTasks,
         includePresetTasks=>patch({includePresetTasks}));
+      if(selected.includeWritingTasks===false && !selected.includePlanningTasks && !selected.includePresetTasks)
+        fields.append(element('p',t('当前未勾选任何生效任务类型'),'qv-base-warning'));
+      fields.append(element('p',t('成人内容设置、模型审核倾向和创作页文风也会影响提示词，请检查规则是否相互矛盾。'),'help'));
       if(focus)document.getElementById(focus)?.focus({preventScroll:true});
     }
     host.refreshPreview=render;
     render();
   }
-  function mountBadge(stage,s){
-    if(!['create','pair','review'].includes(s.mode))return;
-    const container=stage.querySelector('.ai-workbench'),heading=container?.querySelector('.ws-studio-heading');
-    if(!heading)return;
+  function mountCompactBadge(host,options){
+    if(!host?.querySelector)return;
+    const value=field=>typeof field==='function'?field():field;
     function paint(){
-      heading.querySelector('.qv-base-badge')?.remove();
-      const profileId=(s.mode==='pair'?s.pairSelection?.profileId:s.profileId) || root.NIJANModel.effectiveProfileId('edit');
-      const lib=library(),config=lib.settings.authoringBasePreset,binding=engine.bindingFor(lib,profileId);
+      host.querySelector(':scope > .qv-base-badge')?.remove();
+      const task=value(options.task),lib=library();
+      const profileId=root.NIJANModel.effectiveProfileId(task,{profileId:value(options.profileId)});
+      const binding=engine.bindingFor(lib,profileId);
       if(!binding || (binding.presetId==null && !binding.enabled))return;
       const doc=root.TAStore.byId(lib.chatPresets,binding.presetId);
       const missing=!doc || !engine.scopeOf(doc,binding.scopeId);
-      const active=engine.resolve(lib,'edit',{profileId}).active;
-      const settings=missing || (binding.enabled && !active);
-      const label=settings?'检查底层创作预设':active?'暂停创作预设':'恢复创作预设';
-      const button=element('button',t(label),'btn btn-small qv-base-badge');
-      button.type='button';button.disabled=!!s.busy;
-      button.dataset.state=settings?'missing':active?'active':'paused';
+      const excluded=!engine.appliesTo(binding,task);
+      const active=engine.resolve(lib,task,{profileId}).active;
+      const settings=missing || excluded || binding.enabled && !active;
+      const label=excluded && !missing?'此任务未启用底层预设':settings?'检查底层创作预设':active?'暂停创作预设':'恢复创作预设';
+      const control=element('button',t(label),'btn btn-small qv-base-badge');
+      control.type='button';control.disabled=!!value(options.busy);
+      control.dataset.state=missing?'missing':excluded?'excluded':settings?'missing':active?'active':'paused';
       if(doc){
         const name=element('bdi',doc.name);
         name.dataset.noTranslate='';
-        button.append(name);
+        control.append(name);
       }
-      button.onclick=()=>{
-        if(library()!==lib || binding!==engine.bindingFor(library(),profileId)){paint();return;}
-        if(settings)return ui().openSettings({focus:'authoring-base-preset-panel',
-          profileId:owns(config,profileId)?profileId:undefined});
-        binding.enabled=!binding.enabled;
-        save(config);
-        heading.querySelector('.qv-base-badge')?.focus({preventScroll:true});
+      control.onclick=()=>{
+        if(library()!==lib || binding!==engine.bindingFor(library(),profileId) ||
+            profileId!==root.NIJANModel.effectiveProfileId(task,{profileId:value(options.profileId)})){paint();return;}
+        if(settings)return openSettings(profileId);
+        const config=lib.settings.authoringBasePreset;
+        save(updated(config,owns(config,profileId)?profileId:'',{...binding,enabled:!binding.enabled}));
+        host.querySelector(':scope > .qv-base-badge')?.focus({preventScroll:true});
       };
-      heading.append(button);
+      host.append(control);
     }
-    container.refreshAuthoringBadge=paint;
-    container.addEventListener('change',event=>{
-      if(event.target.matches('[data-profile-id]'))paint();
-    });
+    host.dataset.authoringBadge='';
+    host.refreshAuthoringBadge=paint;
     paint();
+    return paint;
   }
-  root.TAAuthoringPresetPanel=Object.freeze({mount,mountBadge,refreshBadge});
+  function mountBadge(stage,s){
+    if(!['create','pair'].includes(s.mode))return;
+    const container=stage.querySelector('.ai-workbench'),heading=container?.querySelector('.ws-studio-heading');
+    if(!heading)return;
+    const paint=mountCompactBadge(heading,{
+      task:()=>{
+        if(s.mode==='pair')return 'pair-review';
+        const modules=s.modules ?? [];
+        if(modules.includes('world'))return 'create:world';
+        if(modules.includes('character'))return 'create:character';
+        return 'create:'+(modules[0] ?? 'character');
+      },
+      profileId:()=>s.mode==='pair'?s.pairSelection?.profileId:s.profileId,busy:()=>s.busy,
+    });
+    container.addEventListener('change',event=>{
+      if(event.target.matches('[data-profile-id],[data-module]'))paint?.();
+    });
+    container.querySelector('[data-complete-kit]')?.addEventListener('click',paint);
+  }
+  root.TAAuthoringPresetPanel=Object.freeze({mount,mountBadge,mountCompactBadge,refreshBadge,pauseBinding,openSettings});
 })(globalThis);

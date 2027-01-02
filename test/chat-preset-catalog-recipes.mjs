@@ -218,3 +218,35 @@ test('saving a public rule preserves ordinary token limits while credential assi
     assert.throws(()=>recipes.fromPromptBlock(prompt,{doc}),{code:'chatPreset.badRecipe'});
   }
 });
+
+test('standalone authoring designs use only compact, macro-free system rules and export independent copies',()=>{
+  const env=vm.createContext({structuredClone});
+  vm.runInContext(readFileSync(new URL('../js/model-providers.js',import.meta.url),'utf8'),env);
+  const engine=env.TAAuthoringPreset;
+  assert.deepEqual(ids(catalog.listAuthoring()),['authoring_clean_craft','authoring_literary_restraint']);
+  assert.equal(catalog.getAuthoring('missing'),undefined);
+  assert.throws(()=>catalog.instantiateAuthoring('missing'));
+  for(const {id,name,summary} of catalog.listAuthoring()){
+    const doc=catalog.getAuthoring(id);
+    assert.ok(Object.isFrozen(doc) && core.valid(doc) && !core.hasSensitiveData(doc));
+    assert.equal(doc.name,name);assert.equal(doc.meta.templateSummary,summary);
+    const blocks=engine.blocks(doc);
+    assert.equal(blocks.length,doc.prompts.length);
+    let tokens=0;
+    for(const block of blocks){
+      assert.ok(block.enabled && block.role==='system' && !block.afterHistory);
+      const inspected=engine.inspectBlock(block);
+      assert.equal(inspected.risks.length,0);
+      tokens+=inspected.tokens;
+    }
+    assert.ok(tokens>=500 && tokens<=800,id+' '+tokens);
+    const first=catalog.instantiateAuthoring(id),second=catalog.instantiateAuthoring(id,{asTemplate:true});
+    assert.ok(core.valid(first) && core.valid(second) && second.meta.isTemplate);
+    assert.equal(new Set([id,first.id,second.id]).size,3);
+    first.prompts[0].content='My edit';
+    assert.equal(second.prompts[0].content,doc.prompts[0].content);
+    const exported=core.exportNativePreset(second);
+    assert.doesNotMatch(JSON.stringify(exported),/isTemplate|templateSummary|derivedFrom|\{\{|<ta_/i);
+    assert.ok(core.valid(core.importNativePreset(exported).preset));
+  }
+});

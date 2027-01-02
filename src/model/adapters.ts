@@ -354,10 +354,10 @@ namespace TAModelProviders {
   type Image = {type:'image'; mimeType:string; data:string};
   type Text = {type:'text'; text:string};
   type Message = {role:string; content:string | (Image | Text)[]};
-  export interface Config {prefixCache?:boolean;contextWindow?:number;profile?:string}
+  export interface Config {prefixCache?:boolean;reasoningEffort?:string;contextWindow?:number;profile?:string}
   type Prefix = {staticPart:string; dynamicPart:string};
   type CacheInfo = {scene:string; enabled:boolean; estimatedPrefixTokens:number; breakpoints:number};
-  interface Task {task:string; reasoningEffort:string; transportNote?:string; cacheMetadata?:CacheInfo}
+  interface Task {task:string; reasoningEffort:string; transportNote?:string; catalogOnly?:boolean; cacheMetadata?:CacheInfo}
   export function isLongTask(task?:string) {
     return !!task && (task.startsWith('create:') || ['edit','pair-review','extract:lore','world-blueprint:entry-continue'].includes(task));
   }
@@ -407,9 +407,10 @@ namespace TAModelProviders {
     return {...(instructions.length ? {systemInstruction:{parts:[{text:instructions.join('\n\n')}]}} : {}),contents};
   }
   function cachePlan(messages:Message[],protocol:WireProtocol,config:Config,
-                     record:Pick<Task,'task'|'cacheMetadata'>,prefix?:Prefix,continuation=false,payloadIndex=1) {
+                     record:Pick<Task,'task'|'cacheMetadata'|'catalogOnly'>,prefix?:Prefix,continuation=false,payloadIndex=1) {
     const scene=continuation ? 'continuation' : record.task;
-    const reusable=['playtest','pair-review','pair-review:plan','edit','discuss','continuation','world-blueprint','world-blueprint:entry-continue'].includes(scene) ||
+    const reusable=['playtest','pair-review','pair-review:plan','edit','discuss','continuation','world-blueprint','world-blueprint:entry-continue',
+      'first-card:draft','first-card:revise','world-blueprint:entry','persona-revise','preset:adapt'].includes(scene) ||
       record.task.startsWith('create:') || record.task.startsWith('copilot:');
     let anchor=prefix ? payloadIndex : -1, text=prefix?.staticPart || '';
     if (scene==='playtest') {
@@ -421,15 +422,26 @@ namespace TAModelProviders {
       while (anchor>0 && messages[anchor]!.role==='system') anchor--;
       text=messages.slice(0,Math.max(0,anchor+1)).map(m=>piece(m.content)).join('\n\n');
     }
-    // Only reusable material counts. A long dynamic instruction must not
-    // trigger a paid write. Standalone consumers may omit the estimator.
-    const estimatedPrefixTokens=text ? app.TAContext?.estimate(text,'claude').tokens ??
-      Math.ceil(text.replace(/[^\x00-\x7f]/gu,'xxxx').length/4) : 0;
-    const enabled=config.prefixCache!==false;
+    const estimate=(value:string)=>value ? app.TAContext?.estimate(value,'claude').tokens ??
+      Math.ceil(value.replace(/[^\x00-\x7f]/gu,'xxxx').length/4) : 0;
+    const estimatedPrefixTokens=estimate(text), enabled=config.prefixCache!==false;
     const info:CacheInfo={scene,enabled,estimatedPrefixTokens,breakpoints:0};
     record.cacheMetadata=info;
-    if (!enabled || !reusable || protocol!=='anthropic' || estimatedPrefixTokens<1024 || anchor<0) return;
-    return {anchor,info,prefix};
+    if(!enabled || !reusable || protocol!=='anthropic')return;
+    if(estimatedPrefixTokens>=1024 && anchor>=0)return {anchor,info,prefix};
+    if(scene==='playtest' || record.catalogOnly)return;
+    // An undersized manuscript prefix must never borrow tokens from the
+    // system. Only the independently reusable leading instructions qualify.
+    const system=[];
+    for(const message of messages){
+      if(message.role!=='system')break;
+      const value=piece(message.content);
+      if(value.trim())system.push(value);
+    }
+    const systemTokens=estimate(system.join('\n\n'));
+    if(systemTokens<1024)return;
+    info.estimatedPrefixTokens=systemTokens;
+    return {anchor:-1,info};
   }
   export function anthropicInput(messages:Message[],preserveOrder=false,plan?:{anchor:number;prefix?:Prefix;info?:CacheInfo}) {
     const system:string[]=[], turns:{role:string;content:string|Dict[]}[]=[];
@@ -460,12 +472,17 @@ namespace TAModelProviders {
     const instruction=system.join('\n\n');
     return {...(instruction ? {system:plan ? [mark(instruction)] : instruction} : {}),messages:turns};
   }
-  export function countBody(messages:Message[], config:Config, preserveOrder=false,payloadIndex=1,prefix?:Prefix) {
+  export function countBody(messages:Message[], config:Config, preserveOrder=false,payloadIndex=1,prefix?:Prefix,
+                            task=prefix || payloadIndex>1?'edit':preserveOrder?'playtest':'test') {
     if (config.protocol==='anthropic') {
-      // Keep the same text block boundaries for a long playtest prefix.
-      // Only generation gets cache metadata and emits cache_control.
-      const plan=preserveOrder ? cachePlan(messages,'anthropic',config,{task:prefix?'edit':'playtest'},prefix,false,payloadIndex) : undefined;
-      return {model:config.model,...anthropicInput(messages,preserveOrder,plan && {anchor:plan.anchor,prefix:plan.prefix})};
+      // Match generation's text block boundaries without emitting cache_control.
+      const catalogOnly=task.startsWith('chat-preset:');
+      const plan=cachePlan(messages,'anthropic',config,{task:catalogOnly?'edit':task,catalogOnly},prefix,false,payloadIndex);
+      const input=anthropicInput(messages,preserveOrder,plan && {anchor:plan.anchor,prefix:plan.prefix});
+      if(preserveOrder && input.messages.at(-1)?.role==='assistant' &&
+          claudeThinking(task,config.reasoningEffort ?? 'auto',config.maxOutputTokens || 16384))
+        input.messages.push({role:'user',content:'.'});
+      return {model:config.model,...input};
     }
     const id=geminiModelId(config.model), input=geminiInput(messages,preserveOrder,prefix,payloadIndex);
     if (!id) throw fail('no-model');

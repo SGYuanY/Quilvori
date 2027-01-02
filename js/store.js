@@ -618,11 +618,12 @@
     const reserved=new Set(['__proto__','constructor','prototype']);
     const id=value=>validId(value) && !reserved.has(value);
     const shape=(value,keys)=>isRecord(value) && Reflect.ownKeys(value).every(key=>keys.includes(key));
+    const taskFlags=['includePresetTasks','includeWritingTasks','includePlanningTasks'];
     function binding(value){
-      if(!shape(value,['enabled','presetId','scopeId','blockMode','blockIds','includePresetTasks']) ||
+      if(!shape(value,['enabled','presetId','scopeId','blockMode','blockIds',...taskFlags]) ||
           typeof value.enabled!=='boolean' || !(value.presetId===null || id(value.presetId)) ||
           !(value.scopeId===null || id(value.scopeId)) || !['selected','all_enabled'].includes(value.blockMode) ||
-          !Array.isArray(value.blockIds) || (own(value,'includePresetTasks') && typeof value.includePresetTasks!=='boolean'))fail();
+          !Array.isArray(value.blockIds) || taskFlags.some(key=>own(value,key) && typeof value[key]!=='boolean'))fail();
       const ids=new Map();
       for(const item of value.blockIds){
         if(!id(item))fail();

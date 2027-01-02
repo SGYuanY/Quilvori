@@ -1264,6 +1264,25 @@
     send.disabled=!enabled;
     return el('div','cp-transfer',load,send);
   }
+  function bindingBadge(host,doc,editor){
+    if(!root.TAAuthoringPresetPanel)return;
+    host.dataset.authoringBadge='';
+    host.refreshAuthoringBadge=()=>{
+      host.querySelector('[data-base-link]')?.remove();
+      const profiles=root.TAAuthoringPreset.bindingsForPreset(lib(),doc.id);
+      if(!editor && !profiles.length)return;
+      const strip=el('div','cp-base-link');
+      strip.dataset.baseLink='';
+      if(profiles.length)strip.append(badge(t('底层创作预设使用中'),'ok'));
+      if(editor)strip.append(action('base-preset',profiles.length?'管理底层预设':'设为底层创作预设',()=>{
+        guard(doc,editor.identity);
+        if(!profiles.length && editor.draft.dirty)throw Error('请先保存或放弃编辑。');
+        root.TAAuthoringPresetPanel.openSettings(profiles[0],profiles.length?undefined:doc.id);
+      }));
+      host.append(strip);
+    };
+    host.refreshAuthoringBadge();
+  }
   function renderShelf(pane,docs,activeDoc,identity){
     const tools=root.TAChatPresetTools,ctx=context(identity,null,pane);
     const latest=activeDoc ?? docs[0];
@@ -1363,6 +1382,7 @@
         card.dataset.cpCard=String(doc.id);card.dataset.cpTone=String(index%4);
         const topTags=el('div','cp-card-tags',badge(t(tag.label),tag.kind));
         if(doc.meta.isTemplate)topTags.append(badge(t('📌 我的母版'),'warn'));
+        bindingBadge(topTags,doc);
         const rightTags=el('div','cp-actions');
         if(dirty)rightTags.append(badge(t('编辑中'),'warn'));
         if(stats.priv)rightTags.append(badge(t('chatPreset.privateCount',{count:stats.priv}),'danger'));
@@ -1512,6 +1532,7 @@
         el('div','cp-editor-id',backBtn,name,switcher),
         el('div','cp-save-cluster',modeToggle,status,submit,discard)),
       el('div','cp-toolbar-split',focusBar,linkedControl(ctx),more));
+    bindingBadge(headCard,doc,{identity,draft});
     if(doc.meta.isTemplate){
       const summary=input('template-summary',draft.value.meta.templateSummary ?? '');
       summary.maxLength=400;summary.setAttribute('aria-label',t('母版简介'));summary.placeholder=t('母版简介');

@@ -162,7 +162,8 @@
     const back=button('return','回到蓝图工作台',activate,true),dockMessages=messages();
     const dock=group('bp-actions bp-dock',dockTitle,dockProgress,dockPhase,back,dockMessages);
     dock.dataset.blueprintDock='';
-    panel.append(group('bp-header',heading,views,close),nav,status,storageNotice,fork,output,warnings,body,footer);
+    const header=group('bp-header',heading,views,close);
+    panel.append(header,nav,status,storageNotice,fork,output,warnings,body,footer);
     // Keep the Studio's live session owner mounted for checkpoint saves
     // and forks. Switching projects remains available after closing.
     const sessions=options.onBlueprint && document.querySelector('#stage .creation-sessions');
@@ -252,6 +253,10 @@
     meter.setAttribute('aria-hidden','true');
     progress.setAttribute('role','status');
     const running=()=>queue?.running || !!outlineRequest || saving;
+    const badge=root.TAAuthoringPresetPanel?.mountCompactBadge?.(header,{
+      task:()=>p?.step===1?'world-blueprint:outline':'world-blueprint:entry',
+      profileId:()=>p?.profileId ?? options.profileId,busy:running,
+    });
     const chosenCard=()=>find(lib().characters,p.cardId);
     const selected=()=>p.rows.filter(r=>r.selected);
     const attached=id=>find(p.materials,id);
@@ -401,7 +406,7 @@
     }
     function picker(obj,key,label='本次模型'){
       const control=root.TAProfilePicker.create({profileId:obj[key],label,
-        onChange:id=>{if(!obj.locked && obj.state!=='running'){obj[key]=id;persist();}}});
+        onChange:id=>{if(!obj.locked && obj.state!=='running'){obj[key]=id;persist();badge?.();}}});
       control.dataset.bpPicker=key;return control;
     }
     function modeControls(host,r){
@@ -927,7 +932,7 @@
     }
     function paint(){
       if(!active())return;
-      updateDock();slots.clear();
+      badge?.();updateDock();slots.clear();
       const top=body.scrollTop;
       body.replaceChildren();nav.replaceChildren();footer.replaceChildren();
       if(receipt){

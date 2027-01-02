@@ -395,11 +395,29 @@ test('every new phrase and template supplies six texts with matching placeholder
   const catalog={};
   vm.runInNewContext(read('src/authoring/system-messages-phrases.js'), {TAI18n:{add:(phrases,templates)=>Object.assign(catalog,phrases,templates)}});
   vm.runInNewContext(read('src/model/phrases.js'), {TAI18n:{add:(phrases,templates)=>Object.assign(catalog,phrases,templates)}});
+  vm.runInNewContext(read('src/authoring/chat-preset-phrases.js'), {TAI18n:{add:(phrases,templates)=>Object.assign(catalog,phrases,templates)}});
   assert.ok(catalog['模型提供方']);assert.ok(catalog['model.connected']);assert.ok(catalog['model.tested']);
   assert.ok(catalog['系统消息中心']); assert.ok(catalog['ref.count']);
+  for(const key of ['写卡底层母版','底层创作预设使用中','一键仅选纯写作兼容块','规划与头脑风暴（默认关）',
+    '暂停底层预设','去检查冲突块','model.baseBlock','model.baseOpening','model.baseEnding','model.baseWindow',
+    'model.baseFormatError','model.baseBudgetError'])assert.ok(catalog[key],key);
   const vars=text=>[...text.matchAll(/\{(\w+)\}/g)].map(m=>m[1]).sort();
   for (const [key,row] of Object.entries(catalog)) {
     assert.deepEqual(Object.keys(row).sort(),['en','ja','ko','ru','th','zh'],key);
     for(const value of Object.values(row)) { assert.ok(value.trim(),key); assert.deepEqual(vars(value),vars(row.zh),key); }
   }
+});
+
+test('only the redacted preset receipt survives task updates and session reload',()=>{
+  const {history,storage,key}=store();
+  const basePreset={name:'Book '+key,count:3,tokens:500,profileId:'p-'+key,content:'PRIVATE_RULE'};
+  history.task({id:'task',status:'running',basePreset});
+  history.task({id:'task',status:'error',errorCode:'budget-uncertain',error:'Window unknown'});
+  const row=M.create(storage).list('ai')[0];
+  assert.equal(row.errorCode,'budget-uncertain');
+  assert.deepEqual(Object.keys(row.basePreset).sort(),['count','name','profileId','tokens']);
+  assert.doesNotMatch(JSON.stringify(row),/fixture-secret|PRIVATE_RULE/);
+  assert.equal(row.basePreset.tokens,500);
+  const bad=history.task({id:'bad',status:'error',errorCode:key,basePreset:{...basePreset,tokens:-1}});
+  assert.ok(!bad.basePreset && !bad.errorCode.includes(key));
 });

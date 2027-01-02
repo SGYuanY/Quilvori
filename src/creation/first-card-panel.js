@@ -539,6 +539,10 @@
       const connection=bar(host),picker=root.TAProfilePicker.create({profileId:s.profileId,disabled:s.busy,
         onChange:id=>{s.profileId=id;h.persist();host.paintConnection?.();}});
       connection.append(picker);
+      root.TAAuthoringPresetPanel?.mountCompactBadge?.(connection,{
+        task:()=>state.delivery.generated?'first-card:revise':state.step==='draft'?'first-card:draft':'first-card:brief',
+        profileId:()=>s.profileId,busy:()=>s.busy || view.saving,
+      });
       const usage=node('strong',tr('first.requests',{used:budget.usedRequests,max:budget.maxRequests}));
       usage.dataset.firstRequests='';connection.append(usage);
       if(s.busy){
@@ -557,6 +561,7 @@
       host.paintConnection=()=>{
         if(!host.isConnected || s.busy || h.data()!==s)return;
         root.TAProfilePicker.refresh(picker,s.profileId);
+        connection.refreshAuthoringBadge?.();
         if(root.NIJANModel.configured(s.profileId))offline.remove();
         else if(!offline.parentNode)connection.append(offline);
         estimate?.();

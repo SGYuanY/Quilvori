@@ -210,7 +210,8 @@
       }
       const buttons = node('div', null, 'row');
       buttons.append(action('复制详情', 'data-copy-message'), action('定位作品', 'data-message-work'),
-        action('打开模型设置', 'data-message-settings'));
+        action('打开模型设置', 'data-message-settings'),action('暂停底层预设','data-message-base-pause'),
+        action('去检查冲突块','data-message-base-check'));
       inner.append(buttons);
     }
     set(inner.children[0], titleOf(row)); set(inner.children[1], row.taskId ? taskMeta(row) : '');
@@ -225,6 +226,15 @@
       if (item) ui().openAddress(root.TAWorkPage.href(row.work.kind, item.id));
       else ui().toast(tr('资料库已变化，请重新打开。'), {kind:'warning'});
     };
+    const pause=inner.querySelector('[data-message-base-pause]'),inspect=inner.querySelector('[data-message-base-check]');
+    const base=row.severity==='error' && ['invalid-output','budget-exceeded','budget-uncertain'].includes(row.errorCode)
+      && row.basePreset;
+    pause.hidden=inspect.hidden=!base;
+    if(base){
+      pause.disabled=!root.TAAuthoringPreset?.bindingFor(ui().state.lib,base.profileId)?.enabled;
+      pause.onclick=()=>{if(root.TAAuthoringPresetPanel.pauseBinding(base.profileId,base.name))pause.disabled=true;};
+      inspect.onclick=()=>{close();root.TAAuthoringPresetPanel.openSettings(base.profileId);};
+    }
     const settings = inner.querySelector('[data-message-settings]'); settings.hidden = !row.settings;
     settings.onclick = () => {
       close();

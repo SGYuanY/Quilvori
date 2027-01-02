@@ -9,6 +9,7 @@
     title: string; summary: string; detail: string; route: string; work?: Work; taskId: string;
     status: string; phase: string; profileName:string; provider:string; model: string; protocol: string; scope: string; reasoning: string;
     output: string; error: string; usage: string; settings: boolean; read: boolean; emptyReason?:'reasoning';
+    errorCode?:string; basePreset?:{name:string;count:number;tokens:number;profileId:string};
     models?: string[]; catalogOmitted?: boolean; syncRevision?: string; syncChanges?: string;
   };
   type Input = Partial<Record<keyof Message, unknown>>;
@@ -122,7 +123,10 @@
       const catalog = Array.isArray(raw.models) || raw.catalogOmitted === true;
       const keys = [...credentials(catalog), ...extraKeys];
       const text = (value: unknown, limit: number, keepTail = false) => redact(value, keys, limit, keepTail);
-      const work = raw.work;
+      const work = raw.work, base=raw.basePreset;
+      const hasBase=object(base) && typeof base.name==='string' && typeof base.profileId==='string' &&
+        typeof base.count==='number' && Number.isSafeInteger(base.count) && base.count>0 &&
+        typeof base.tokens==='number' && Number.isSafeInteger(base.tokens) && base.tokens>=0;
       const category = raw.category === 'alerts' || raw.category === 'ai' || raw.category === 'storage' ? raw.category : 'system';
       const severity = raw.severity === 'error' || raw.severity === 'warning' || raw.severity === 'success' ? raw.severity : 'info';
       return {
@@ -139,6 +143,9 @@
         protocol: text(raw.protocol, 60), scope: text(raw.scope, 3200),
         reasoning: text(raw.reasoning, 6000, true), output: text(raw.output, 4000, true), error: text(raw.error, 1600, true),
         usage: text(raw.usage, 360), settings: raw.settings === true, read: raw.read === true,
+        ...(typeof raw.errorCode==='string' && {errorCode:text(raw.errorCode,80)}),
+        ...(hasBase && {basePreset:{name:text(base.name,180),profileId:text(base.profileId,180),
+          count:base.count as number,tokens:base.tokens as number}}),
         ...(raw.emptyReason==='reasoning' && {emptyReason:'reasoning' as const}),
         ...(Array.isArray(raw.models) ? {models:cleanModels(raw.models, keys)} :
           raw.catalogOmitted === true ? {catalogOmitted:true} : {}),
@@ -225,7 +232,7 @@
         model: record.model ?? old?.model, protocol: record.protocol ?? old?.protocol,
         scope: record.scope ?? old?.scope, reasoning: record.reasoning ?? old?.reasoning, output: record.output ?? old?.output,
         error: record.error ?? old?.error, usage: record.usageStats ?? record.usage ?? old?.usage,
-        emptyReason:record.emptyReason,
+        emptyReason:record.emptyReason,errorCode:record.errorCode,basePreset:record.basePreset ?? old?.basePreset,
         settings: failed && (record.emptyReason==='reasoning' || !record.errorCode || /request|http|network|timeout|protocol|config|connect|auth|budget/i.test(record.errorCode) ||
           Number(record.httpStatus) >= 400), read: old?.status === status && old.read}, extraKeys);
     }

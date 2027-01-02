@@ -351,3 +351,50 @@ test('measured cache counts survive JSON and split SSE, persist in task messages
   assert.equal(env.TAModelProviders.normalizeUsage({prompt_cache_hit_tokens:0}).cachedInputTokens,0);
   assert.deepEqual(plain(env.TAModelProviders.normalizeUsage({prompt_cache_hit_tokens:-8,cache_creation_input_tokens:'bad'})),{});
 });
+
+test('Claude caches a stable system independently, keeping generation and counting blocks aligned',()=>{
+  const {env,api}=setup({...base,protocol:'anthropic'});
+  const providers=env.TAModelProviders,config=api.load();
+  const below='海'.repeat(818),edge=below+'aa';
+  const run=(task,system,prefix,expected,enabled=true)=>{
+    const turns=[{role:'system',content:system},{role:'user',content:'draft'},{role:'system',content:'夜'.repeat(1000)}];
+    const opts={...config,prefixCache:enabled},record={task,reasoningEffort:'auto'};
+    const body=providers.transportBody('anthropic',turns,opts,record,false,0,true,prefix,false,120000,undefined,true);
+    assert.equal(record.cacheMetadata.breakpoints,expected,task);
+    assert.equal((JSON.stringify(body).match(/"cache_control"/g)||[]).length,expected);
+    if(expected===1){
+      assert.equal(record.cacheMetadata.estimatedPrefixTokens,1024);
+      assert.deepEqual(plain(body.system),[{type:'text',text:edge,cache_control:{type:'ephemeral'}}]);
+      assert.equal(typeof body.messages[0].content,'string');
+    }
+    const counted=providers.countBody(turns,opts,true,1,prefix,task);
+    const wire=JSON.parse(JSON.stringify({model:config.model,system:body.system,messages:body.messages},
+      (key,value)=>key==='cache_control'?undefined:value));
+    assert.deepEqual(plain(counted),wire);
+  };
+  const short={staticPart:below,dynamicPart:'changing'};
+  for(const task of ['first-card:draft','first-card:revise','world-blueprint:entry','persona-revise','preset:adapt',
+    'edit','create:character','pair-review','copilot:revise']){
+    run(task,edge,undefined,1);run(task,edge,short,1);
+  }
+  run('edit',below,short,0);run('edit',edge,short,0,false);
+  run('edit',edge,{...short,staticPart:edge},2);
+  for(const task of ['test','vision:card','extract:lore','regex:revise','utility','verbatim-patch'])run(task,edge,short,0);
+});
+
+test('a long mounted rule qualifies even when the creation task has no manuscript prefix',async()=>{
+  const {env,api,requests,responses,last}=setup({...base,protocol:'anthropic'});
+  const rule='街灯'.repeat(510);
+  const binding={enabled:true,presetId:'0',scopeId:null,blockMode:'all_enabled',blockIds:[]};
+  env.TAUI={state:{lib:{settings:{authoringBasePreset:{version:1,default:binding,byProfile:{}}},
+    chatPresets:[{id:0,name:'Scene',meta:{noSendIdentifiers:[]},prompts:[{identifier:'light',role:'system',content:rule}],
+      prompt_order:[{character_id:0,order:[{identifier:'light',enabled:true}]}]}]}}};
+  responses.push(claude('{"character":{"name":"Pilot"}}'));
+  await api.runTask('create:character',{brief:'At the airport'});
+  const {system,messages}=requests[0].body;
+  assert.ok(system[0].text.endsWith(rule));
+  assert.deepEqual(system[0].cache_control,{type:'ephemeral'});
+  assert.equal(last().cacheMetadata.breakpoints,1);
+  assert.equal(last().cacheMetadata.estimatedPrefixTokens,env.TAContext.estimate(system[0].text,'claude').tokens);
+  assert.doesNotMatch(JSON.stringify(messages),/cache_control|街灯/);
+});

@@ -974,8 +974,12 @@
     if(record.task.startsWith('create:'))
       return transportBody(protocol,turns,config,record,creative,Math.min(limit || budget,budget),json,prefix,continuation,windowSize,
         undefined,preserveOrder,payloadIndex);
+    // The preset assistant shares the edit output budget. Its dynamic task
+    // instructions may change with each projection; only the catalog is reusable.
+    const catalogOnly=chatPresetTask(record.task);
+    if(catalogOnly && preserveOrder)turns=root.TAAuthoringPreset.literalPresetTurns(turns);
     const scene={task:record.task==='world-blueprint:entry-continue'?record.task:blueprintTask(record.task)?'world-blueprint':'edit',
-      reasoningEffort:record.reasoningEffort};
+      catalogOnly,reasoningEffort:record.reasoningEffort};
     const cap=Math.min(limit || budget,budget);
     const body=transportBody(protocol,turns,config,scene,creative,cap,json,prefix,continuation,undefined,undefined,preserveOrder,payloadIndex);
     record.cacheMetadata=scene.cacheMetadata;
@@ -1205,6 +1209,13 @@
     const {text,record}=await requestResult(messages,options);
     return {text,record};
   }
+  function basePresetHint(record){
+    const base=record.basePreset;
+    if(!base)return '';
+    if(record.errorCode==='invalid-output')return tr('model.baseFormatError',base);
+    if(['budget-exceeded','budget-uncertain'].includes(record.errorCode))return tr('model.baseBudgetError',base);
+    return '';
+  }
   async function requestResult(messages, options, presetInput) {
     const route = root.TAUI?.state?.route;
     if (unlocking) await ready;
@@ -1262,6 +1273,10 @@
       httpStatus: null,
       idleMs: Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : config.idleMinutes * 60000,
       profileId: profile.id, profileName: filter.strict(profile.name), provider: providers.providerLabel(providers.getProvider(config.providerId)),
+      ...(opts.basePresetMeta?.active && {basePreset:{
+        name:filter.strict(opts.basePresetMeta.name),count:opts.basePresetMeta.count,
+        tokens:opts.basePresetMeta.tokens,profileId:filter.strict(profile.id),
+      }}),
       model: redact(config.model),
       reasoningEffort: REASONING_EFFORTS.includes(config.reasoningEffort) ? config.reasoningEffort : 'auto',
       reasoning: "",
@@ -1457,6 +1472,8 @@
           record.output.trim() ? tr('可在任务记录中查看本次原稿。') : tr('本次没有生成正文，请缩小范围后重试。');
         record.error=limit+' '+action;
       }
+      const hint=basePresetHint(record);
+      if(hint)record.error+=' '+filter.strict(hint);
       if(!opts.continuation)await root.TACreationRecords?.save(record);
       notify(record);
       const wrapped = new Error(record.error);
@@ -1895,7 +1912,7 @@
     const partialTask=task==='create:character' && input.characterPass || task==='create:world' && input.worldOutline;
     const response = await requestResult(messages,
       Object.assign({}, options, {
-        task,
+        task,basePresetMeta,
         ...(firstCardTask(task) || visionTask(task) || task==='extract:lore' || task==='pair-review:plan' || isStatusTask(task) || authoringTask(task) ? {label:taskLabel(task,options?.label,input?.mode)} : {}),
         creative: creativeTask(task),
         json: options?.json ?? true,
@@ -1959,6 +1976,12 @@
         if(!recoverable && report.code==='invalid-output'){
           response.record.errorCode=report.code;
           retainRequest(response.record,messages,options || {},filter);
+          const hint=basePresetHint(response.record);
+          if(hint){
+            const suffix=' '+filter.strict(hint);
+            response.record.error+=suffix;
+            for(const key of Object.keys(report.errors))report.errors[key]=filter.strict(report.errors[key])+suffix;
+          }
         }
         if(!resume)await root.TACreationRecords?.save(response.record);
         notify(response.record);
@@ -2019,6 +2042,11 @@
       error.message = filter.strict(error.message);
       response.record.errorCode = error.code || 'invalid-output';
       retainRequest(response.record,messages,options || {},filter);
+      const hint=basePresetHint(response.record);
+      if(hint){
+        response.record.error+=' '+filter.strict(hint);
+        error.message+=' '+filter.strict(hint);
+      }
       if(!resume)await root.TACreationRecords?.save(response.record);
       notify(response.record);
       error.code ||= response.record.errorCode;
@@ -2084,7 +2112,7 @@
     return {providerId,provider:providers.providerLabel(providers.getProvider(providerId)),protocol,models,
       selectedModel:protocol==='gemini'?geminiModelId(model):model};
   }
-  async function countTokens(messages, {signal,preserveOrder=false,payloadIndex=1,prefix} = {}) {
+  async function countTokens(messages, {signal,preserveOrder=false,payloadIndex=1,prefix,task} = {}) {
     const available = tokenCountAvailability();
     if (!available.ok) return available;
     const config = load(), controller = new AbortController();
@@ -2098,7 +2126,7 @@
       messages=checkedMessages(messages);
       images=messages.flatMap(message=>Array.isArray(message.content)?message.content.filter(part=>part.type==='image'):[]);
       providers.validateConnection(config);
-      const url=providers.requestUrl(config,config.protocol,'count'), body=providers.countBody(messages,config,preserveOrder,payloadIndex,prefix);
+      const url=providers.requestUrl(config,config.protocol,'count'), body=providers.countBody(messages,config,preserveOrder,payloadIndex,prefix,task);
       if (!body) return {ok:true,tokens:0};
       const response=await providers.request(config,url,{method:'POST',signal:controller.signal,
         headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});

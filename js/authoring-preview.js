@@ -121,7 +121,10 @@
             const catalog = Array.isArray(raw.models) || raw.catalogOmitted === true;
             const keys = [...credentials(catalog), ...extraKeys];
             const text = (value, limit, keepTail = false) => redact(value, keys, limit, keepTail);
-            const work = raw.work;
+            const work = raw.work, base = raw.basePreset;
+            const hasBase = object(base) && typeof base.name === 'string' && typeof base.profileId === 'string' &&
+                typeof base.count === 'number' && Number.isSafeInteger(base.count) && base.count > 0 &&
+                typeof base.tokens === 'number' && Number.isSafeInteger(base.tokens) && base.tokens >= 0;
             const category = raw.category === 'alerts' || raw.category === 'ai' || raw.category === 'storage' ? raw.category : 'system';
             const severity = raw.severity === 'error' || raw.severity === 'warning' || raw.severity === 'success' ? raw.severity : 'info';
             return {
@@ -138,6 +141,9 @@
                 protocol: text(raw.protocol, 60), scope: text(raw.scope, 3200),
                 reasoning: text(raw.reasoning, 6000, true), output: text(raw.output, 4000, true), error: text(raw.error, 1600, true),
                 usage: text(raw.usage, 360), settings: raw.settings === true, read: raw.read === true,
+                ...(typeof raw.errorCode === 'string' && { errorCode: text(raw.errorCode, 80) }),
+                ...(hasBase && { basePreset: { name: text(base.name, 180), profileId: text(base.profileId, 180),
+                        count: base.count, tokens: base.tokens } }),
                 ...(raw.emptyReason === 'reasoning' && { emptyReason: 'reasoning' }),
                 ...(Array.isArray(raw.models) ? { models: cleanModels(raw.models, keys) } :
                     raw.catalogOmitted === true ? { catalogOmitted: true } : {}),
@@ -239,7 +245,7 @@
                 model: record.model ?? old?.model, protocol: record.protocol ?? old?.protocol,
                 scope: record.scope ?? old?.scope, reasoning: record.reasoning ?? old?.reasoning, output: record.output ?? old?.output,
                 error: record.error ?? old?.error, usage: record.usageStats ?? record.usage ?? old?.usage,
-                emptyReason: record.emptyReason,
+                emptyReason: record.emptyReason, errorCode: record.errorCode, basePreset: record.basePreset ?? old?.basePreset,
                 settings: failed && (record.emptyReason === 'reasoning' || !record.errorCode || /request|http|network|timeout|protocol|config|connect|auth|budget/i.test(record.errorCode) ||
                     Number(record.httpStatus) >= 400), read: old?.status === status && old.read }, extraKeys);
         }
@@ -4801,6 +4807,10 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       const connection=bar(host),picker=root.TAProfilePicker.create({profileId:s.profileId,disabled:s.busy,
         onChange:id=>{s.profileId=id;h.persist();host.paintConnection?.();}});
       connection.append(picker);
+      root.TAAuthoringPresetPanel?.mountCompactBadge?.(connection,{
+        task:()=>state.delivery.generated?'first-card:revise':state.step==='draft'?'first-card:draft':'first-card:brief',
+        profileId:()=>s.profileId,busy:()=>s.busy || view.saving,
+      });
       const usage=node('strong',tr('first.requests',{used:budget.usedRequests,max:budget.maxRequests}));
       usage.dataset.firstRequests='';connection.append(usage);
       if(s.busy){
@@ -4819,6 +4829,7 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       host.paintConnection=()=>{
         if(!host.isConnected || s.busy || h.data()!==s)return;
         root.TAProfilePicker.refresh(picker,s.profileId);
+        connection.refreshAuthoringBadge?.();
         if(root.NIJANModel.configured(s.profileId))offline.remove();
         else if(!offline.parentNode)connection.append(offline);
         estimate?.();
@@ -7246,6 +7257,8 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
   const languages = ['zh','en','ja','ru','ko','th'];
   const row = values => Object.fromEntries(languages.map((lang, i) => [lang, values[i]]));
   const phrases = [
+    ["暂停底层预设","Pause writing preset","創作プリセットを一時停止","Приостановить пресет","창작 프리셋 일시 중지","หยุดพรีเซ็ตการเขียนชั่วคราว"],
+    ["去检查冲突块","Review flagged blocks","競合ブロックを確認","Проверить конфликтующие блоки","충돌 블록 확인","ตรวจสอบบล็อกที่ขัดกัน"],
     ["回复包含自定义请求头的值，已隔离本次回复。请核对连接设置后重试。","The reply contained a custom header value and was withheld. Check the connection settings and try again.","カスタムヘッダーの値が含まれていたため、今回の応答を隔離しました。接続設定を確認してからやり直してください。","Ответ изолирован, так как в нём обнаружено значение пользовательского заголовка. Проверьте настройки подключения и повторите попытку.","응답에 사용자 지정 헤더 값이 포함되어 이번 응답을 격리했습니다. 연결 설정을 확인한 후 다시 시도하세요.","ระบบแยกคำตอบนี้ออกเนื่องจากมีค่าของส่วนหัวที่กำหนดเอง โปรดตรวจสอบการตั้งค่าการเชื่อมต่อแล้วลองอีกครั้ง"],
     ["输入中包含连接信息，已省略相关快照。请核对连接设置。","Connection data was found in the input. The affected snapshots were omitted. Check the connection settings.","入力に接続情報が含まれていたため、該当するスナップショットを省略しました。接続設定を確認してください。","Во входных данных обнаружены сведения о подключении. Соответствующие снимки пропущены. Проверьте настройки подключения.","입력에 연결 정보가 포함되어 관련 스냅샷을 생략했습니다. 연결 설정을 확인하세요.","ข้อมูลที่ป้อนมีข้อมูลการเชื่อมต่อ จึงข้ามสแนปช็อตที่เกี่ยวข้อง โปรดตรวจสอบการตั้งค่าการเชื่อมต่อ"],
     ["续写记录已变化或正由其他窗口使用。请刷新后重试。","The continuation changed or is in use in another window. Refresh and try again.","続きの記録が変更されたか、別のウィンドウで使用中です。再読み込みしてからやり直してください。","Запись продолжения изменилась или используется в другом окне. Обновите страницу и повторите попытку.","이어쓰기 기록이 변경되었거나 다른 창에서 사용 중입니다. 새로 고침한 후 다시 시도하세요.","บันทึกการเขียนต่อมีการเปลี่ยนแปลงหรือกำลังใช้งานในหน้าต่างอื่น โปรดรีเฟรชแล้วลองอีกครั้ง"],
@@ -7535,7 +7548,8 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       }
       const buttons = node('div', null, 'row');
       buttons.append(action('复制详情', 'data-copy-message'), action('定位作品', 'data-message-work'),
-        action('打开模型设置', 'data-message-settings'));
+        action('打开模型设置', 'data-message-settings'),action('暂停底层预设','data-message-base-pause'),
+        action('去检查冲突块','data-message-base-check'));
       inner.append(buttons);
     }
     set(inner.children[0], titleOf(row)); set(inner.children[1], row.taskId ? taskMeta(row) : '');
@@ -7550,6 +7564,15 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       if (item) ui().openAddress(root.TAWorkPage.href(row.work.kind, item.id));
       else ui().toast(tr('资料库已变化，请重新打开。'), {kind:'warning'});
     };
+    const pause=inner.querySelector('[data-message-base-pause]'),inspect=inner.querySelector('[data-message-base-check]');
+    const base=row.severity==='error' && ['invalid-output','budget-exceeded','budget-uncertain'].includes(row.errorCode)
+      && row.basePreset;
+    pause.hidden=inspect.hidden=!base;
+    if(base){
+      pause.disabled=!root.TAAuthoringPreset?.bindingFor(ui().state.lib,base.profileId)?.enabled;
+      pause.onclick=()=>{if(root.TAAuthoringPresetPanel.pauseBinding(base.profileId,base.name))pause.disabled=true;};
+      inspect.onclick=()=>{close();root.TAAuthoringPresetPanel.openSettings(base.profileId);};
+    }
     const settings = inner.querySelector('[data-message-settings]'); settings.hidden = !row.settings;
     settings.onclick = () => {
       close();
@@ -7929,8 +7952,11 @@ Object.assign(globalThis, { TAExtractFields, TAVisionCard });
       '</div><pre data-copilot-thinking data-no-translate></pre></section><section data-copilot-result></section>'+
       (s.receipt?button('撤销上一次应用','data-copilot-undo'):'');
     const picker=root.TAProfilePicker.create({profileId:s.profileId,disabled:!!s.controller || s.saving,
-      onChange:id=>{s.profileId=id;paintScope();}});
+      onChange:id=>{s.profileId=id;paintScope();get('header > div').refreshAuthoringBadge?.();}});
     get('[data-copilot-options]').prepend(picker);
+    root.TAAuthoringPresetPanel?.mountCompactBadge?.(get('header > div'),{
+      task:'copilot:revise',profileId:()=>s.profileId,busy:()=>!!s.controller || s.saving,
+    });
     showPlan(s);
     if(s.controller || s.saving){
       for(const control of body.querySelectorAll('input,select,textarea,button'))control.disabled=!control.hasAttribute('data-copilot-stop');
