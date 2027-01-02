@@ -481,6 +481,7 @@
         state.regexExamples=null;state.journalScope=null;state.journalJump=null;state.lab='';
         root.TATaskActivity?.clear();root.NIJANOrganizePanel?.clear();root.TALinkedReviewPanel?.clear();
         root.TABgTaskTray?.clear();
+        root.TAChatPresetAIPanel?.clearSaved?.();
         root.TAStatusBuilderPanel?.clear?.();root.TACanonLintPanel?.clear?.();
         root.TAImageStudioPanel?.close?.();
         root.TAImageExpressionPanel?.close?.();

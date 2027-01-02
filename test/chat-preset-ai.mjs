@@ -2136,3 +2136,82 @@ test('native depth prompt roles preserve system, user and assistant across numer
     assert.equal(card.stMetadata.extensions.depth_prompt.role,role);
   }
 });
+
+test('document fingerprint is repeatable, opaque and sensitive to content, locks and local-only changes',async t=>{
+  const {ai,doc}=await fixture(t);
+  const id=ai.documentFingerprint(doc);
+  assert.equal(id,ai.documentFingerprint(plain(doc)));
+  clean(id);assert.doesNotMatch(id,/Watch|tide|Fixture/);
+  const digests=new Set([id]);
+  for(const change of [d=>d.prompts[0].content+=' ',d=>d.prompts[5].content+='!',
+    d=>d.meta.lockedIdentifiers.push(0),d=>d.meta.noSendIdentifiers.push(0),
+    d=>d.prompt_order[0].order.reverse(),d=>d.name+='文']){
+    const copy=plain(doc);change(copy);digests.add(ai.documentFingerprint(copy));
+  }
+  assert.equal(digests.size,7);
+});
+
+test('stored architect proposals must pass structure and sampling validation before building',async t=>{
+  const {ai,app}=await fixture(t);
+  const proposal=ai.restoreArchitectProposal({...plan,samplingHint:{temperature:'0.65'}});
+  const doc=ai.buildArchitectPreset(proposal,{applySamplingHint:true,includePrivateSlot:true});
+  assert.ok(app.TAChatPresets.valid(doc));
+  assert.equal(doc.rawParams.temperature,.65);
+  assert.equal(doc.meta.noSendIdentifiers.length,1);
+  for(const raw of [{...plan,blocks:[]},{...plan,samplingHint:{temperature:4}},
+    {...plan,summary:'api_key=TEST_DO_NOT_STORE'},
+    {...plan,blocks:[{...rule,api_key:bad}]},{...plan,blocks:[{...rule,content:'-----BEGIN PRIVATE KEY-----'}]}])
+    assert.throws(()=>ai.restoreArchitectProposal(raw));
+});
+
+test('restoring a revision reissues a document-bound receipt and rechecks splits, locks and private text',async t=>{
+  const {ai,doc}=await fixture(t);delete doc.rawParams.api_key;
+  const params={...revision(),scopeId:'0'};
+  const raw=plain(ai.validateResponse(revise,{changes:[editLine,{identifier:'00',content:'Locked.'}]},ai.projectRevise(doc,params)));
+  assert.equal(raw.omitted.length,1);
+  const restore=(input,raw,source=doc)=>ai.restoreTargetProposal('revise',source,input,raw);
+  assert.throws(()=>ai.applyRevise(doc,0,{proposal:raw}));
+  const proposal=restore(params,raw);
+  assert.equal(ai.applyRevise(doc,0,{proposal}).next.prompts[0].content,editLine.content);
+  const split={...revision('split'),scopeId:0};
+  const parts=restore(split,plain(splitPlan));
+  assert.deepEqual(plain(ai.applyReviseSplit(doc,'0',{proposal:parts}).next.prompts.slice(0,2).map(p=>p.content)),['Watch.','Wait.']);
+  assert.throws(()=>restore(split,{...splitPlan,parts:[part('Open {{user'),part('}}')]}));
+  assert.throws(()=>restore({...params,workContext:{}},raw));
+  assert.throws(()=>restore(params,{...raw,omitted:[{api_key:bad}]}));
+  assert.throws(()=>restore(params,{...raw,summary:hidden}));
+  assert.throws(()=>restore(params,{...raw,omitted:[{reason:hidden}]}));
+  assert.throws(()=>restore({...params,instruction:'api_key=TEST_DO_NOT_STORE'},raw));
+  assert.throws(()=>restore(params,{...raw,changes:[{...editLine,content:'Bearer fixture-not-a-real-key'}]}));
+  const changed=plain(doc);changed.meta.noSendIdentifiers.push(0);
+  assert.throws(()=>restore(params,raw,changed));
+  changed.meta.noSendIdentifiers.pop();changed.meta.lockedIdentifiers.push('0');
+  assert.throws(()=>restore(params,raw,changed));
+  assert.throws(()=>ai.applyRevise(changed,0,{proposal}),{code:'chatPreset.stale'});
+});
+
+test('serialized prescriptions and organizers recover validated writable selections without reviving omitted items',async t=>{
+  const {ai,app,doc}=await fixture(t);delete doc.rawParams.api_key;
+  const params={scopeId:0,symptoms:['cliche'],trigger:'normal',instruction:'',selectedIdentifiers:['0'],chatSamples:[],clicheHits:[]};
+  const input=ai.projectPrescribe(doc,params);
+  const raw=plain(ai.validateResponse(prescribe,{...rx,prescriptions:[edit,add,tune,toggle]},input));
+  const proposal=ai.restoreTargetProposal('prescribe',doc,params,raw);
+  const {next}=ai.applyPrescribe(doc,'0',{proposal,indices:[0,1,2,3]});
+  assert.equal(next.prompts[0].content,edit.content);
+  assert.ok(next.prompts.some(p=>p.content===add.content));
+  assert.equal(next.rawParams.temperature,.65);
+  assert.equal(next.prompts[1].enabled,false);
+  const partial=plain(ai.validateResponse(prescribe,{...rx,prescriptions:[edit,{...edit,target:'00'}]},input));
+  assert.equal(partial.omitted.length,1);
+  assert.equal(ai.restoreTargetProposal('prescribe',doc,params,partial).prescriptions.length,1);
+  assert.throws(()=>ai.restoreTargetProposal('prescribe',doc,{...params,chatSamples:[hidden]},raw));
+  const options={scopeId:'0',instruction:'Group'};
+  const config=plain(ai.validateResponse(reconcile,{...arrangement,toggleableIdentifiers:[0,'00']},ai.projectOrganizeUI(doc,options)));
+  assert.equal(config.omitted.length,1);
+  const restored=ai.restoreTargetProposal('organize',doc,options,config);
+  const organized=ai.applyOrganizeUI(doc,0,{proposal:restored,groupIndices:[0],presetIndices:[0],toggleIndices:[0]});
+  assert.deepEqual(plain(app.TAChatPresetUIMeta.read(organized,0).scope.toggleableIdentifiers),[0]);
+  for(const forged of [{...config,summary:hidden},{...config,model:'forged'},{...config,groups:[{name:'Bad',members:[0,0]}]}])
+    assert.throws(()=>ai.restoreTargetProposal('organize',doc,options,forged));
+  assert.throws(()=>ai.restoreTargetProposal('diagnose',doc,options,config));
+});

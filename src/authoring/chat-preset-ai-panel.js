@@ -17,34 +17,203 @@
   };
   let active;
   const reviewFirst='请先处理当前提案，或关闭助手后再切换工具。';
+  const storageKey='quilvori.chatPresetProposal.v1',maxBytes=512*1024;
+  const stores=['localStorage','sessionStorage'];
+  const core=root.TAChatPresets;
+  const object=value=>!!value && typeof value==='object' && !Array.isArray(value);
+  const only=(value,keys)=>object(value) && Object.keys(value).every(key=>keys.includes(key));
+  const withinLimit=text=>text.length<=maxBytes && new TextEncoder().encode(text).length<=maxBytes;
+  const hasPendingProposal=()=>!!active?.pendingReview;
+  const parameters={
+    revise:['scopeId','mode','selectedIdentifiers','instruction','styleTarget'],
+    prescribe:['scopeId','symptoms','trigger','instruction','selectedIdentifiers','chatSamples','clicheHits'],
+    organize:['scopeId','instruction'],
+  };
+  // Store only the options needed to re-project a live target. In particular,
+  // never serialize a request, referenced works, or the source snapshot.
+  function targetOptions(kind,input){
+    const {scopeId,instruction}=input;
+    if(kind==='revise')return {scopeId,instruction,mode:input.mode,
+      selectedIdentifiers:input.targets.map(p=>p.identifier),...(input.mode==='adapt_style'?{styleTarget:input.styleTarget}:{})};
+    if(kind==='prescribe')return {scopeId,instruction,symptoms:input.symptoms,trigger:input.trigger,
+      selectedIdentifiers:input.prompts.filter(p=>p.focused).map(p=>p.identifier),
+      chatSamples:input.chatSamples,clicheHits:input.clicheHits};
+    return {scopeId,instruction};
+  }
+  function safeRecord(record,doc){
+    if(!object(record) || record.version!==1 || !record.identity || record.identity!==owner() ||
+        typeof record.kind!=='string' || typeof record.savedAt!=='string' || !Number.isFinite(Date.parse(record.savedAt)) ||
+        !object(record.proposal) || !ai.safeProposalData(record,doc))return false;
+    const common=['version','identity','kind','savedAt','proposal','checked'];
+    if(record.checked!=null && (!Array.isArray(record.checked) || !record.checked.every(flag=>typeof flag==='boolean')))return false;
+    if(record.kind==='architect'){
+      if(!only(record,[...common,'links','dedicated','includePrivateSlot']) ||
+          typeof record.dedicated!=='boolean' || typeof record.includePrivateSlot!=='boolean')return false;
+      if(record.links!=null && (!only(record.links,['characterIds','worldBookIds','personaIds']) ||
+          !Object.values(record.links).every(ids=>Array.isArray(ids) && ids.length<=32 && ids.every(core.isId))))return false;
+      ai.restoreArchitectProposal(record.proposal);
+      return true;
+    }
+    const {kind,params,proposal}=record;
+    if(!Object.hasOwn(parameters,kind) || !only(record,[...common,'presetId','presetName','sourceFingerprint','scopeId','params']) ||
+        !core.isId(record.presetId) || typeof record.presetName!=='string' || !core.isId(record.scopeId) ||
+        !only(params,parameters[kind]) || !core.sameId(params.scopeId,record.scopeId) ||
+        typeof record.sourceFingerprint!=='string' || !/^[a-f\d]+(?:-[a-f\d]+){3}$/.test(record.sourceFingerprint))return false;
+    const items=value=>Array.isArray(value) && value.length>0;
+    if(kind==='revise')return Object.hasOwn(ai.reviseModes,params.mode) && proposal.mode===params.mode &&
+      items(params.selectedIdentifiers) && items(proposal.mode==='split'?proposal.parts:proposal.changes);
+    if(kind==='prescribe')return items(proposal.prescriptions) &&
+      proposal.prescriptions.some(item=>['edit','add','sampling_hint'].includes(item.action));
+    const sections=[proposal.groups,proposal.presets,proposal.toggleableIdentifiers];
+    return sections.every(Array.isArray) && sections.some(items);
+  }
+  function removeBars(){
+    root.document?.querySelectorAll?.('[data-cp-saved-proposal]').forEach(node=>node.remove());
+  }
+  function clearSaved(expected){
+    for(const store of stores)try{
+      if(expected===undefined || root[store].getItem(storageKey)===expected)root[store].removeItem(storageKey);
+    }catch{/* The browser may deny storage access. */}
+    removeBars();
+  }
+  function readSaved(){
+    for(const store of stores){
+      let text;
+      try{
+        text=root[store].getItem(storageKey);
+        if(text==null)continue;
+        if(withinLimit(text)){
+          const record=JSON.parse(text);
+          if(safeRecord(record))return {record,text};
+        }
+      }catch{/* Ignore unavailable stores and remove malformed records. */}
+      if(text!=null)try{root[store].removeItem(storageKey);}catch{}
+    }
+  }
+  function savedProposalSummary(){
+    if(hasPendingProposal())return null;
+    const record=readSaved()?.record;
+    return record?{tool:pages[record.kind][0],title:record.presetName ?? record.proposal.name,savedAt:record.savedAt}:null;
+  }
+  function persist(box,doc,record){
+    try{
+      const text=JSON.stringify(record);
+      if(!withinLimit(text) || !safeRecord(record,doc))return false;
+      // A different window may have placed another proposal in this slot.
+      if(readSaved()?.text!==box.savedText)return false;
+      for(const store of stores)try{
+        root[store].setItem(storageKey,text);
+        if(box.savedText && box.savedText!==text)clearSaved(box.savedText);
+        box.savedText=text;
+        return true;
+      }catch{/* Quota or permission denied. Try the session store next. */}
+    }catch{/* Retain the in-memory review even if serialization fails. */}
+    return false;
+  }
+  function ask(title,body,actions){
+    const reply=ui().ask({title:t(title),body:t(body),actions:actions.map(([id,label,kind])=>({id,label:t(label),kind}))});
+    document.querySelector('#modal-root .modal')?.classList.add('cp-confirm');
+    return reply;
+  }
+  const discardTitle='放弃未保存的 AI 预设提案？';
+  const discardBody='当前生成的预设提案尚未应用或保存。关闭后会清除本次提案；如需稍后处理，可先收起到后台。';
+  const keep=['keep','继续查看'],discard=['discard','丢弃提案','btn-danger'];
+  async function discardSavedProposal(){
+    const stored=readSaved();
+    if(!stored || hasPendingProposal())return;
+    if(await ask(discardTitle,'丢弃后无法恢复这份提案。',[keep,discard])==='discard' && !hasPendingProposal()){
+      clearSaved(stored.text);
+    }
+  }
+  function restoreSavedProposal(origin=root.TAChatPresetPanel.helpers.context(owner(),null)){
+    if(active?.pendingReview || active?.dialog.getAttribute('aria-busy')==='true'){
+      active.task?.restore();return;
+    }
+    const stored=readSaved();
+    if(!stored || origin.identity!==owner())throw Error('chatPreset.stale');
+    const {record}=stored;
+    const doc=record.kind==='architect'?null:find(lib().chatPresets,record.presetId);
+    const stale=record.kind!=='architect' && (!doc || ai.documentFingerprint(doc)!==record.sourceFingerprint);
+    const ctx=origin.session(stale?null:doc);
+    if(!stale){
+      try{
+        stored.proposal=record.kind==='architect'?ai.restoreArchitectProposal(record.proposal):
+          ai.restoreTargetProposal(record.kind,ctx.doc,record.params,record.proposal);
+      }catch(error){clearSaved(stored.text);throw error;}
+    }
+    launch(ctx,record.kind,{scopeId:record.scopeId,dedicated:record.dedicated},stored);
+  }
+  function rescue(box,record){
+    const view=el('section','stack'),text=JSON.stringify(record.proposal,null,2);
+    view.dataset.cpProposal=record.kind;
+    const handle=box.start(record.kind);
+    box.pendingReview=true;
+    view.append(info('原预设在刷新前已变更，当前提案仅供查看或复制，无法直接写回。'),
+      raw('pre',text,'cp-rescue'),row(action('copy-proposal','复制提案',()=>ui().copyText(text),true),
+        action('discard-saved-proposal','丢弃暂存提案',async()=>{
+          if(await ask(discardTitle,'丢弃后无法恢复这份提案。',[keep,discard])==='discard')box.complete();
+        })));
+    box.body.append(view);handle.finish();
+  }
+  function clearReceipt(){
+    document.querySelector('[data-toast-id="preset-ai-minimized"]')?.dismissToast?.(true);
+  }
+
   function open(origin,kind='hub',options={}){
+    return launch(origin,kind,options);
+  }
+  function launch(origin,kind,options,stored){
     if(active){
-      // A tray handle outlives its request. Direct shortcuts may replace a
-      // finished read-only view, but never a running task or pending edits.
       const busy=active.dialog.getAttribute('aria-busy')==='true';
       const targeted=options.dedicated || options.cardId!=null || options.bookId!=null || options.personaId!=null;
       const resume=kind==='hub' || (!origin.doc && !targeted);
       if(busy || active.pendingReview || (active.task && resume)){
         active.task?.restore();
         active.dialog.focus({preventScroll:true});
-        if(kind!=='hub' && (active.pendingReview || (busy && targeted)))active.notice(t(reviewFirst));
+        if(kind!=='hub' && (active.pendingReview && (kind!==active.kind || targeted) ||
+            busy && targeted))active.notice(t(reviewFirst));
         return;
       }
       active.close();
     }
     const source=kind==='architect'?null:origin.doc;
-    origin.guard(source);
-    const ctx=origin.session(source),doc=ctx.doc;
-    const box=panel(kind==='hub'?'✦ AI 预设助手':pages[kind][0],kind,doc?.name,true);
-    active=box;
+    if(!stored)origin.guard(source);
+    const ctx=stored?origin:origin.session(source),doc=ctx.doc;
+    const box=panel(kind==='hub'?'✦ AI 预设助手':pages[kind][0],kind,doc?.name,true,{beforeClose});
+    active=box;box.kind=kind;
     const {dialog,body,signal}=box,header=dialog.querySelector('header');
     dialog.tabIndex=-1;
+    function minimizeWithFeedback(){
+      const handle=box.task;
+      if(!handle)return;
+      handle.minimize();
+      if(dialog.isConnected)return;
+      const pending=box.pendingReview;
+      const message=pending?'已收起到后台，可从右下角任务条或再次点「✦ AI 预设助手」恢复预览。':
+        dialog.getAttribute('aria-busy')==='true'?'已转入后台继续生成，完成后会提醒你查看结果。':'已收起到后台，可从右下角任务条恢复。';
+      ui().toast(t(message),{id:'preset-ai-minimized',action:{label:t('立即恢复'),onClick:handle.restore}});
+    }
+    function forget(){
+      if(box.savedText)clearSaved(box.savedText);
+      box.savedText=undefined;
+    }
+    box.forget=forget;
+    box.complete=()=>{forget();box.close();};
+    async function beforeClose(){
+      if(!box.pendingReview)return true;
+      const choice=await ask(discardTitle,discardBody,[
+        ...(box.task?[['minimize','收起到后台','btn-primary']]:[]),keep,['discard','丢弃并关闭','btn-danger']]);
+      if(signal.aborted)return false;
+      if(choice==='minimize')minimizeWithFeedback();
+      if(choice==='discard'){forget();return true;}
+      return false;
+    }
     const home=action('ai-home','返回助手首页',()=>{
       if(dialog.getAttribute('aria-busy')==='true')return;
       if(box.pendingReview){box.notice(t(reviewFirst));return;}
       box.close();open(ctx.currentEditor());
     });
-    const hide=action('ai-minimize','收起到后台',()=>box.task?.minimize());
+    const hide=action('ai-minimize','收起到后台',minimizeWithFeedback);
     hide.disabled=true;home.hidden=kind==='hub';
     header.insertBefore(row(home,hide),header.lastChild);
     const stage=document.getElementById('stage');
@@ -59,17 +228,13 @@
     dialog.addEventListener('keydown',event=>{
       if(event.key==='Escape' && !event.isComposing && !event.defaultPrevented){
         event.preventDefault();
-        if(box.task)box.task.minimize();else box.close();
+        if(box.task)minimizeWithFeedback();else box.close();
       }
-    });
-    // A finished capsule may also be dismissed directly from the tray.
-    const removal=new MutationObserver(()=>{
-      if(box.task && !dialog.isConnected && !document.querySelector('[data-task-id="'+box.task.id+'"]'))box.close();
     });
     box.release=()=>{
       const previous=box.task;
-      box.task=null;box.pendingReview=false;
-      removal.disconnect();previous?.dismiss();hide.disabled=true;
+      box.task=null;box.pendingReview=false;box.refreshCopy=null;
+      clearReceipt();previous?.dismiss();hide.disabled=true;
     };
     signal.addEventListener('abort',()=>{
       navigation.disconnect();box.release();
@@ -77,34 +242,45 @@
     },{once:true});
     box.start=task=>{
       box.release();
-      const controller=new AbortController();
       const handle=root.TABgTaskTray.register({
-        id:crypto.randomUUID(),kind:task,label:t(pages[kind][0]),route:'prompts',controller,
-        guard:()=>{ctx.guard();return true;},
-        onHide(){
-          if(box.task!==handle)return;
-          dialog.remove();
-          queueMicrotask(()=>{
-            if(box.task!==handle || dialog.isConnected)return;
-            const tray=document.getElementById('qv-bg-task-tray');
-            if(tray)removal.observe(tray,{childList:true});
-            if(!tray || !tray.querySelector('[data-task-id="'+handle.id+'"]'))box.close();
-          });
+        id:crypto.randomUUID(),kind:task,label:t(pages[kind][0]),route:'prompts',
+        guard(){
+          try{ctx.guard();return true;}
+          catch(error){return {ok:false,reason:error.message || 'chatPreset.stale'};}
         },
+        onHide(){if(box.task===handle)dialog.remove();},
         onOpen(){
           if(box.task!==handle)return;
-          removal.disconnect();
+          clearReceipt();
           if(!document.querySelector('[data-prompts-pane="native"]'))ui().openAddress('prompts.html?tab=native');
           document.body.append(dialog);dialog.focus({preventScroll:true});
+          box.refreshCopy?.();
           dialog.querySelector('[data-cp-proposal]')?.scrollIntoView({block:'start'});
         },
+        async confirmDismiss(){
+          if(!box.pendingReview)return true;
+          const choice=await ask('丢弃后台的 AI 预设提案？','丢弃后无法恢复这份提案。',[
+            ['open','打开查看结果','btn-primary'],['keep','继续保留在后台'],discard]);
+          if(box.task!==handle)return false;
+          if(choice==='open')handle.restore();
+          if(choice==='discard'){forget();return true;}
+          return false;
+        },
         onCancel(){if(box.task===handle)box.close();},
+        onDismiss(){if(box.task===handle)box.close();},
       });
       box.task=handle;hide.disabled=false;
       return handle;
     };
     box.options=options;
+    if(stored){
+      box.savedText=stored.text;
+      box.params=stored.record.params;
+      removeBars();
+      if(!stored.proposal){rescue(box,stored.record);return;}
+    }
     if(kind==='hub'){
+      root.TAChatPresetPanel.helpers.savedProposalBar(body,ctx);
       const cards=el('div','cp-ai-cards');
       if(!doc)body.append(info('打开一份预设后即可使用其他工具。'));
       const current=doc && scope(doc);
@@ -122,15 +298,68 @@
       try{
         if(kind!=='architect' && !scope(doc))body.append(info('请先添加作用域。'));
         else ({architect,organize,diagnose,revise,prescribe,explain_block:explainBlock})[kind](ctx,box,options);
+        if(stored)box.restore(stored.proposal,stored.record);
       }catch(error){box.notice(t(error.message));}
     }
     if(!dialog.contains(document.activeElement))dialog.focus({preventScroll:true});
   }
 
+  function targetGuard(box,handle){
+    box.signal.throwIfAborted();
+    box.refreshCopy?.(false);
+    const check=handle.verifyTarget();
+    if(!check.ok)throw Error(check.reason || 'chatPreset.stale');
+  }
+  function copyButton(ctx,box,apply,next,reason){
+    const copy=box.button('apply-copy','基于原快照另存为新预设',async()=>{
+      box.signal.throwIfAborted();
+      if(ctx.targetState().status!=='doc-changed')throw Error('chatPreset.stale');
+      await ctx.createCopy(next(),reason);
+      box.complete();
+    });
+    box.refreshCopy=(selection=true)=>{
+      copy.hidden=ctx.targetState().status!=='doc-changed';
+      if(selection)copy.disabled=apply.disabled;
+    };
+    return copy;
+  }
+  function lockReview(ctx,box,view,record,restored,reset){
+    const message=info('提案已暂存，刷新后可在对话预设页恢复。');
+    const edit=box.button('revise-brief','修改条件重新生成',async()=>{
+      if(await ask('修改条件重新生成？','丢弃后无法恢复这份提案。',[keep,discard])!=='discard')return;
+      box.signal.throwIfAborted();
+      box.forget();box.release();reset();
+    });
+    const banner=el('div','cp-proposal-banner',message,edit);
+    banner.dataset.cpProposalBanner='';
+    view.prepend(banner);
+    const choices=[...view.querySelectorAll('input[type=checkbox]')];
+    if(restored && record.checked?.length===choices.length){
+      // Recompute aggregate permissions only once for a large set of toggles.
+      choices.forEach((item,i)=>{
+        item.checked=record.checked[i];
+        item.onchange?.();
+      });
+      view.dispatchEvent(new Event('change'));
+    }
+    function update(){
+      if(!box.pendingReview || box.signal.aborted)return;
+      record.checked=choices.map(item=>item.checked);
+      if(record.kind==='architect')record.includePrivateSlot=view.querySelector('[data-cp-field=proposal-private-slot]').checked;
+      const saved=persist(box,ctx.doc,record);
+      message.textContent=t(saved?'提案已暂存，刷新后可在对话预设页恢复。':'无法暂存当前提案，请在关闭或刷新前保存。');
+      box.refreshCopy?.();
+    }
+    view.addEventListener('change',update);
+    if(!restored)update();
+    else box.refreshCopy?.();
+  }
+
   function requestPanel(ctx,box,task,kind,fields,project,render,host=box.body){
     const api=root.NIJANModel,output=el('section','stack');
     let profileId=box.options?.profileId ?? '',revision=0;
-    function invalidate(){
+    function invalidate(event){
+      if(box.pendingReview || event?.target?.closest?.('[data-cp-local-only]'))return;
       revision++;output.replaceChildren();box.release?.();
       box.dialog.querySelector('.cp-message').hidden=true;
     }
@@ -140,7 +369,40 @@
     const picker=root.TAProfilePicker.create({profileId,onChange:id=>{profileId=id;invalidate();}});
     root.addEventListener('quilvori-credential-status',()=>{revision++;},{signal:box.signal});
     let immediate=!!box.options?.immediate;
+    function present(proposal,handle,verify,input,record){
+      const view=el('section','stack');
+      view.dataset.cpProposal=kind;
+      render(view,proposal,verify,input,record);
+      output.replaceChildren(view);
+      const readOnly=kind==='diagnose' || kind==='explain_block' ||
+        proposal.prescriptions?.every(item=>item.action==='toggle_hint');
+      if(handle && !readOnly){
+        box.pendingReview=true;
+        fields.hidden=fields.inert=foot.hidden=true;
+        const {doc,identity}=ctx;
+        const saved=record ?? {version:1,identity,kind,savedAt:new Date().toISOString(),proposal,
+          ...(kind==='architect'?{links:box.links() ?? null,dedicated:!!box.options.dedicated}:
+            {presetId:doc.id,presetName:doc.name,scopeId:input.scopeId,sourceFingerprint:ai.documentFingerprint(doc),
+              params:targetOptions(kind,input)})};
+        lockReview(ctx,box,view,saved,!!record,()=>{
+          fields.hidden=fields.inert=false;foot.hidden=fields.dataset.step!=null && fields.dataset.step!=='3';
+          output.replaceChildren();invalidate();box.dialog.scrollTop=0;
+        });
+      }
+      box.notice(t(readOnly?'只读建议':proposal.mode==='split'?'请核对拆分后的规则和顺序。':'请核对并勾选要采纳的内容。'));
+      if(handle){
+        const check=handle.verifyTarget();
+        if(!check.ok)box.notice(t(check.reason || 'chatPreset.stale'));
+        handle.finish();
+      }
+      view.scrollIntoView({block:'start'});
+    }
+    box.restore=(proposal,record)=>{
+      const handle=box.start(task);
+      present(proposal,handle,()=>targetGuard(box,handle),null,record);
+    };
     const inspect=box.button('inspect-'+kind,kind==='diagnose'?'AI 体检诊断':'预检发送范围',async()=>{
+      if(box.pendingReview)return;
       const now=immediate;immediate=false;
       ctx.guard();invalidate();
       const input=project(),options={signal:box.signal,profileId};
@@ -153,7 +415,7 @@
         box.signal.throwIfAborted();
         if(handle){
           // Tray verification includes the live library, target and draft.
-          if(!handle.verifyTarget().ok)throw Error('chatPreset.stale');
+          targetGuard(box,handle);
         }else{
           if(initial!==revision || connection!==api.connectionIdentity() || recipient()!==target)
             throw Error('chatPreset.stale');
@@ -170,6 +432,9 @@
       if(!ready)preview.append(info('请先在设置里连接模型并解锁密钥。'));
       async function dispatch(){
         // The reviewed work is an input, not a target of the proposal.
+          if(box.pendingReview)return;
+          if((kind==='architect' || Object.hasOwn(parameters,kind)) && readSaved())
+            throw Error('请先恢复或丢弃已暂存的提案。');
         guard();box.checkWork?.();box.notice(t('正在生成…'));
         const handle=box.start?.(task);
         try{
@@ -178,19 +443,11 @@
           // A detached drawer can display a completed proposal. Only a
           // current target can accept it. Embedded stitch advice stays modal.
           if(!handle)guard();
-          const view=el('section','stack');
-          view.dataset.cpProposal=kind;
-          render(view,proposal,()=>guard(handle),input);
-          output.replaceChildren(view);
-          const readOnly=kind==='diagnose' || kind==='explain_block' ||
-            proposal.prescriptions?.every(item=>item.action==='toggle_hint');
-          if(handle)box.pendingReview=!readOnly;
-          box.notice(t(readOnly?'只读建议':proposal.mode==='split'?'请核对拆分后的规则和顺序。':'请核对并勾选要采纳的内容。'));
-          if(handle && !handle.verifyTarget().ok)box.notice(t('chatPreset.stale'));
-          handle?.finish();
-          view.scrollIntoView({block:'start'});
+          present(proposal,handle,()=>guard(handle),input);
         }catch(error){
           handle?.fail();throw error;
+        }finally{
+          if(handle && box.task===handle)clearReceipt();
         }
       }
       const send=box.button('request-'+kind,kind==='diagnose'?'发送诊断请求':'发送并生成预览',dispatch,true);
@@ -376,6 +633,8 @@
     ],null,true);
     const length=chips('length-feel',[['short','简短'],['medium','适中'],['long','详细展开'],['adaptive','随情节调整']],'adaptive');
     const slot=check('private-slot','前置空白自留槽位（默认仅本地保留）',false,()=>{});
+    slot.dataset.cpLocalOnly='';
+    box.links=refs.links;
     const titles=['题材与参考','常见问题','视角与篇幅'];
     const steps=[
       el('section','stack',el('h3',null,t('想写什么题材？')),
@@ -394,6 +653,7 @@
     const fields=el('section','cp-wizard stack',progress,...steps,row(back,forward));
     let step=0;
     function show(index){
+      if(box.pendingReview)return;
       if(index>0 && !controls.genre.value.trim()){
         box.notice(t('请先选择或填写题材。'));controls.genre.focus();return;
       }
@@ -415,7 +675,17 @@
       for(const [key,node] of Object.entries(controls))if(node.value.trim())brief[key]=node.value;
       return ai.projectArchitect(brief,refs.options(brief.genre));
     }
-    const invalidate=requestPanel(ctx,box,'chat-preset:architect','architect',fields,project,(view,proposal,guard)=>{
+    const invalidate=requestPanel(ctx,box,'chat-preset:architect','architect',fields,project,(view,proposal,guard,input,record)=>{
+      const initial=slot.querySelector('input');
+      if(record)initial.checked=record.includePrivateSlot;
+      const slotChoice=check('proposal-private-slot','前置空白自留槽位（默认仅本地保留）',initial.checked,
+        on=>{initial.checked=on;});
+      slotChoice.dataset.cpLocalOnly='';
+      initial.onchange=()=>{
+        const control=slotChoice.querySelector('input');
+        control.checked=initial.checked;
+        control.dispatchEvent(new Event('change',{bubbles:true}));
+      };
       view.append(raw('h3',proposal.name),raw('p',proposal.summary),info('系统会自动加入八个占位块。'));
       const blocks=proposal.blocks.map((block,i)=>{
         const meta=row(badge(roleText(block.role),'soft'),badge(t(positions[block.placement]),'soft'));
@@ -435,7 +705,8 @@
         if(hint.note)settings.append(raw('p',hint.note));
         if(settings.childElementCount)view.append(settings);
       }
-      const links=refs.links(),link=check('link-works','自动记录关联作品',!!box.options.dedicated,()=>{});
+      view.append(slotChoice);
+      const links=record?record.links:refs.links(),link=check('link-works','自动记录关联作品',!!box.options.dedicated,()=>{});
       if(links)view.append(link);
       const save=asTemplate=>async()=>{
         guard();
@@ -454,7 +725,7 @@
           }
           if(Object.keys(live).length)next.meta.linkedWorks=live;
         }
-        await ctx.create(next,'AI 搭骨架');box.close();
+        await ctx.create(next,'AI 搭骨架');box.complete();
       };
       const create=box.button('apply-architect','另存为新预设',save(false),true);
       const pin=box.button('pin-architect','存为我的母版',save(true));
@@ -466,7 +737,7 @@
 
   function organize(ctx,box){
     const doc=ctx.doc,scopeId=scope(doc).character_id;
-    const instruction=input('organize-instruction','','textarea');
+    const instruction=input('organize-instruction',box.params?.instruction ?? '','textarea');
     instruction.rows=3;instruction.maxLength=2000;
     const fields=el('section','stack',info('只发送当前作用域的可见目录、短摘录和快捷配置，不改正文与顺序。'),
       label('整理偏好（可选）',instruction));
@@ -505,10 +776,9 @@
       const toggles=choices('toggleableIdentifiers',(id,i)=>choice('organize-toggle',i,names([id])));
       const selection=()=>({proposal,groupIndices:indices(groups),presetIndices:indices(presets),toggleIndices:indices(toggles)});
       const summary=el('p','help');summary.setAttribute('role','status');
+      const next=()=>ai.applyOrganizeUI(doc,scopeId,selection());
       const apply=box.button('apply-organize','确认应用分组与档位',async()=>{
-        guard();
-        const next=ai.applyOrganizeUI(doc,scopeId,selection());
-        await ctx.commit(next,'AI 整理分组与档位');box.close();
+        guard();await ctx.commit(next(),'AI 整理分组与档位');box.complete();
       },true);
       const previous=root.TAChatPresetUIMeta.read(doc,scopeId).scope;
       function update(){
@@ -524,7 +794,7 @@
           summary.textContent=t(error.message);apply.disabled=true;
         }
       }
-      view.append(el('div','cp-dialog-foot',summary,apply));
+      view.append(el('div','cp-dialog-foot',summary,apply,copyButton(ctx,box,apply,next,'AI 整理分组与档位')));
       view.addEventListener('change',update);update();
     });
   }
@@ -540,8 +810,8 @@
     const {doc}=ctx,current=scope(doc),writing=writingOptions(box);
     if(!current){box.body.append(info('请先添加作用域。'));return;}
     const scopeId=current.character_id,ops=root.TAChatPresetStitch,bound=root.TAChatPresetUIMeta.controls(doc,scopeId);
-    const mode=menu('revise-mode',Object.entries(ai.reviseModes).map(([key,value])=>[key,t(value)]),'custom');
-    const help=el('p','help'),instruction=input('instruction','','textarea'),style=input('style-target','');
+    const mode=menu('revise-mode',Object.entries(ai.reviseModes).map(([key,value])=>[key,t(value)]),box.params?.mode ?? 'custom');
+    const help=el('p','help'),instruction=input('instruction',box.params?.instruction ?? '','textarea'),style=input('style-target',box.params?.styleTarget ?? '');
     instruction.rows=3;instruction.maxLength=2000;style.maxLength=500;
     const brief=label('修改要求',instruction),styleField=label('目标文风或题材',style);
     const list=el('div','cp-sources'),search=input('revise-search','','search'),amount=badge('','soft');
@@ -550,7 +820,7 @@
     const rows=doc.prompts.map(p=>{
       const id=p.identifier,field=input('revise-id',id,'checkbox');
       const title=(ops.isMarker(p)?markerName(p):p.name || String(id))+' · '+id;
-      field.checked=root.TAChatPresets.sameId(id,options.id);
+      field.checked=box.params?has(box.params.selectedIdentifiers,id):core.sameId(id,options.id);
       const reasons=[ops.isMarker(p) && '系统占位块',ops.isSeparator(p) && '分隔条',
         has(doc.meta.lockedIdentifiers,id) && '已锁定',has(doc.meta.noSendIdentifiers,id) && '仅本地保留'].filter(Boolean);
       const splitReason=!bound.resolve(id)?'未编入此作用域':!ai.canSplitRole(p.role)?'chatPreset.splitRole':
@@ -588,10 +858,11 @@
       filter();
     }
     search.oninput=filter;mode.onchange=updateMode;updateMode();
+    const filters=row(check('revise-enabled','仅看已启用',false,on=>{enabled=on;filter();}),
+      check('revise-selectable','仅看可选',false,on=>{selectable=on;filter();}),amount);
+    search.dataset.cpLocalOnly=filters.dataset.cpLocalOnly='';
     const fields=el('section','stack',label('改稿方式',mode),help,
-      info('只发送勾选块的全文、公开目录的短摘录和当前顺序。'),search,
-      row(check('revise-enabled','仅看已启用',false,on=>{enabled=on;filter();}),
-        check('revise-selectable','仅看可选',false,on=>{selectable=on;filter();}),amount),list,styleField,brief,...writing.fields);
+      info('只发送勾选块的全文、公开目录的短摘录和当前顺序。'),search,filters,list,styleField,brief,...writing.fields);
     function project(){
       const selectedIdentifiers=chosen();
       if(!selectedIdentifiers.length)throw Error('请先勾选要改的规则。');
@@ -605,10 +876,10 @@
       if(proposal.summary)view.append(raw('p',proposal.summary));
       const review={doc,scopeId,view,proposal};
       const apply=box.button('apply-revise',proposal.mode==='split'?'确认拆分':'确认改稿',async()=>{
-        guard();await ctx.commit(next(),'AI 局部改稿');box.close();
+        guard();await ctx.commit(next(),'AI 局部改稿');box.complete();
       },true);
       const next=proposal.mode==='split'?splitPreview(review):rewritePreview(review,apply);
-      view.append(el('div','cp-dialog-foot',apply));
+      view.append(el('div','cp-dialog-foot',apply,copyButton(ctx,box,apply,next,'AI 局部改稿')));
     });
   }
 
@@ -677,13 +948,19 @@
     const scopeId=current.character_id,ops=root.TAChatPresetStitch;
     const symptoms=Object.entries(ai.symptoms).map(([value,title])=>{
       const field=input('symptom',value,'checkbox');
+      field.checked=!!box.params?.symptoms?.includes(value);
       return {field,item:el('label','check',field,el('span',null,t(title)))};
     });
     const instruction=input('prescribe-instruction','','textarea'),trigger=triggers('prescribe-trigger');
     instruction.rows=2;instruction.maxLength=2000;
+    if(box.params){
+      instruction.value=box.params.instruction;
+      trigger.value=box.params.trigger;
+    }
     const choices=doc.prompts.filter(p=>!has(doc.meta.noSendIdentifiers,p.identifier) && !ops.isMarker(p) && !ops.isSeparator(p))
       .map(p=>{
         const field=input('prescribe-id',p.identifier,'checkbox');
+        field.checked=has(box.params?.selectedIdentifiers ?? [],p.identifier);
         return {field,id:p.identifier,item:el('label','check',field,raw('span',(p.name || p.identifier)+' · '+p.identifier))};
       });
     const samples=[],list=el('div','stack'),hits=el('div','cp-actions');
@@ -702,7 +979,9 @@
       more.hidden=samples.length===4;
     }
     const more=action('add-sample','再加一段样本',sample);
-    sample();
+    if(box.params?.chatSamples?.length){
+      for(const text of box.params.chatSamples){sample();samples.at(-1).value=text;}
+    }else sample();
     if(box.options.sample)samples[0].value=box.options.sample.slice(0,4000).replace(/[\ud800-\udbff]$/,'');
     scan();
     const fields=el('section','stack',badge(scopeLabel(scopeId),'soft',true),info('选择症状或说明问题，确认前不会改动预设。'),
@@ -726,7 +1005,11 @@
         const details=[meta,raw('p',item.reason)];
         if(evidence)details.push(raw('pre',evidence));
         if(action==='toggle_hint'){
-          const locate=box.button('locate-prescription','定位到编辑器',()=>{guard();box.close();ctx.locate(target);});
+          const locate=box.button('locate-prescription','定位到编辑器',()=>{
+            guard();
+            if(box.pendingReview)box.task.minimize();else box.close();
+            ctx.locate(target);
+          });
           locate.dataset.cpTarget=String(target);
           const card=el('article','cp-source stack',row(badge(t('只读建议'),'soft'),raw('strong',item.title)),...details,
             row(badge(t(item.suggestedEnabled?'建议启用':'建议关闭'),'warn'),
@@ -756,13 +1039,14 @@
         view.append(card);
       });
       const checked=()=>writable.filter(item=>item.control.checked).map(item=>item.i);
+      const next=()=>ai.applyPrescribe(doc,scopeId,{proposal,indices:checked()}).next;
       const save=box.button('apply-prescribe','采纳所选处方',async()=>{
-        guard();
-        const {next}=ai.applyPrescribe(doc,scopeId,{proposal,indices:checked()});
-        await ctx.commit(next,'AI 症状处方',scopeId);box.close();
+        guard();await ctx.commit(next(),'AI 症状处方',scopeId);box.complete();
       },true);
       const update=()=>{save.disabled=!checked().length;};
-      view.addEventListener('change',update);update();view.append(el('div','cp-dialog-foot',save));
+      view.addEventListener('change',update);update();
+      const copy=writable.length?copyButton(ctx,box,save,next,'AI 症状处方'):null;
+      view.append(el('div','cp-dialog-foot',save,copy));
     });
   }
 
@@ -983,5 +1267,6 @@
     refresh();
   }
 
-  root.TAChatPresetAIPanel={open,advise,compare};
+  root.TAChatPresetAIPanel={open,advise,compare,hasPendingProposal,savedProposalSummary,
+    restoreSavedProposal,discardSavedProposal,clearSaved};
 })(globalThis);

@@ -55,6 +55,13 @@ app.whenReady().then(async()=>{
     },key);
     await poll(()=>run(()=>!document.querySelector('.cp-dialog[aria-busy=true]')),'action '+key);
   };
+  const discardPending=async()=>{
+    assert.ok(await run(()=>TAChatPresetAIPanel.hasPendingProposal() && !!document.querySelector('[data-cp-proposal-banner]')));
+    await act('close');
+    await poll(()=>run(()=>!!document.querySelector('#modal-root [data-act=discard]')),'explicit proposal discard');
+    await run(()=>document.querySelector('#modal-root [data-act=discard]').click());
+    await poll(()=>run(()=>!TAChatPresetAIPanel.hasPendingProposal() && !document.querySelector('.cp-ai-drawer')),'proposal closed');
+  };
   const state=()=>run(async()=>({documents:TAUI.state.lib.chatPresets,revision:TALibraryDB.revision(),
     history:(await TAChatPresetHistory.read()).snapshots}));
   await win.loadFile(path.join(__dirname,'..','prompts.html'));
@@ -237,7 +244,7 @@ app.whenReady().then(async()=>{
         await act('undo');
         await poll(()=>run(()=>!TAUI.state.lib.chatPresets.find(d=>d.name==='Zero').rawParams.extensions.quilvori_preset_ui),'undo organizer');
         assert.deepEqual((await state()).documents,before.documents);
-      }else await act('close');
+      }else await discardPending();
 
       const base=await state(),slot=width===1440;
       await act('architect');
@@ -281,7 +288,7 @@ app.whenReady().then(async()=>{
         }
         assert.equal(doc.rawParams.temperature,slot?0.74:1);
         await field('library',original.id);
-      }else await act('close');
+      }else await discardPending();
     }
   }
   for(const labels of Object.values(labelsByTask))assert.equal(labels.size,6);
@@ -395,7 +402,7 @@ app.whenReady().then(async()=>{
         assert.deepEqual(next.prompts.slice(1),active(before).prompts.slice(1));
         assert.deepEqual(next.prompt_order,active(before).prompt_order);
         await undo(before);
-      }else await act('close');
+      }else await discardPending();
 
       const prior=await state();
       await act('revise');await toggle('revise-id',0);await toggle('revise-id',1);
@@ -441,7 +448,7 @@ app.whenReady().then(async()=>{
         if(resolution==='keep')assert.deepEqual(shortcuts,active(prior).rawParams.extensions.quilvori_preset_ui);
         else assert.deepEqual(shortcuts.scopes[0],{scopeId:'0',toggleableIdentifiers:[],groups:[],presets:[]});
         await undo(prior);
-      }else await act('close');
+      }else await discardPending();
     }
   }
   assert.equal(modeLabels.size,6);assert.equal(requests.length,54);assert.deepEqual(answers,[]);
@@ -533,6 +540,7 @@ app.whenReady().then(async()=>{
   answers.push({summary:'Manual only',prescriptions:[hint]});await act('request-prescribe');
   assert.deepEqual(revisionWire().chatSamples,[]);
   assert.ok(await run(()=>document.querySelector('[data-cp=apply-prescribe]')?.disabled && !document.querySelector('[data-cp-hint] input')),await message());
+  assert.ok(await run(()=>!TAChatPresetAIPanel.hasPendingProposal() && !TAChatPresetAIPanel.savedProposalSummary()));
   const untouched=await state();
   await act('locate-prescription');
   assert.equal(await run(()=>document.querySelector('[data-cp-block][aria-pressed=true]').dataset.cpBlock),'00');

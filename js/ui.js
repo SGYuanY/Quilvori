@@ -483,6 +483,7 @@
         state.regexExamples=null;state.journalScope=null;state.journalJump=null;state.lab='';
         root.TATaskActivity?.clear();root.NIJANOrganizePanel?.clear();root.TALinkedReviewPanel?.clear();
         root.TABgTaskTray?.clear();
+        root.TAChatPresetAIPanel?.clearSaved?.();
         root.TAStatusBuilderPanel?.clear?.();root.TACanonLintPanel?.clear?.();
         root.TAImageStudioPanel?.close?.();
         root.TAImageExpressionPanel?.close?.();
@@ -1927,7 +1928,8 @@
       let blocked=!!((keys?.pending && !keys.issue) || root.TAThemeWorkshop?.unsaved() || root.TATaskActivity?.pending() ||
         root.TAImageStudioPanel?.running?.() || root.TAImageExpressionPanel?.running?.() ||
         root.TAExtractPanel?.running?.() || root.TAVisionCardPanel?.running?.() ||
-        root.NIJANStudio?.running() || root.NIJANOrganizePanel?.running() || root.TABgTaskTray?.running());
+        root.NIJANStudio?.running() || root.NIJANOrganizePanel?.running() || root.TABgTaskTray?.running() ||
+        root.TAChatPresetAIPanel?.hasPendingProposal?.());
       const unsavedCase=root.TAContextPanel?.guardCaseUnload?.() || root.TAStoryEditor?.guardUnload?.() ||
         root.TAChatPresetPanel?.unsaved?.();
       if(state.save!=='saved'){

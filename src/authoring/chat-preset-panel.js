@@ -81,12 +81,14 @@
     node.onchange=()=>change(node.checked);
     return el('label','check',node,el('span',null,t(title)));
   }
-  function panel(title,kind,subtitle='',drawer=false){
+  function panel(title,kind,subtitle='',drawer=false,options={}){
     const dialog=el(drawer?'aside':'dialog','cp-dialog qv-glass-panel'+(drawer?' cp-ai-drawer':'')),
       body=el('div','cp-body stack'),status=el('p','cp-message');
     dialog.dataset.cpDialog=kind;dialog.setAttribute('aria-label',t(title));
     status.setAttribute('role','status');status.hidden=true;
-    const close=action(drawer?'ai-close':'close','关闭',dismiss);
+    const close=action(drawer?'ai-close':'close','关闭',async()=>{
+      if(!options.beforeClose || await options.beforeClose())dismiss();
+    });
     const headLeft=el('div','cp-dialog-head-left',el('h2',null,t(title)));
     if(subtitle)headLeft.append(badge(subtitle,'soft',true));
     dialog.append(el('header','cp-header',headLeft,close),status,body);
@@ -440,11 +442,29 @@
   // Drawer sessions keep a document snapshot across navigation. Other tools
   // also require their originating pane to be mounted.
   function context(identity,doc,pane){
+    function targetState(expected=doc){
+      if(identity!==owner())return {status:'library-changed',reason:'chatPreset.stale'};
+      if(!expected)return {status:'ok'};
+      const live=find(lib().chatPresets,expected.id);
+      if(!live || !sameValue(live,expected))return {status:'doc-changed',reason:'chatPreset.stale'};
+      if(drafts.get(String(expected.id))?.dirty)return {status:'dirty-draft',reason:'请先保存或放弃编辑。'};
+      return {status:'ok',live};
+    }
     function current(expected=doc){
-      if(identity!==owner() || pane && !pane.isConnected)throw Error('chatPreset.stale');
-      if(!expected)return;
-      if(drafts.get(String(expected.id))?.dirty)throw Error('请先保存或放弃编辑。');
-      return guard(expected,identity);
+      if(pane && !pane.isConnected)throw Error('chatPreset.stale');
+      const state=targetState(expected);
+      if(state.reason)throw Error(state.reason);
+      return state.live;
+    }
+    async function createCopy(next,reason){
+      if(identity!==owner() || !doc || !same(next.id,doc.id))throw Error('chatPreset.stale');
+      const copy=structuredClone(next),now=new Date().toISOString();
+      copy.id=core.uid('chat');
+      copy.name+=' · '+t('AI 提案副本');
+      Object.assign(copy.meta,{derivedFrom:doc.id,createdAt:now,updatedAt:now});
+      delete copy.meta.isTemplate;delete copy.meta.templateSummary;
+      if(!core.valid(copy))throw Error('chatPreset.invalid');
+      await save(copy,null,reason,identity);
     }
     function open(id,block){
       const target=document.querySelector('[data-prompts-pane="native"]');
@@ -456,7 +476,7 @@
         if(core.isId(block))listFocus(host,block);
       }
     }
-    return {doc,identity,guard:current,open,
+    return {doc,identity,guard:current,open,targetState,createCopy,
       session:(source=doc)=>context(identity,source && structuredClone(source)),
       // The editor may have changed while a library-level wizard was open.
       currentEditor:()=>context(identity,view==='editor'?find(lib().chatPresets,selected):null),
@@ -1283,6 +1303,17 @@
     };
     host.refreshAuthoringBadge();
   }
+  function savedProposalBar(host,ctx){
+    const assistant=root.TAChatPresetAIPanel,summary=assistant?.savedProposalSummary?.();
+    if(!summary)return;
+    const bar=el('aside','cp-proposal-banner',
+      el('div','cp-saved-title',el('strong',null,t('待处理的 AI 预设提案')+' · '+t(summary.tool)),
+        raw('span',summary.title),el('small',null,new Date(summary.savedAt).toLocaleString())),
+      row(action('restore-saved-proposal','恢复预览并应用',()=>assistant.restoreSavedProposal(ctx),true),
+        action('discard-saved-proposal','丢弃暂存提案',()=>assistant.discardSavedProposal())));
+    bar.dataset.cpSavedProposal='';
+    host.prepend(bar);
+  }
   function renderShelf(pane,docs,activeDoc,identity){
     const tools=root.TAChatPresetTools,ctx=context(identity,null,pane);
     const latest=activeDoc ?? docs[0];
@@ -1314,6 +1345,7 @@
     pane.className='cp-native stack';
     pane.dataset.cpView='shelf';
     pane.replaceChildren(hero);
+    savedProposalBar(pane,ctx);
     if(feedback){pane.append(report(feedback.stripped,feedback.warnings));feedback=null;}
     if(!docs.length){
       const empty=el('section','paper cp-empty',el('h3',null,t('还没有原生对话预设')),
@@ -1552,6 +1584,7 @@
 
     const host=el('section','paper stack');
     pane.replaceChildren(headCard);
+    savedProposalBar(pane,ctx);
     const extraction=tools.extractionResult(ctx);
     if(extraction)pane.append(extraction);
     if(feedback){pane.append(report(feedback.stripped,feedback.warnings));feedback=null;}
@@ -1565,5 +1598,5 @@
   }
   root.TAChatPresetPanel={render,selectSearch,unsaved,saveUnsaved,discardUnsaved,fromFragment,removed,linkedPresetsFor,mountWorkPresetControl,openPreset,helpers:{el,raw,row,group,label,input,menu,check,info,badge,action,panel,modal,pick,report,diff,
     t,ui,lib,owner,has,toggle,prompt,scope,find,download,downloadNative,protectedCopy,exportControls,sameValue,roleText,scopeLabel,docStats,markerName,triggerChoices,
-    extensionSummary,scriptSummary}};
+    extensionSummary,scriptSummary,savedProposalBar,context}};
 })(globalThis);

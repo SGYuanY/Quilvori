@@ -108,7 +108,7 @@ app.whenReady().then(async()=>{
       await document.fonts.ready;
       const nodes=[...document.querySelectorAll('html,#stage,.cp-native,.cp-editor-top,.cp-toolbar-split,.cp-block-actions,'+
         '.cp-hero,.cp-shelf-bar,.cp-dialog,.cp-more-menu,.cp-dialog-foot,.cp-body,.cp-template-card,.cp-recipe-card,'+
-        '.cp-ai-cards,.cp-wizard,.cp-work-picker,.cp-feature,.cp-script-split,.cp-code,.cp-cart,.cp-grid,.cp-pills,.cp-chips,.cp-actions')];
+        '.cp-proposal-banner,.cp-saved-title,.cp-confirm,.cp-ai-cards,.cp-wizard,.cp-work-picker,.cp-feature,.cp-script-split,.cp-code,.cp-cart,.cp-grid,.cp-pills,.cp-chips,.cp-actions')];
       const visible=nodes.filter(n=>n.clientWidth);
       return {overflow:visible.filter(n=>{
         const rect=n.getBoundingClientRect();
@@ -491,6 +491,29 @@ app.whenReady().then(async()=>{
     await poll(()=>!!response,'loopback request '+key);
     return response;
   };
+  const key='quilvori.chatPresetProposal.v1';
+  const stored=()=>run(key=>JSON.parse(localStorage.getItem(key) || sessionStorage.getItem(key)),key);
+  const unloadBlocked=()=>run(()=>!dispatchEvent(new Event('beforeunload',{cancelable:true})));
+  const decide=async id=>{
+    const selector='#modal-root .cp-confirm [data-act="'+id+'"]';
+    await visible(selector);
+    assert.ok(await run(q=>{
+      const button=document.querySelector(q),rect=button.getBoundingClientRect();
+      return document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2)?.closest('button')===button;
+    },selector),'confirmation must be above the nonmodal drawer');
+    await click(selector);await idle();
+  };
+  const reviewLocked=async kind=>{
+    assert.ok(await run(kind=>{
+      const drawer=document.querySelector('.cp-ai-drawer'),picker=drawer.querySelector('[data-profile-picker]');
+      const foot=picker.closest('.cp-dialog-foot'),fields=foot.previousElementSibling;
+      return !!drawer.querySelector('[data-cp-proposal='+kind+'] [data-cp-proposal-banner]') &&
+        fields.inert && fields.hidden && !fields.getClientRects().length && !foot.getClientRects().length &&
+        TAChatPresetAIPanel.hasPendingProposal() && !TABgTaskTray.running();
+    },kind),'proposal review hides and locks request controls');
+    assert.ok(await unloadBlocked());
+    assert.equal((await stored())?.kind,kind);
+  };
   const revise=async()=>{
     await choose(0);await act('revise-block');await edit('revise-mode','slim');
     assert.deepEqual(await run(()=>[...document.querySelectorAll('[data-cp-field=revise-id]:checked')].map(n=>n.value)),['0']);
@@ -499,6 +522,7 @@ app.whenReady().then(async()=>{
   const stopped=await pending('request-revise');
   assert.ok(!('ruleLanguage' in payload()) && !('workContext' in payload()));
   await act('ai-minimize');await visible('.qv-bg-task[data-status=running]');
+  await visible('[data-toast-id=preset-ai-minimized]');
   await click(button('ai-hub'));await visible('[data-cp-dialog=revise][aria-busy=true]');
   await act('ai-close');
   await poll(()=>stopped.destroyed,'drawer close aborts HTTP');
@@ -524,6 +548,7 @@ app.whenReady().then(async()=>{
   for(const page of ['characters','lore']){
     await run(page=>{TAUI.go(page);},page);await visible('.qv-bg-task[data-status=running]');
     assert.ok(await run(page=>TAUI.state.route===page && TABgTaskTray.running() && !document.querySelector('.cp-ai-drawer'),page));
+    assert.ok(await run(()=>!document.querySelector('[data-toast-id=preset-ai-minimized]')));
     assert.ok(!delayed.destroyed);
   }
   await run(async()=>{
@@ -535,19 +560,32 @@ app.whenReady().then(async()=>{
   respond(delayed,response);
   await visible('.qv-bg-task[data-status=ready]');
   assert.ok(await run(()=>document.querySelector('#toasts [data-toast-id^=bg-task-]')?.textContent.includes('查看结果')));
+  assert.ok(await run(()=>!document.querySelector('[data-toast-id=preset-ai-minimized]')));
   await click('.qv-bg-open');await visible('[data-cp-proposal=revise]');
   assert.ok(await run(()=>TAUI.state.route==='prompts' && !document.querySelector('dialog:modal') &&
     document.querySelector('[data-cp-proposal=revise]').textContent.includes('Keep it secret.')));
   await act('apply-revise');assert.equal(await message(),await tr('chatPreset.stale'));
   assert.deepEqual(await docById(0),editedElsewhere);assert.equal(await revision(),concurrentRevision);
-  await act('ai-close');
+  await reviewLocked('revise');
+  await act('ai-close');await visible('.cp-confirm');
+  await sample('proposal-close');
+  await decide('keep');await visible(button('apply-revise'));
+  await act('ai-close');await decide('minimize');await visible('.qv-bg-task[data-status=ready]');
+  assert.ok(await unloadBlocked());
+  await visible('[data-toast-id=preset-ai-minimized] .toast-action');
+  await click('.qv-bg-close');await decide('keep');await visible('.qv-bg-task[data-status=ready]');
+  await click('.qv-bg-close');await decide('open');await visible(button('apply-revise'));
+  assert.ok(await run(()=>!document.querySelector('[data-toast-id=preset-ai-minimized]')));
+  await act('ai-close');await decide('discard');
+  assert.equal(await stored(),null);
+  assert.ok(!await unloadBlocked());
 
   await revise();await act('inspect-revise');
   const live=await pending('request-revise');
   await act('ai-minimize');respond(live,response);await visible('.qv-bg-task[data-status=ready]');
   await act('ai-hub');await visible('[data-cp-proposal=revise]');
   await edit('name','仍在编辑');await act('apply-revise');
-  assert.equal(await message(),await tr('chatPreset.stale'));
+  assert.equal(await message(),await tr('请先保存或放弃编辑。'));
   assert.deepEqual(await current(),editedElsewhere);await act('discard');
   await act('apply-revise');
   assert.equal((await current()).prompts.find(p=>p.identifier===0).content,'Keep it secret.',await message());
@@ -684,6 +722,183 @@ app.whenReady().then(async()=>{
   }
   await act('ai-close');assert.deepEqual(errors,[]);
 
+  // Real reloads exercise browser storage, the unload guard and fresh
+  // projection receipts. Never recover a proposal by resending its request.
+  const priorRequests=requests.length;
+  const reload=async()=>{
+    const count=requests.length;
+    assert.ok(await unloadBlocked());
+    const allowReload=event=>event.preventDefault();
+    const ready=once(win.webContents,'did-finish-load');
+    win.webContents.once('will-prevent-unload',allowReload);
+    win.reload();await ready;
+    win.webContents.removeListener('will-prevent-unload',allowReload);
+    await waitForWorkbench(run,'prompts');
+    await run(async()=>{await NIJANModel.ready;await NIJANModel.flushCredentials();});
+    await visible('[data-cp-saved-proposal]');
+    assert.ok(!await unloadBlocked(),'a stored result alone must not block unrelated navigation');
+    assert.equal(requests.length,count);
+  };
+  await edit('library',0);
+  const full={...plan,blocks:[...plan.blocks,{name:'Light',role:'system',placement:'at_depth',
+    depth:1,content:'Follow the light.'}],samplingHint:{temperature:0.62}};
+  const design=await startPlan();
+  respond(design,full);await idle();await reviewLocked('architect');
+  await click(field('proposal-private-slot'));await click(field('apply-sampling'));
+  await click(field('architect-block')+'[value="0"]');
+  assert.ok(await run(()=>document.querySelector('[data-cp-field=private-slot]').checked));
+  assert.ok((await stored()).includePrivateSlot);
+  await click(button('revise-brief'));await decide('keep');await reviewLocked('architect');
+  await run(()=>document.querySelector('.cp-ai-drawer').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true})));
+  await visible('[data-toast-id=preset-ai-minimized] .toast-action');
+  await click('[data-toast-id=preset-ai-minimized] .toast-action');await reviewLocked('architect');
+  await act('ai-minimize');await act('back-shelf');await act('ai-hub');
+  assert.notEqual(await message(),await tr('请先处理当前提案，或关闭助手后再切换工具。'));
+  await reviewLocked('architect');
+  await reload();
+  for(const width of [390,1440]){
+    await size(width);
+    for(const scheme of ['dark','light'])for(const lang of languages){
+      await theme(lang,scheme);
+      await visible('[data-cp-saved-proposal]');
+      await layout('proposal recovery '+lang+' '+width+' '+scheme);
+      if(width===390 && lang==='ru' && scheme==='dark')await sample('proposal-mobile');
+    }
+  }
+  await theme('zh','light');
+  await sample('proposal-recovery');
+  await act('discard-saved-proposal');await decide('keep');
+  assert.equal((await stored()).proposal.name,full.name);
+  await click('[data-cp-open="0"]');await visible('[data-cp-saved-proposal]');
+  await act('ai-hub');await visible('.cp-ai-drawer [data-cp-saved-proposal]');
+  await act('restore-saved-proposal','.cp-ai-drawer');
+  await reviewLocked('architect');
+  assert.deepEqual(await run(()=>[...document.querySelectorAll('[data-cp-field=architect-block],'+
+    '[data-cp-field=apply-sampling],[data-cp-field=proposal-private-slot]')].map(n=>n.checked)),[false,true,true,true]);
+  await sample('proposal-review');
+  await act('ai-minimize');await visible('.qv-bg-task[data-status=ready]');
+  await click('.qv-bg-open');await act('apply-architect');
+  const recovered=await current();
+  assert.equal(recovered.name,full.name,await message());
+  assert.equal(recovered.rawParams.temperature,.62);
+  assert.equal(recovered.meta.noSendIdentifiers.length,1);
+  assert.deepEqual(recovered.prompts.filter(p=>p.content).map(p=>p.content),['Follow the light.']);
+  assert.equal(await stored(),null);
+  assert.ok(!await unloadBlocked());
+
+  const generateRevision=async(content=response.changes[0].content)=>{
+    await revise();await act('inspect-revise');
+    await edit('revise-search','雨夜');await click(field('revise-enabled'));await click(field('revise-selectable'));
+    await visible(button('request-revise'));
+    answers.push({...response,changes:[{identifier:0,content}]});await act('request-revise');await reviewLocked('revise');
+    const record=await stored();
+    assert.equal(record.presetId,0);assert.equal(record.scopeId,0);
+    assert.deepEqual(record.params.selectedIdentifiers,[0]);
+    assert.doesNotMatch(JSON.stringify(record),/catalog|workContext|rawParams|prompts|PRIVATE_DO_NOT_SEND|TEST_DO_NOT_SEND|HIDDEN_ID|noSendIdentifiers/);
+  };
+  await edit('library',0);
+  await generateRevision();
+  await click(button('revise-brief'));await decide('discard');
+  assert.equal(await stored(),null);await visible(button('inspect-revise'));
+  assert.ok(!await unloadBlocked());await act('ai-close');
+  await generateRevision();await act('ai-minimize');
+  await click('.qv-bg-close');await decide('discard');
+  assert.equal(await stored(),null);assert.ok(!await unloadBlocked());
+  await generateRevision();await act('ai-minimize');await reload();
+  await act('restore-saved-proposal');await reviewLocked('revise');await act('apply-revise');
+  assert.equal((await current()).prompts.find(p=>p.identifier===0).content,'Keep it secret.',await message());
+  assert.equal(await stored(),null);
+  await generateRevision('Only the new copy gets this text.');await act('ai-minimize');
+  await edit('name','手工保存版');await act('save');
+  const manuallySaved=await current();
+  await click('.qv-bg-open');await visible(button('apply-copy'));
+  await click(field('revise-change'));
+  assert.ok(await run(()=>document.querySelector('[data-cp=apply-copy]').disabled));
+  await click(field('revise-change'));
+  await act('apply-revise');assert.equal(await message(),await tr('chatPreset.stale'));
+  await sample('proposal-copy');await act('apply-copy');
+  const savedCopy=await current();
+  assert.notEqual(savedCopy.id,0,await message());assert.equal(savedCopy.meta.derivedFrom,0);
+  assert.ok(savedCopy.name.includes(await tr('AI 提案副本')) && !savedCopy.meta.isTemplate && !savedCopy.meta.templateSummary);
+  assert.equal(savedCopy.prompts.find(p=>p.identifier===0).content,'Only the new copy gets this text.');
+  assert.deepEqual(await docById(0),manuallySaved);assert.equal(await stored(),null);
+  await edit('library',0);
+  await generateRevision();await act('ai-minimize');
+  await edit('name','刷新前另改');await act('save');
+  const latest=await current();
+  await reload();await act('restore-saved-proposal');await visible(button('copy-proposal'));
+  assert.ok(await run(()=>{
+    const view=document.querySelector('[data-cp-proposal=revise]');
+    return view.textContent.includes('Keep it secret.') && !view.querySelector('[data-cp=apply-copy],[data-cp=apply-revise]');
+  }));
+  await act('discard-saved-proposal');await decide('discard');
+  assert.deepEqual(await docById(0),latest);assert.equal(await stored(),null);
+  await click('[data-cp-open="0"]');
+  assert.equal(requests.length-priorRequests,6);
+
+  // A read-only toggle in a mixed prescription must not discard the edits.
+  await act('ai-hub');await act('prescribe');await click(field('symptom'));
+  await edit('chat-sample','The tide is turning.');await act('inspect-prescribe');
+  answers.push({summary:'Review the clues.',prescriptions:[
+    {action:'toggle_hint',title:'Switch',target:0,reason:'Keep it active.',suggestedEnabled:true},
+    {action:'edit',title:'Boundary',target:'knowledge',reason:'Check the source.',content:'Only visible clues.'}]});
+  await act('request-prescribe');await reviewLocked('prescribe');
+  await act('locate-prescription');await visible('.qv-bg-task[data-status=ready]');
+  assert.ok(await unloadBlocked());await reload();
+  await act('restore-saved-proposal');await reviewLocked('prescribe');
+  await act('apply-prescribe');
+  assert.equal((await current()).prompts.find(p=>p.identifier==='knowledge').content,'Only visible clues.',await message());
+  assert.equal(await stored(),null);
+  await act('ai-hub');await act('organize');await act('inspect-organize');
+  answers.push({mode:'organize_ui',groups:[{name:'Harbor',members:[0]}],toggleableIdentifiers:[0]});
+  await act('request-organize');await reviewLocked('organize');
+  await reload();await act('restore-saved-proposal');await reviewLocked('organize');
+  await act('apply-organize');
+  assert.ok(await run(()=>TAChatPresetUIMeta.read(TAStore.byId(TAUI.state.lib.chatPresets,'0'),0)
+    .scope?.groups.some(g=>g.name==='Harbor' && TAStore.sameId(g.members[0],0))),await message());
+  assert.equal(await stored(),null);
+  // Exercise both quota fallback paths without disabling library persistence.
+  const storageMode=mode=>run((key,mode)=>{
+    if(!mode){Storage.prototype.setItem=window.originalSetItem;return;}
+    window.originalSetItem=Storage.prototype.setItem;
+    Storage.prototype.setItem=function(name,value){
+      if(name===key && (mode==='deny' || this===localStorage))throw new DOMException('Full','QuotaExceededError');
+      return window.originalSetItem.call(this,name,value);
+    };
+  },key,mode);
+  await storageMode('session');
+  await generateRevision();
+  assert.ok(await run(key=>!localStorage.getItem(key) && !!sessionStorage.getItem(key),key));
+  await storageMode(null);await reload();await act('restore-saved-proposal');
+  await reviewLocked('revise');
+  await click(button('revise-brief'));await decide('discard');
+  assert.equal(await run(()=>document.querySelector('[data-cp-field=revise-mode]').value),'slim');
+  assert.equal(await stored(),null);await act('ai-close');
+  await click('[data-cp-open="0"]');await storageMode('deny');
+  const denied=await startPlan();respond(denied,plan);await idle();
+  assert.equal(await stored(),null);assert.ok(await unloadBlocked());
+  assert.ok(await run(()=>document.querySelector('[data-cp-proposal-banner]').textContent.includes(
+    TAUI.t('无法暂存当前提案，请在关闭或刷新前保存。'))));
+  await act('apply-architect');
+  assert.equal((await current()).name,plan.name);
+  await storageMode(null);
+  assert.ok(await run((key,plan)=>{
+    const api=TAChatPresetAIPanel;
+    const valid={version:1,identity:TALibraryDB.identity(),kind:'architect',savedAt:new Date().toISOString(),
+      proposal:plan,links:null,includePrivateSlot:false,dedicated:false};
+    const large={...plan,blocks:Array.from({length:20},()=>({...plan.blocks[0],content:'灯'.repeat(10000)}))};
+    const invalid=[{...valid,identity:'other-library'},{...valid,version:2},{...valid,proposal:large},
+      {...valid,kind:'diagnose'},{...valid,proposal:{...plan,api_key:'invalid'}},{...valid,proposal:{...plan,blocks:[]}}];
+    for(const value of ['{bad',...invalid.map(record=>JSON.stringify(record))]){
+      localStorage.setItem(key,value);
+      if(api.savedProposalSummary() || localStorage.getItem(key)!==null)return false;
+    }
+    return true;
+  },key,plan));
+  const proposalRequests=requests.length-priorRequests;
+  assert.equal(proposalRequests,10);
+  console.log('Proposal controls, reload, safe copy, read-only recovery and privacy passed.');
+
   // A replacement library must still invalidate even a document-independent result.
   const oldLibrary=await startPlan();
   respond(oldLibrary,plan);await idle();await visible(button('apply-architect'));
@@ -694,7 +909,8 @@ app.whenReady().then(async()=>{
     return owner!==TALibraryDB.identity() && !TAUI.state.lib.chatPresets.length &&
       !document.querySelector('.cp-ai-drawer,.qv-bg-task') && !TABgTaskTray.running();
   }));
-  assert.equal(requests.length,18);
+  assert.equal(requests.length-proposalRequests,18);
+  assert.equal(await stored(),null);
   for(const request of requests)assert.doesNotMatch(request.body,/PRIVATE_DO_NOT_SEND|TEST_DO_NOT_SEND|OMIT_ENTRY|NEVER_SHOW/);
   console.log('Read-only shortcuts, legacy source book, deleted choices, surviving links and library replacement passed.');
 

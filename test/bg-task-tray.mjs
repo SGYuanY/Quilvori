@@ -117,3 +117,38 @@ test('tray labels and template variables match across all six languages',()=>{
   }}});
   assert.ok(count>=10);
 });
+
+test('only a user closing a finished capsule needs confirmation, even across repeated clicks and recycled IDs',async()=>{
+  const {context,tray}=fixture();
+  const nodes=new Map();
+  function node(){
+    const children=[];
+    return {children,dataset:{},style:{setProperty(){},removeProperty(){}},classList:{add(){},remove(){}},
+      setAttribute(){},get childElementCount(){return children.length;},
+      get firstChild(){return children[0];},get lastChild(){return children.at(-1);},
+      append(...items){for(const item of items){item.parent=this;children.push(item);if(item.id)nodes.set(item.id,item);}},
+      remove(){this.parent.children.splice(this.parent.children.indexOf(this),1);nodes.delete(this.id);}};
+  }
+  context.document={body:node(),getElementById:id=>nodes.get(id),createElement:node};
+  const close=()=>nodes.get('qv-bg-task-tray').firstChild.lastChild.onclick();
+  let asked=0,dismissed=0,resolve;
+  const register=()=>{
+    const handle=tray.register({id:'proposal',confirmDismiss:()=>{asked++;return new Promise(done=>{resolve=done;});},
+      onDismiss:()=>{dismissed++;}});
+    handle.minimize();return handle;
+  };
+  const ready=register();ready.finish();
+  assert.equal(tray.running(),false);
+  const first=close();await close();assert.equal(asked,1);
+  resolve(false);await first;assert.ok(ready.verifyTarget().ok);assert.equal(dismissed,0);
+  const second=close();resolve(true);await second;
+  assert.equal(dismissed,1);assert.ok(!ready.verifyTarget().ok);
+  const running=register();assert.ok(tray.running());await close();assert.ok(running.signal.aborted);
+  const replaced=register();replaced.finish();
+  const pending=close();replaced.dismiss();
+  const other=register();other.finish();resolve(true);await pending;
+  assert.ok(other.verifyTarget().ok);other.release();
+  const last=register();last.finish();tray.clear();
+  assert.equal(asked,3);assert.equal(dismissed,3);assert.equal(tray.running(),false);
+  assert.match(read('src/shell/settings.js'),/beforeunload[\s\S]*?TABgTaskTray\?\.running\(\)[\s\S]*?TAChatPresetAIPanel\?\.hasPendingProposal\?\.\(\)/);
+});

@@ -50,7 +50,7 @@
       open.dataset.noTranslate='';
       open.append(document.createElement('strong'),document.createElement('small'));
       open.onclick=()=>restore(task);
-      close.onclick=()=>remove(task);
+      close.onclick=()=>requestDismiss(task);
       item.append(open,close);
       tray.append(item);
       task.node=item;
@@ -97,6 +97,15 @@
       if(check===true || check?.ok===true)return {ok:true};
       return check?.ok===false && check.reason ? {ok:false,reason:check.reason} : stale();
     }catch{return stale();}
+  }
+  async function requestDismiss(task){
+    if(!current(task) || task.confirming)return;
+    if(task.status==='running' || !task.confirmDismiss)return remove(task);
+    task.confirming=true;
+    try{
+      if(await task.confirmDismiss() && current(task))remove(task);
+    }catch{/* A failed confirmation must not discard the result. */}
+    finally{task.confirming=false;}
   }
   function remove(task,release=false){
     if(!current(task))return;

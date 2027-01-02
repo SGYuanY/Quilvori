@@ -139,6 +139,19 @@ namespace TAChatPresetAI {
       for(const item of Object.values(value))checkCopies(item,privateText,code);
     }
   }
+  // Local change detector only. Never persist the document or use its digest
+  // as authority to write. Restoration still needs a new projection receipt.
+  export function documentFingerprint(doc:Document):string{
+    const source=JSON.stringify(doc);
+    let a=0x811c9dc5,b=0x9e3779b9;
+    for(let i=0;i<source.length;i++){
+      const unit=source.charCodeAt(i);
+      a=Math.imul(a^unit,0x01000193);
+      b=Math.imul(b^unit,0x85ebca6b);
+      b^=b>>>13;
+    }
+    return [source.length,doc.prompts.length,a>>>0,b>>>0].map(n=>n.toString(16)).join('-');
+  }
   function source(preset:Document,options:{scopeId?:Id;mode?:unknown},mode?:string){
     check(options.mode===undefined || options.mode===mode);
     const {sanitized}=TAChatPresets.stripSensitiveFields(preset);
@@ -1382,6 +1395,42 @@ namespace TAChatPresetAI {
     check(!raw.findings.length || findings.length,'chatPreset.response');
     return {summary:raw.summary,findings,...(omitted.length?{omitted}:{})};
   }
+  // Saved content crosses a storage boundary. Reject embedded credentials as
+  // well as credential fields, even in display text and omitted diagnostics.
+  export function safeProposalData(value:unknown,doc?:Document){
+    if(hasSensitiveData(value))return false;
+    const privateIds=new Set(doc?.meta.noSendIdentifiers.map(String));
+    const hidden=doc?.prompts.filter(p=>privateIds.has(String(p.identifier)))
+      .map(p=>p.content?.trim()).filter((body):body is string=>!!body) ?? [];
+    function safe(item:unknown):boolean{
+      if(typeof item==='string')return TAChatPresets.safeLocalText(item) && !hidden.some(body=>item.includes(body));
+      return !item || typeof item!=='object' || Object.values(item).every(safe);
+    }
+    return safe(value);
+  }
+  export function restoreArchitectProposal(raw:unknown){
+    check(safeProposalData(raw),responseError);
+    return architecture(raw);
+  }
+
+  // Serialized proposals have no write authority. Replay the minimal parameters
+  // against the current document, never a stored projection or old permissions.
+  export function restoreTargetProposal(kind:'revise'|'prescribe'|'organize',doc:Document,params:Row,raw:unknown){
+    check(object(params) && object(raw) && safeProposalData({params,raw},doc),responseError);
+    const {omitted,...response}=raw;
+    if(kind==='revise'){
+      exact(params,['scopeId','mode','selectedIdentifiers','instruction','styleTarget']);
+      return validateResponse(revise,response,projectRevise(doc,params as ReviseOptions));
+    }
+    if(kind==='prescribe'){
+      exact(params,['scopeId','symptoms','trigger','instruction','selectedIdentifiers','chatSamples','clicheHits']);
+      return validateResponse(prescribe,response,projectPrescribe(doc,params as PrescriptionOptions));
+    }
+    check(kind==='organize',responseError);
+    exact(params,['scopeId','instruction']);
+    return validateResponse(reconcile,response,projectOrganizeUI(doc,params as OrganizeOptions));
+  }
+
   export function validateResponse(task:string,raw:unknown,input:Projection){
     checkResponse(task,raw,input);
     const binding=projections.get(input)!;
