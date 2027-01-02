@@ -573,7 +573,15 @@ test('Chrome: read-only diagnostics, real downloads, ten clean toggles and the s
                 let body = '';
                 for await (const part of req) body += part;
                 mock.requests.push(JSON.parse(body));
-                if (hold) { hold = false; held = res; return; }
+                res.setHeader('Connection', 'close');
+                if (hold) {
+                    hold = false;
+                    held = res;
+                    res.on('close', () => { if (held === res) held = null; });
+                    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'close' });
+                    res.flushHeaders();
+                    return;
+                }
                 res.end(JSON.stringify({ answer }));
                 answer = undefined;
                 return;

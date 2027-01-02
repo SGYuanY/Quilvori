@@ -657,7 +657,7 @@ app.whenReady().then(async()=>{
 }).then(()=>app.exit(0),error=>{console.error(error.stack || error);app.exit(1);});
 
 async function safeDeployment({api,run,wait,open,button,field,act,click,edit,finish,present,dialogIdle,sample}){
-  const profile=path.join(sandbox,'deployment','data','reader'),folder=path.join(profile,'OpenAI Settings');
+  const profile=path.join(await fs.realpath(sandbox),'deployment','data','reader'),folder=path.join(profile,'OpenAI Settings');
   const config=path.join(profile,'settings.json'),file=path.join(folder,'Aurora.full.json');
   const source={prompts:[{identifier:0,content:'Local'}],prompt_order:[],vendor:[{key:2},{key:1}],
     extensions:{regex_scripts:[{id:'in',scriptName:'Color',findRegex:'/sky/g',replaceString:'blue',disabled:true,

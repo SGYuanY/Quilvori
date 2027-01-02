@@ -48,7 +48,7 @@ suite('ai-extract',async({win,open,run,wait,click,input})=>{
     await NIJANModel.flushCredentials();
   },protocol,base);
   const selected=()=>run(()=>({card:TAStore.byId(TAUI.state.lib.characters,'0'),book:TAStore.byId(TAUI.state.lib.worldBooks,'0')}));
-  const ready=()=>wait(()=>document.querySelector('[data-x="run"]')?.disabled===false,'request is enabled');
+  const ready=()=>poll(()=>run(()=>document.querySelector('[data-x="run"]')?.disabled===false),'request is enabled',600);
   const closed=()=>wait(()=>!document.querySelector('.extract-dialog'),'completed transaction');
   const preview=()=>wait(()=>document.querySelector('[data-x="review"]')?.hidden===false,'field and entry preview');
   async function send() {

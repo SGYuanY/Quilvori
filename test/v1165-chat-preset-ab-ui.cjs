@@ -59,7 +59,7 @@ app.whenReady().then(async()=>{
     await waitForWorkbench(run,page);
   };
   const reduced=app.commandLine.hasSwitch('force-prefers-reduced-motion');
-  const profile=path.join(sandbox,'test-st','data','reader'),file=path.join(profile,'characters','Mira.png');
+  const profile=path.join(await fs.realpath(sandbox),'test-st','data','reader'),file=path.join(profile,'characters','Mira.png');
   await fs.mkdir(path.dirname(file),{recursive:true});await fs.writeFile(path.join(profile,'settings.json'),'{}');
   dialog.showOpenDialog=async()=>({canceled:false,filePaths:[profile]});
   await waitForWorkbench(run,'index');
